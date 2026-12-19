@@ -1,5 +1,5 @@
-# Private user data, secrets & caches
-data/
+# Private user data, secrets & caches (anchored to avoid ignoring Kotlin source package data/)
+/desktop/data/
 *.vault
 *.log
 .env
@@ -13,11 +13,12 @@ local.properties
 mobile/local.properties
 mobile/build_apk.bat
 
-# Build outputs & compiled installers (publish binaries via GitHub Releases!)
-dist/
-build/
-**/build/
-.gradle/
+# Build outputs & compiled installers (anchored to avoid ignoring vendored three/build/three.module.js!)
+/desktop/dist/
+/desktop/build/
+/mobile/build/
+/mobile/app/build/
+/mobile/.gradle/
 __pycache__/
 *.pyc
 *.spec
@@ -35,8 +36,8 @@ __pycache__/
 *.blend
 *.ckpt
 *.pth
-desktop/pmx/
-desktop/voice/
-desktop/idle_voices/
-desktop/action/
-mobile/app/src/main/assets/assets/
+/desktop/pmx/
+/desktop/voice/
+/desktop/idle_voices/
+/desktop/action/
+/mobile/app/src/main/assets/assets/
