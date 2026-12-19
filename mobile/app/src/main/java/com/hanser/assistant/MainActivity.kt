@@ -155,10 +155,18 @@ class MainActivity : AppCompatActivity(), MobileUiBridge {
         setContentView(webView)
 
         val app = HanserMobileApp.get()
-        app.server?.uiBridge = this
-
         requestBasicRuntimePermissions()
-        webView.loadUrl("http://127.0.0.1:${app.serverPort}/?mobile=1")
+        scope.launch {
+            val port = try {
+                app.serverReady.await()
+            } catch (_: Exception) {
+                app.serverPort
+            }
+            app.server?.uiBridge = this@MainActivity
+            runOnUiThread {
+                webView.loadUrl("http://127.0.0.1:$port/?mobile=1")
+            }
+        }
         handleIncomingShareIntent(intent)
     }
 

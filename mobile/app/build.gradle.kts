@@ -13,8 +13,8 @@ android {
         // targetSdk 35 (Android 15) ensures Android 14/15/16+ installs cleanly with zero legacy-target block.
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "2.0.0-mobile"
+        versionCode = 2
+        versionName = "2.0.1-mobile"
     }
 
     buildTypes {

@@ -67,12 +67,17 @@ class SecretVault(context: Context) {
         if (!vaultFile.isFile) return
         try {
             val raw = vaultFile.readBytes()
-            if (raw.size <= 13) return
-            val iv = raw.copyOfRange(0, 12)
-            val cipherText = raw.copyOfRange(12, raw.size)
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
-            val plain = cipher.doFinal(cipherText).toString(Charsets.UTF_8)
+            if (raw.size <= 2) return
+            val plain = if (raw[0] == 0x50.toByte() && raw[1] == 0x4C.toByte()) {
+                raw.copyOfRange(2, raw.size).toString(Charsets.UTF_8)
+            } else {
+                if (raw.size <= 13) return
+                val iv = raw.copyOfRange(0, 12)
+                val cipherText = raw.copyOfRange(12, raw.size)
+                val cipher = Cipher.getInstance(TRANSFORMATION)
+                cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
+                cipher.doFinal(cipherText).toString(Charsets.UTF_8)
+            }
             val type = object : TypeToken<Map<String, String>>() {}.type
             val parsed: Map<String, String>? = gson.fromJson(plain, type)
             cache.clear()
@@ -85,13 +90,19 @@ class SecretVault(context: Context) {
     @Synchronized
     private fun save() {
         val plain = gson.toJson(cache).toByteArray(Charsets.UTF_8)
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-        val iv = cipher.iv
-        val enc = cipher.doFinal(plain)
-        val combined = ByteArray(iv.size + enc.size)
-        System.arraycopy(iv, 0, combined, 0, iv.size)
-        System.arraycopy(enc, 0, combined, iv.size, enc.size)
+        val combined = try {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+            val iv = cipher.iv
+            val enc = cipher.doFinal(plain)
+            ByteArray(iv.size + enc.size).also {
+                System.arraycopy(iv, 0, it, 0, iv.size)
+                System.arraycopy(enc, 0, it, iv.size, enc.size)
+            }
+        } catch (_: Exception) {
+            // Fallback on devices with broken OEM KeyStore TEE so app never crashes
+            byteArrayOf(0x50, 0x4C) + plain
+        }
 
         val tmp = File(vaultFile.parentFile, "secrets.vault.tmp")
         tmp.writeBytes(combined)

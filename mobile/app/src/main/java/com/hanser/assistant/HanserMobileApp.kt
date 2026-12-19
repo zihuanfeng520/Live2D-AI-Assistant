@@ -8,7 +8,14 @@ import com.hanser.assistant.data.SecretVault
 import com.hanser.assistant.net.AiService
 import com.hanser.assistant.net.TtsService
 import com.hanser.assistant.server.LocalApiServer
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import java.net.InetSocketAddress
 import java.net.ServerSocket
+import java.net.Socket
 
 class HanserMobileApp : Application() {
 
@@ -32,8 +39,13 @@ class HanserMobileApp : Application() {
     lateinit var ttsService: TtsService
         private set
 
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val serverReady = CompletableDeferred<Int>()
+
+    @Volatile
     var serverPort: Int = 18775
         private set
+    @Volatile
     var server: LocalApiServer? = null
         private set
 
@@ -47,8 +59,31 @@ class HanserMobileApp : Application() {
         aiService = AiService(secretVault)
         ttsService = TtsService(secretVault, assetCatalog)
 
-        serverPort = findFreePort(18775)
-        server = LocalApiServer(this, this, serverPort).also { it.start() }
+        // Start embedded Ktor localhost server on IO thread & probe until listening
+        appScope.launch {
+            try {
+                val port = findFreePort(18775)
+                serverPort = port
+                val srv = LocalApiServer(this@HanserMobileApp, this@HanserMobileApp, port)
+                server = srv
+                srv.start()
+                // Wait up to 4 seconds for TCP listener to accept connections
+                repeat(40) {
+                    try {
+                        Socket().use { s ->
+                            s.connect(InetSocketAddress("127.0.0.1", port), 150)
+                            serverReady.complete(port)
+                            return@launch
+                        }
+                    } catch (_: Exception) {
+                        Thread.sleep(100)
+                    }
+                }
+                serverReady.complete(port)
+            } catch (e: Exception) {
+                serverReady.completeExceptionally(e)
+            }
+        }
     }
 
     private fun findFreePort(preferred: Int): Int {
