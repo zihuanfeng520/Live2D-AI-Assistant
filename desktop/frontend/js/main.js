@@ -1,0 +1,1618 @@
+import { CAMERA_PRESETS, MMDStage } from "/js/mmd_stage.js";
+import { AudioEngine } from "/js/audio_engine.js";
+import { VoiceInputController } from "/js/voice_input.js";
+import { DesktopBridge } from "/js/desktop_bridge.js";
+import { SettingsUI } from "/js/settings_ui.js";
+import { OnboardingWizard } from "/js/onboarding.js";
+import { icon, hydrateIcons } from "/js/icons.js";
+
+const EMOTION_LABELS = {
+  neutral: "一般",
+  shy: "害羞",
+  confident: "自信",
+  impatient: "不耐煩",
+  thinking: "思考中",
+  stretching: "伸展",
+  surprised: "驚訝",
+  present: "展示說明",
+  guard: "害羞交手",
+  hair_flip: "撩頭髮",
+};
+
+/**
+ * Semantic pairing pool between pre-recorded voice lines (idle_voices/*.wav),
+ * reasonable 3D motions/emotions, and applicable touch zones.
+ * Guarantees spoken voice, displayed speech bubble text, and 3D action ALWAYS match!
+ */
+const VOICE_MOTION_PROFILES = [
+  { keywords: ["可愛", "嘿嘿"], motions: ["shy", "hair_flip", "confident"], zones: ["head", "body", "idle"] },
+  { keywords: ["加油", "好吃的"], motions: ["confident", "present"], zones: ["head", "idle"] },
+  { keywords: ["喝點水", "酸酸"], motions: ["present", "shy"], zones: ["head", "idle"] },
+  { keywords: ["螢幕", "好看"], motions: ["hair_flip", "confident", "present"], zones: ["head", "body", "idle"] },
+  { keywords: ["笨蛋", "忘啦"], motions: ["impatient", "guard"], zones: ["body", "idle"] },
+  { keywords: ["無聊", "陪我聊天"], motions: ["impatient", "stretching"], zones: ["body", "idle"] },
+  { keywords: ["理我", "還在忙"], motions: ["impatient", "shy"], zones: ["body", "idle"] },
+  { keywords: ["蚊子", "看到嗎"], motions: ["surprised", "thinking"], zones: ["body", "idle"] },
+  { keywords: ["好睏", "熬夜"], motions: ["stretching"], zones: ["idle"] },
+  { keywords: ["好餓", "小蛋糕"], motions: ["thinking", "stretching"], zones: ["idle"] },
+];
+
+/** Motion-only touch reactions (used on the 50% silent branch or when muted). */
+const TOUCH_SILENT_REACTIONS = {
+  head: [
+    { emotion: "shy", text: "嘿嘿～摸頭什麼的，我才沒有很開心呢…好啦再摸一下也可以！" },
+    { emotion: "confident", text: "嗯哼～毛怪的手暖暖的！今天也辛苦啦～" },
+    { emotion: "hair_flip", text: "喂喂～小心把我的呆毛弄亂啦！看在是你的份上就原諒你吧～" },
+    { emotion: "present", text: "嘻嘻，被毛怪摸頭的感覺真不錯呢～" },
+  ],
+  body: [
+    { emotion: "surprised", text: "唔哇！突然戳我幹嘛啦毛怪，嚇我一跳！" },
+    { emotion: "guard", text: "呀～別亂戳啦！有話可以直接打字或用語音跟我講喔～" },
+    { emotion: "impatient", text: "哼！一直戳來戳去的，你是不是太無聊了呀？" },
+    { emotion: "shy", text: "喂、喂！別鬧啦，很癢耶！" },
+  ],
+};
+
+function _getVoiceProfile(text) {
+  const s = String(text || "");
+  for (const rule of VOICE_MOTION_PROFILES) {
+    if (rule.keywords.some((k) => s.includes(k))) {
+      return rule;
+    }
+  }
+  return { motions: ["confident", "shy"], zones: ["head", "body", "idle"] };
+}
+
+class HanserApp {
+  constructor() {
+    this.config = null;
+    this.providerSummary = null;
+    this.secrets = {};
+    this.pmxModels = [];
+    this.vmdMotions = [];
+    this.idleVoices = [];
+    this.characterCards = [];
+    this.activeCharacterId = "hanser";
+    this.persona = { name: "Hanser", user_nickname: "毛怪" };
+    this.dances = [];
+    this.journals = [];
+    this.watchStatus = null;
+    this.recentMessages = [];
+    this.isDesktopApp = false;
+    this._loadedModelId = null;
+    this.inGameMode = false;
+    this._lastTouchAt = 0;
+
+    this.isThinking = false;
+    this.attachScreenshotNext = false;
+    this.stagedScreenshot = null; // { id, width, height, kb, thumbnail_data_url }
+    this.pendingVisionConfirm = null;
+    this._lastIdleVoiceIdx = -1;
+    this._lastIdleMotionId = null;
+    this._lastTouchVoiceUrl = "";
+    this._lastTouchSilentKey = "";
+    this._idleVoiceTimer = null;
+    this._idleMotionTimer = null;
+    this._bubbleHideTimer = null;
+    this._cameraSaveDebounce = null;
+    this._ws = null;
+
+    this.audio = new AudioEngine();
+    this.stage = new MMDStage(document.getElementById("mmd-canvas"), this.audio);
+    this.voiceInput = new VoiceInputController();
+    this.bridge = new DesktopBridge();
+    this.settingsUI = new SettingsUI(this);
+    this.onboarding = new OnboardingWizard(this);
+
+    this._bindDOM();
+    this._bindEngines();
+    this._exposeDesktopHooks();
+    hydrateIcons(document);
+  }
+
+  async init() {
+    this._setLoading(true, "正在載入設定與角色資產...");
+    try {
+      const data = await fetch("/api/bootstrap").then((r) => r.json());
+      this.pmxModels = data.pmx_models || [];
+      this.vmdMotions = data.vmd_motions || [];
+      this.idleVoices = data.idle_voices || [];
+      this.characterCards = data.character_cards || [];
+      this.activeCharacterId = data.active_character_id || "hanser";
+      this.persona = data.persona || this.persona;
+      this.dances = data.dances || [];
+      this.journals = data.journals || [];
+      this.watchStatus = data.watch_status || null;
+      this.recentMessages = data.recent_messages || [];
+      this.secrets = data.secrets || {};
+      this.isDesktopApp = Boolean(data.desktop_app);
+
+      this._syncPersonaLabels();
+      this.applyConfig(data.config, data.provider_summary);
+      this.renderHistory();
+      this.bridge.init(this.isDesktopApp);
+
+      if (this.isDesktopApp) {
+        document.getElementById("btn-open-browser").classList.remove("hidden");
+        document.getElementById("drag-grip").classList.remove("hidden");
+        document.getElementById("btn-win-move").classList.remove("hidden");
+        document.getElementById("btn-win-min").classList.remove("hidden");
+        document.getElementById("btn-win-close").classList.remove("hidden");
+        document.getElementById("resize-grip").classList.remove("hidden");
+      }
+
+      await this.loadSelectedModel();
+      this._connectWebSocket();
+      this._scheduleIdleVoice();
+      this._scheduleIdleMotion();
+      this._setLoading(false);
+      if (this.onboarding.shouldAutoShow()) {
+        this.onboarding.open();
+      } else {
+        const hk = this.config?.hotkeys || { toggle_mode: "F1", vision_capture: "F2", toggle_ghost: "F3", toggle_minimal: "F4" };
+        this.showToast(
+          this.isDesktopApp
+            ? `Hanser 已上線！${hk.toggle_mode}穿透、${hk.vision_capture}截圖、${hk.toggle_ghost}虛化、${hk.toggle_minimal}極簡，一般模式輕點角色即可互動`
+            : "Hanser 已在瀏覽器模式啟動！按 G 切換虛化、輕點角色即可摸頭互動",
+          "success"
+        );
+      }
+    } catch (err) {
+      this._setLoading(true, `初始化失敗：${err.message}`);
+      console.error(err);
+    }
+  }
+
+  async loadSelectedModel() {
+    if (!this.pmxModels.length) {
+      this.showToast("找不到 PMX 角色模型檔案", "error");
+      return;
+    }
+    const targetId = this.config?.character?.model_id;
+    const entry = this.pmxModels.find((m) => m.id === targetId) || this.pmxModels[0];
+    this._loadedModelId = entry.id;
+    this._setLoading(true, `正在載入 3D 角色：${entry.name}...`);
+    try {
+      await this.stage.loadModel(
+        entry.url,
+        this.vmdMotions,
+        (pct) => {
+          this._setLoading(true, `載入 ${entry.name} (${pct}%)...`);
+        },
+        entry.id
+      );
+      this.stage.applyCameraState(this.config.camera);
+    } catch (err) {
+      this.showToast(`3D 模型載入失敗：${err.message || err}`, "error");
+      console.error(err);
+    } finally {
+      this._setLoading(false);
+    }
+  }
+
+  applyConfig(cfg, providerSummary = null) {
+    this.config = cfg;
+    if (providerSummary) this.providerSummary = providerSummary;
+
+    this.audio.setVolume(cfg.tts.muted ? 0 : cfg.tts.volume);
+    if (cfg.tts.muted && this.audio.isPlaying) {
+      this.audio.stopAll();
+    }
+    this.stage.setGhostConfig(cfg.ghost);
+    this.stage.setCharacterSettings({
+      enableOutline: cfg.character.enable_outline,
+      lipSyncGain: cfg.character.lip_sync_gain,
+      autoBlink: cfg.character.auto_blink,
+      lookAtCursor: cfg.character.look_at_cursor !== false,
+      microMotionEnabled: cfg.character.micro_motion_enabled !== false,
+    });
+
+    this._applyDesktopModeVisuals(cfg.window.desktop_mode);
+    this._applyMinimalModeVisuals(Boolean(cfg.window.minimal_mode));
+    this._applyGhostVisuals(cfg.ghost.enabled);
+    this._applyMuteVisuals(Boolean(cfg.tts.muted));
+    this._applyWatchVisuals(Boolean(cfg.vision?.watch_mode_enabled && cfg.vision?.enabled));
+    this._syncHandsFreeFromConfig(cfg);
+    this._syncHotkeyTooltips(cfg.hotkeys);
+    this._updateVisionDisclosure();
+
+    // Instant live skin reload when model_id changes
+    if (this._loadedModelId && cfg.character.model_id && cfg.character.model_id !== this._loadedModelId) {
+      this.loadSelectedModel();
+    }
+
+    // Reschedule idle timers with updated intervals
+    this._scheduleIdleVoice();
+    this._scheduleIdleMotion();
+  }
+
+  _applyMinimalModeVisuals(minimal) {
+    document.body.classList.toggle("minimal-mode", Boolean(minimal));
+    document.getElementById("btn-minimal-mode")?.classList.toggle("active", Boolean(minimal));
+    this.bridge.syncNow();
+  }
+
+  _applyMuteVisuals(muted) {
+    const btn = document.getElementById("btn-mute-toggle");
+    if (!btn) return;
+    btn.innerHTML = icon(muted ? "volume-x" : "volume-2", 14);
+    btn.classList.toggle("muted", Boolean(muted));
+    btn.title = muted
+      ? "目前為靜音模式（已停用 AI 語音生成與待機語音，點擊恢復聲音）"
+      : "點擊切換為靜音模式（停用 AI 語音生成與待機語音）";
+  }
+
+  _applyDesktopModeVisuals(isDesktopMode) {
+    document.documentElement.classList.toggle("desktop-mode", Boolean(isDesktopMode));
+    document.body.classList.toggle("desktop-mode", Boolean(isDesktopMode));
+    document.getElementById("lock-badge").classList.toggle("hidden", !isDesktopMode);
+    document.getElementById("btn-desktop-mode").classList.toggle("active", Boolean(isDesktopMode));
+    this.stage.setControlsEnabled(!isDesktopMode);
+    this.bridge.syncNow();
+  }
+
+  _applyGhostVisuals(enabled) {
+    document.getElementById("ghost-badge").classList.toggle("hidden", !enabled);
+    document.getElementById("btn-ghost").classList.toggle("active", Boolean(enabled));
+  }
+
+  _applyWatchVisuals(enabled) {
+    const btn = document.getElementById("btn-watch-toggle");
+    if (!btn) return;
+    btn.classList.toggle("active", Boolean(enabled));
+    btn.title = enabled
+      ? "陪看／陪玩主動反應模式：已開啟（畫面有變化時偶爾主動搭話，點擊關閉）"
+      : "陪看／陪玩主動反應模式：未開啟（點擊啟用螢幕主動陪伴）";
+  }
+
+  _syncPersonaLabels() {
+    const name = this.persona?.name || "Hanser";
+    const inp = document.getElementById("chat-input");
+    if (inp) inp.placeholder = `跟 ${name} 聊聊天…（Enter 傳送 / +截圖）`;
+    document.title = `${name} 桌面角色助理`;
+  }
+
+  _syncHandsFreeFromConfig(cfg) {
+    const stt = cfg?.stt || {};
+    const wantOn = Boolean(stt.enabled && stt.hands_free_enabled);
+    const btn = document.getElementById("btn-hands-free");
+    this.voiceInput.updateHandsFreeConfig({
+      threshold: stt.vad_threshold ?? 0.026,
+      silenceMs: stt.vad_silence_ms ?? 1000,
+      maxSeconds: stt.max_record_seconds ?? 15,
+      bargeInEnabled: stt.barge_in_enabled !== false,
+    });
+    if (wantOn && !this.voiceInput.handsFreeActive) {
+      this.voiceInput.startHandsFree().then((ok) => {
+        if (btn) btn.classList.toggle("hands-free-on", ok);
+      });
+    } else if (!wantOn && this.voiceInput.handsFreeActive) {
+      this.voiceInput.stopHandsFree();
+      if (btn) btn.classList.remove("hands-free-on");
+    } else if (btn) {
+      btn.classList.toggle("hands-free-on", this.voiceInput.handsFreeActive);
+    }
+  }
+
+  _syncHotkeyTooltips(hotkeys) {
+    const hk = hotkeys || { toggle_mode: "F1", vision_capture: "F2", toggle_ghost: "F3", toggle_minimal: "F4" };
+    const setT = (id, text) => {
+      const el = document.getElementById(id);
+      if (el) el.title = text;
+    };
+    setT("btn-desktop-mode", `切換桌面鎖定置頂穿透／一般視窗模式 (${hk.toggle_mode || "未設"})`);
+    setT("btn-minimal-mode", `極簡純角色模式：隱藏工具列與輸入框，按 ${hk.toggle_minimal || "F4"} 隨時呼出`);
+    setT("btn-vision", `擷取螢幕交由 AI 分析 (${hk.vision_capture || "未設"})`);
+    setT("btn-ghost", `切換滑鼠虛化挖空＋穿透桌面 (${hk.toggle_ghost || "未設"} / G)`);
+    const timing = this.config?.vision?.capture_timing || "on_click";
+    setT(
+      "btn-attach-shot",
+      timing === "on_click"
+        ? "按下立刻定格目前螢幕畫面並顯示縮圖預覽（再點取消）"
+        : "本次訊息於送出瞬間附帶螢幕截圖（等同輸入 +截圖）"
+    );
+  }
+
+  _updateVisionDisclosure() {
+    const bar = document.getElementById("vision-disclosure");
+    const lbl = document.getElementById("vision-provider-label");
+    const prefix = document.getElementById("vision-mode-prefix");
+    const thumb = document.getElementById("vision-thumb");
+    const actions = document.getElementById("vision-staged-actions");
+    const inputVal = document.getElementById("chat-input").value || "";
+    const hasStaged = Boolean(this.stagedScreenshot);
+    const active = hasStaged || this.attachScreenshotNext || inputVal.includes("+截圖") || inputVal.includes("+截图");
+
+    document.getElementById("btn-attach-shot").classList.toggle("active", hasStaged || this.attachScreenshotNext);
+    if (active && this.providerSummary) {
+      lbl.textContent = `${this.providerSummary.provider_label} (${this.providerSummary.model})`;
+      if (hasStaged) {
+        if (prefix) prefix.textContent = `已定格畫面 (${this.stagedScreenshot.width}×${this.stagedScreenshot.height}) · 將傳送至：`;
+        if (thumb) {
+          thumb.src = this.stagedScreenshot.thumbnail_data_url;
+          thumb.classList.remove("hidden");
+        }
+        if (actions) actions.classList.remove("hidden");
+      } else {
+        if (prefix) prefix.textContent = "送出瞬間將擷取螢幕並傳送至：";
+        if (thumb) thumb.classList.add("hidden");
+        if (actions) actions.classList.add("hidden");
+      }
+      bar.classList.remove("hidden");
+    } else {
+      bar.classList.add("hidden");
+      if (thumb) thumb.classList.add("hidden");
+      if (actions) actions.classList.add("hidden");
+    }
+    this.bridge.syncNow();
+  }
+
+  async _stageScreenshotNow() {
+    if (!this.config?.vision?.enabled) {
+      this.showToast("視覺分析已在設定中關閉，請先啟用後再截圖。", "info");
+      return;
+    }
+    if (this.stagedScreenshot?.id) {
+      fetch(`/api/vision/stage/${encodeURIComponent(this.stagedScreenshot.id)}`, { method: "DELETE" }).catch(() => {});
+    }
+    try {
+      const resp = await fetch("/api/vision/stage", { method: "POST" });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.detail || "定格截圖失敗");
+      this.stagedScreenshot = {
+        id: data.screenshot_id,
+        width: data.width,
+        height: data.height,
+        kb: data.kb,
+        thumbnail_data_url: data.thumbnail_data_url,
+      };
+      this.attachScreenshotNext = true;
+      this._updateVisionDisclosure();
+    } catch (err) {
+      this.showToast(err.message || "定格截圖失敗", "error");
+    }
+  }
+
+  _clearStagedScreenshot(notifyServer = true) {
+    if (notifyServer && this.stagedScreenshot?.id) {
+      fetch(`/api/vision/stage/${encodeURIComponent(this.stagedScreenshot.id)}`, { method: "DELETE" }).catch(() => {});
+    }
+    this.stagedScreenshot = null;
+    this.attachScreenshotNext = false;
+    this._updateVisionDisclosure();
+  }
+
+  _setLoading(visible, text = "") {
+    const overlay = document.getElementById("loading-overlay");
+    if (text) document.getElementById("loading-text").textContent = text;
+    overlay.classList.toggle("hidden", !visible);
+  }
+
+  _setStatus(state, label) {
+    const dot = document.getElementById("status-dot");
+    dot.className = `status-dot ${state}`;
+    document.getElementById("status-label").textContent = label;
+  }
+
+  showToast(message, type = "info", durationMs = 3400, iconName = "") {
+    const container = document.getElementById("toast-container");
+    const el = document.createElement("div");
+    el.className = `toast ${type}`;
+    const defaultIcon = type === "success" ? "circle-check" : type === "error" ? "circle-alert" : "";
+    const chosen = iconName || defaultIcon;
+    if (chosen) {
+      el.innerHTML = `${icon(chosen, 14)}<span>${escapeHtml(message)}</span>`;
+    } else {
+      el.textContent = message;
+    }
+    container.appendChild(el);
+    setTimeout(() => {
+      el.style.opacity = "0";
+      setTimeout(() => el.remove(), 220);
+    }, durationMs);
+  }
+
+  showSpeechBubble(text, emotion = "neutral", sourceLabel = "", autoHideMs = 11000) {
+    const bubble = document.getElementById("speech-bubble");
+    document.getElementById("bubble-emotion").textContent = EMOTION_LABELS[emotion] || emotion;
+    document.getElementById("bubble-source").textContent = sourceLabel || "";
+    document.getElementById("bubble-text").textContent = text;
+    bubble.classList.remove("hidden");
+    this.bridge.syncNow();
+
+    clearTimeout(this._bubbleHideTimer);
+    if (autoHideMs > 0) {
+      this._bubbleHideTimer = setTimeout(() => {
+        if (!this.audio.isPlaying && !this.isThinking) {
+          bubble.classList.add("hidden");
+          this.bridge.syncNow();
+        }
+      }, autoHideMs);
+    }
+  }
+
+  renderHistory() {
+    const list = document.getElementById("history-list");
+    if (!this.recentMessages.length) {
+      list.innerHTML = `<div class="resource-desc" style="text-align:center;margin-top:24px;">還沒有對話紀錄，快跟 Hanser 打招呼吧！</div>`;
+      return;
+    }
+    list.innerHTML = this.recentMessages
+      .map((m) => {
+        const who = m.role === "user" ? "你" : "Hanser";
+        const extra = m.has_screenshot
+          ? ` · <span class="inline-icon-text">${icon("camera", 11)}附帶截圖</span>`
+          : m.role === "assistant"
+            ? ` · ${EMOTION_LABELS[m.emotion] || m.emotion}`
+            : "";
+        return `
+          <div class="msg-item ${m.role}">
+            <div class="msg-meta">${who}${extra} · ${(m.timestamp || "").slice(11, 16)}</div>
+            <div>${escapeHtml(m.content)}</div>
+          </div>
+        `;
+      })
+      .join("");
+    list.scrollTop = list.scrollHeight;
+  }
+
+  _bindDOM() {
+    // Track mouse position for Ghost Cutout shader in normal/browser mode
+    window.addEventListener("pointermove", (e) => {
+      this.stage.setCursorPosition(e.clientX, e.clientY);
+    });
+    window.addEventListener("pointerleave", () => {
+      if (!this.isDesktopApp) {
+        this.stage.setCursorPosition(-9999, -9999);
+      }
+    });
+
+    // Global in-window keyboard shortcuts: G toggles ghost in normal window mode + custom hotkeys in browser mode
+    const matchHotkey = (e, comboStr) => {
+      const raw = (comboStr || "").trim();
+      if (!raw) return false;
+      const parts = raw.split("+").map((p) => p.trim().toUpperCase()).filter(Boolean);
+      const wantCtrl = parts.includes("CTRL") || parts.includes("CONTROL");
+      const wantAlt = parts.includes("ALT");
+      const wantShift = parts.includes("SHIFT");
+      const keyToken = parts.find((p) => !["CTRL", "CONTROL", "ALT", "SHIFT", "WIN", "META"].includes(p));
+      if (!keyToken) return false;
+      if (e.ctrlKey !== wantCtrl || e.altKey !== wantAlt || e.shiftKey !== wantShift) return false;
+      let evKey = e.key === " " ? "SPACE" : e.key.toUpperCase();
+      if (evKey.startsWith("ARROW")) evKey = evKey.slice(5);
+      return evKey === keyToken;
+    };
+
+    window.addEventListener("keydown", (e) => {
+      const tag = (document.activeElement?.tagName || "").toLowerCase();
+      const typing = tag === "input" || tag === "textarea" || tag === "select";
+
+      if (!typing && (e.key === "g" || e.key === "G") && !e.ctrlKey && !e.altKey && !this.config?.window?.desktop_mode) {
+        e.preventDefault();
+        this.toggleGhostMode();
+      }
+      if (!this.isDesktopApp && !typing) {
+        const hk = this.config?.hotkeys || { toggle_mode: "F1", vision_capture: "F2", toggle_ghost: "F3", toggle_minimal: "F4" };
+        if (matchHotkey(e, hk.toggle_mode)) {
+          e.preventDefault();
+          this.toggleDesktopMode();
+        } else if (matchHotkey(e, hk.vision_capture)) {
+          e.preventDefault();
+          this.triggerVisionCapture();
+        } else if (matchHotkey(e, hk.toggle_ghost)) {
+          e.preventDefault();
+          this.toggleGhostMode();
+        } else if (matchHotkey(e, hk.toggle_minimal)) {
+          e.preventDefault();
+          this.toggleMinimalMode();
+        }
+      }
+    });
+
+    const chatInput = document.getElementById("chat-input");
+    chatInput.addEventListener("input", () => {
+      chatInput.style.height = "auto";
+      const nextH = Math.min(92, chatInput.scrollHeight);
+      chatInput.style.height = `${nextH}px`;
+      chatInput.style.overflowY = chatInput.scrollHeight > 92 ? "auto" : "hidden";
+      this._updateVisionDisclosure();
+    });
+    chatInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        this.sendChatFromInput();
+      }
+    });
+
+    document.getElementById("btn-send").addEventListener("click", () => this.sendChatFromInput());
+    document.getElementById("btn-attach-shot").addEventListener("click", async () => {
+      if (this.stagedScreenshot || this.attachScreenshotNext) {
+        this._clearStagedScreenshot(true);
+        return;
+      }
+      const timing = this.config?.vision?.capture_timing || "on_click";
+      if (timing === "on_click") {
+        await this._stageScreenshotNow();
+      } else {
+        this.attachScreenshotNext = true;
+        this._updateVisionDisclosure();
+      }
+    });
+    document.getElementById("btn-retake-shot")?.addEventListener("click", () => this._stageScreenshotNow());
+    document.getElementById("btn-cancel-shot")?.addEventListener("click", () => this._clearStagedScreenshot(true));
+    document.getElementById("btn-mic").addEventListener("click", () => {
+      if (!this.config?.stt?.enabled) {
+        this.showToast("語音輸入目前已關閉，請至「設定 → 語音」開啟。", "info");
+        return;
+      }
+      this.audio.stopAll();
+      this.voiceInput.toggle(this.config.stt.max_record_seconds || 15);
+    });
+
+    document.getElementById("btn-desktop-mode").addEventListener("click", () => this.toggleDesktopMode());
+    document.getElementById("btn-minimal-mode").addEventListener("click", () => this.toggleMinimalMode());
+    document.getElementById("btn-camera-preset")?.addEventListener("click", () => this.cycleCameraPreset());
+    document.getElementById("btn-vision").addEventListener("click", () => this.triggerVisionCapture());
+    document.getElementById("btn-watch-toggle")?.addEventListener("click", () => this.toggleWatchMode());
+    document.getElementById("btn-ghost").addEventListener("click", () => this.toggleGhostMode());
+    document.getElementById("btn-mute-toggle").addEventListener("click", () => this.toggleMute());
+    document.getElementById("btn-hands-free")?.addEventListener("click", () => this.toggleHandsFree());
+    document.getElementById("btn-stop-dance")?.addEventListener("click", () => this.stopDance(true));
+
+    this._bindDragAndDropImport();
+
+    document.getElementById("btn-history").addEventListener("click", () => {
+      document.getElementById("history-drawer").classList.toggle("open");
+      this.bridge.syncNow();
+    });
+    document.getElementById("btn-close-history").addEventListener("click", () => {
+      document.getElementById("history-drawer").classList.remove("open");
+      this.bridge.syncNow();
+    });
+    document.getElementById("btn-clear-history-quick").addEventListener("click", async () => {
+      await fetch("/api/memory/short-term", { method: "DELETE" });
+      this.recentMessages = [];
+      this.renderHistory();
+      this.showToast("已清除短期對話紀錄（長期記憶仍保留）", "info");
+    });
+
+    document.getElementById("btn-settings").addEventListener("click", () => this.settingsUI.open());
+    document.getElementById("btn-open-browser").addEventListener("click", () => {
+      fetch("/api/desktop/open-browser", { method: "POST" }).catch(() => {});
+    });
+
+    // Native smooth window drag anywhere on top bar (non-button space) OR dedicated ✥ move button
+    const startWindowMove = (e) => {
+      if (!this.isDesktopApp || e.button !== 0) return;
+      e.preventDefault();
+      fetch("/api/desktop/start-move", { method: "POST" }).catch(() => {});
+    };
+    document.getElementById("top-bar").addEventListener("mousedown", (e) => {
+      if (e.target.closest("button") && e.target.closest("button").id !== "btn-win-move") return;
+      startWindowMove(e);
+    });
+    document.getElementById("btn-win-move").addEventListener("mousedown", startWindowMove);
+    // Alt+Left-drag repositions window; Ctrl+click interacts in desktop-locked mode;
+    // in Normal Window Mode, a quick left tap (<6px drag, <320ms) directly pats/teases Hanser without holding Ctrl!
+    const canvasEl = document.getElementById("mmd-canvas");
+    let canvasDown = null;
+    canvasEl.addEventListener("mousedown", (e) => {
+      if (e.button !== 0) return;
+      if (this.isDesktopApp && e.altKey) {
+        startWindowMove(e);
+        return;
+      }
+      if (e.ctrlKey && this.config?.character?.touch_interaction_enabled !== false) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.handleCharacterTouch(e.clientX, e.clientY);
+        return;
+      }
+      if (!this.config?.window?.desktop_mode && this.config?.character?.touch_interaction_enabled !== false) {
+        canvasDown = { x: e.clientX, y: e.clientY, t: Date.now() };
+      }
+    });
+    canvasEl.addEventListener("mouseup", (e) => {
+      if (e.button !== 0 || !canvasDown) return;
+      const dx = e.clientX - canvasDown.x;
+      const dy = e.clientY - canvasDown.y;
+      const dt = Date.now() - canvasDown.t;
+      canvasDown = null;
+      if (
+        !this.config?.window?.desktop_mode &&
+        !e.altKey &&
+        !e.ctrlKey &&
+        this.config?.character?.touch_interaction_enabled !== false &&
+        Math.hypot(dx, dy) < 6 &&
+        dt < 320
+      ) {
+        this.handleCharacterTouch(e.clientX, e.clientY);
+      }
+    });
+    document.getElementById("resize-grip").addEventListener("mousedown", (e) => {
+      if (!this.isDesktopApp || e.button !== 0) return;
+      e.preventDefault();
+      fetch("/api/desktop/start-resize", { method: "POST" }).catch(() => {});
+    });
+    document.getElementById("btn-win-min").addEventListener("click", () => {
+      fetch("/api/desktop/minimize", { method: "POST" }).catch(() => {});
+    });
+    document.getElementById("btn-win-close").addEventListener("click", () => {
+      fetch("/api/desktop/quit", { method: "POST" }).catch(() => {});
+    });
+    document.getElementById("btn-close-bubble").addEventListener("click", () => {
+      document.getElementById("speech-bubble").classList.add("hidden");
+      this.bridge.syncNow();
+    });
+
+    // Vision confirm dialog
+    document.getElementById("btn-vision-cancel").addEventListener("click", () => {
+      this.pendingVisionConfirm = null;
+      document.getElementById("vision-confirm-dialog").classList.remove("open");
+      this.bridge.syncNow();
+    });
+    document.getElementById("btn-vision-ok").addEventListener("click", () => {
+      const pending = this.pendingVisionConfirm;
+      this.pendingVisionConfirm = null;
+      document.getElementById("vision-confirm-dialog").classList.remove("open");
+      this.bridge.syncNow();
+      if (pending) {
+        this.sendChat(pending.message, true, true, pending.stagedScreenshotId || null);
+      }
+    });
+  }
+
+  _bindEngines() {
+    this.stage.onCameraChanged = (camState) => {
+      clearTimeout(this._cameraSaveDebounce);
+      this._cameraSaveDebounce = setTimeout(() => {
+        if (!this.config) return;
+        this.config.camera = camState;
+        fetch("/api/config", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ camera: camState }),
+        }).catch(() => {});
+      }, 650);
+    };
+
+    this.audio.onStateChange = ({ playing, speakingTTS, sourceLabel }) => {
+      if (playing) {
+        this._setStatus("speaking", sourceLabel || "說話中");
+      } else if (!this.isThinking && !this.voiceInput.isRecording) {
+        this._setStatus("idle", "待機中");
+        // Smoothly return to idle motion shortly after speaking completes & restart idle countdown
+        setTimeout(() => {
+          if (!this.audio.isPlaying && !this.isThinking) {
+            this.stage.setEmotion("neutral");
+            this._scheduleIdleMotion();
+          }
+        }, 1200);
+      }
+      if (sourceLabel) {
+        const srcEl = document.getElementById("bubble-source");
+        if (srcEl) srcEl.textContent = sourceLabel;
+      }
+    };
+
+    this.audio.onError = (msg) => {
+      this.showToast(msg, "error", 4500);
+    };
+
+    this.voiceInput.isAssistantSpeaking = () => this.audio.isPlaying;
+    this.voiceInput.onSpeechStart = () => {
+      // Instant barge-in: stop character's current speech when user starts speaking in hands-free mode
+      if (this.audio.isPlaying && this.config?.stt?.barge_in_enabled !== false) {
+        this.audio.stopAll();
+      }
+    };
+    this.voiceInput.onStateChange = (st) => {
+      const micBtn = document.getElementById("btn-mic");
+      const hfBtn = document.getElementById("btn-hands-free");
+      micBtn.classList.toggle("recording", st === "recording");
+      if (hfBtn) hfBtn.classList.toggle("hands-free-on", this.voiceInput.handsFreeActive);
+      if (st === "recording") {
+        this._setStatus("recording", this.voiceInput.handsFreeActive ? "偵測說話中..." : "聆聽語音中...");
+      } else if (st === "transcribing") {
+        this._setStatus("thinking", "語音辨識中...");
+      } else if (st === "listening") {
+        if (!this.isThinking && !this.audio.isPlaying) {
+          this._setStatus("idle", "免按鍵聆聽中");
+        }
+      } else if (!this.isThinking && !this.audio.isPlaying) {
+        this._setStatus("idle", "待機中");
+      }
+    };
+
+    this.voiceInput.onResult = ({ text, engine }) => {
+      this.showToast(`語音辨識完成 (${engine})：「${text}」`, "success", 2800);
+      const stagedId = this.stagedScreenshot?.id || null;
+      const includeShot = this.attachScreenshotNext || Boolean(stagedId);
+      this._clearStagedScreenshot(false);
+      this.sendChat(text, includeShot, false, stagedId);
+    };
+
+    this.voiceInput.onError = (msg) => {
+      this.showToast(msg, "error", 4200);
+    };
+  }
+
+  _exposeDesktopHooks() {
+    // Called directly from PyQt6 at 60Hz for zero-latency Ghost Cutout tracking even during click-through!
+    window.__hanserUpdateCursor = (cssX, cssY) => {
+      this.stage.setCursorPosition(cssX, cssY);
+    };
+  }
+
+  _connectWebSocket() {
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const url = `${proto}//${window.location.host}/ws`;
+    const ws = new WebSocket(url);
+    this._ws = ws;
+
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        this._handleServerEvent(msg.type, msg.payload || {});
+      } catch (_) {}
+    };
+    ws.onclose = () => {
+      setTimeout(() => this._connectWebSocket(), 2000);
+    };
+  }
+
+  _handleServerEvent(type, payload) {
+    if (type === "desktop_mode_changed") {
+      const on = Boolean(payload.desktop_mode);
+      if (this.config) this.config.window.desktop_mode = on;
+      this._applyDesktopModeVisuals(on);
+      this.showToast(
+        on ? "已進入桌面鎖定穿透模式（F1 解鎖，輸入框仍可點擊操作）" : "已切換回一般視窗模式（可拖曳縮放與旋轉鏡頭）",
+        "info"
+      );
+    } else if (type === "ghost_mode_changed") {
+      const on = Boolean(payload.enabled);
+      if (this.config) this.config.ghost.enabled = on;
+      this.stage.setGhostConfig({ enabled: on });
+      this._applyGhostVisuals(on);
+      this.showToast(
+        on ? "虛化模式已開啟：滑鼠周圍將透明挖空露出後方桌面" : "虛化模式已關閉：角色恢復完整顯示",
+        "info",
+        3400,
+        on ? "ghost" : "sparkles"
+      );
+    } else if (type === "minimal_mode_changed") {
+      const on = Boolean(payload.minimal_mode);
+      if (this.config) this.config.window.minimal_mode = on;
+      this._applyMinimalModeVisuals(on);
+      if (on) {
+        this.showToast("已進入極簡純角色模式（按 F4 隨時呼出輸入框）", "info", 2600, "eye-off");
+      } else if (payload.focus_input) {
+        setTimeout(() => document.getElementById("chat-input")?.focus(), 60);
+      }
+    } else if (type === "game_mode_changed") {
+      const active = Boolean(payload.active);
+      this.inGameMode = active;
+      const targetFps = payload.target_fps ?? this.config?.system?.game_mode_fps ?? 15;
+      this.stage.setGameThrottle(active, targetFps);
+      if (active && this.audio.isPlaying && !this.audio.isSpeakingTTS) {
+        this.audio.stopAll();
+      }
+    } else if (type === "hotkey_vision_trigger") {
+      this.triggerVisionCapture();
+    } else if (type === "hotkey_warning") {
+      if (payload.detail) this.showToast(payload.detail, "error", 5200);
+    } else if (type === "sovits_download_progress") {
+      this.settingsUI.onSovitsDownloadProgress(payload);
+    } else if (type === "character_changed") {
+      if (payload.persona) this.persona = payload.persona;
+      if (payload.active_character_id) this.activeCharacterId = payload.active_character_id;
+      if (Array.isArray(payload.idle_voices)) this.idleVoices = payload.idle_voices;
+      this._syncPersonaLabels();
+      if (payload.config) this.applyConfig(payload.config);
+      this.showToast(`已切換角色卡：${payload.card?.name || this.persona.name}`, "success", 3400, "user-round");
+    } else if (type === "watch_mode_changed") {
+      const on = Boolean(payload.enabled);
+      if (this.config?.vision) this.config.vision.watch_mode_enabled = on;
+      this._applyWatchVisuals(on);
+    } else if (type === "watch_reaction") {
+      this._handleWatchReaction(payload);
+    } else if (type === "dances_updated") {
+      if (Array.isArray(payload.dances)) this.dances = payload.dances;
+    } else if (type === "assets_updated") {
+      if (Array.isArray(payload.pmx_models)) this.pmxModels = payload.pmx_models;
+      if (Array.isArray(payload.character_cards)) this.characterCards = payload.character_cards;
+    } else if (type === "config_updated") {
+      this.applyConfig(payload);
+    }
+  }
+
+  _handleWatchReaction(payload) {
+    if (!payload || !payload.text) return;
+    if (payload.assistant_message) {
+      this.recentMessages.push(payload.assistant_message);
+      this.renderHistory();
+    }
+    const emotion = payload.emotion || "surprised";
+    const willSpeak = Boolean(!this.config?.tts?.muted && payload.tts_segments && payload.tts_segments.length > 0);
+    clearTimeout(this._idleMotionTimer);
+    this.stage.setEmotion(emotion, {
+      loop: false,
+      resetEmotion: !willSpeak,
+      onComplete: () => {
+        if (!this.audio.isPlaying && !this.isThinking) this._scheduleIdleMotion();
+      },
+    });
+    this.showSpeechBubble(payload.text, emotion, "陪看主動反應", 12000);
+    if (willSpeak) {
+      this.audio.speakSegments(payload.tts_segments);
+    }
+  }
+
+  async toggleWatchMode() {
+    try {
+      const resp = await fetch("/api/vision/watch/toggle", { method: "POST" });
+      const data = await resp.json();
+      if (resp.ok) {
+        this._applyWatchVisuals(Boolean(data.enabled));
+        this.showToast(
+          data.enabled
+            ? "陪看／陪玩主動反應已開啟（僅於畫面明顯變化時偶爾搭話）"
+            : "陪看／陪玩主動反應已關閉",
+          "info",
+          3600,
+          "scan-eye"
+        );
+      }
+    } catch (err) {
+      this.showToast(`切換陪看模式失敗：${err.message}`, "error");
+    }
+  }
+
+  async toggleHandsFree() {
+    if (!this.config) return;
+    const nextOn = !Boolean(this.config.stt?.hands_free_enabled);
+    if (nextOn && !this.config.stt?.enabled) {
+      this.showToast("請先在「設定 → 語音與克隆」啟用語音輸入功能。", "info");
+      return;
+    }
+    try {
+      const resp = await fetch("/api/config", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ stt: { hands_free_enabled: nextOn } }),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        this.applyConfig(data.config, data.provider_summary);
+        this.showToast(
+          nextOn
+            ? "已開啟免按鍵連續語音對話：直接開口說話即可，說完停頓 1 秒自動送出！"
+            : "已關閉免按鍵連續語音對話",
+          "info",
+          3800,
+          "audio-lines"
+        );
+      }
+    } catch (err) {
+      this.showToast(`切換免按鍵語音失敗：${err.message}`, "error");
+    }
+  }
+
+  applyCameraPreset(presetId) {
+    const preset = this.stage.setCameraPreset(presetId, true);
+    if (!preset) return;
+    if (this.config?.character) this.config.character.camera_preset = preset.id;
+    fetch("/api/config", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        character: { camera_preset: preset.id },
+        camera: {
+          pos_x: preset.pos_x,
+          pos_y: preset.pos_y,
+          pos_z: preset.pos_z,
+          target_x: preset.target_x,
+          target_y: preset.target_y,
+          target_z: preset.target_z,
+          fov: preset.fov,
+        },
+      }),
+    }).catch(() => {});
+    this.showToast(`鏡頭已平滑切換為：${preset.label}`, "info", 2200, "video");
+  }
+
+  cycleCameraPreset() {
+    const order = ["full", "half", "closeup"];
+    const cur = this.config?.character?.camera_preset || "full";
+    const idx = order.indexOf(cur);
+    const next = order[(idx + 1) % order.length];
+    this.applyCameraPreset(next);
+  }
+
+  async playDanceById(danceId) {
+    if (!this.dances.length) {
+      try {
+        const res = await fetch("/api/dances").then((r) => r.json());
+        this.dances = res.dances || [];
+      } catch (_) {}
+    }
+    let target = null;
+    if (!danceId || danceId === "random") {
+      const customDances = this.dances.filter((d) => d.type === "vmd");
+      const pool = customDances.length ? customDances : this.dances;
+      target = pool[Math.floor(Math.random() * pool.length)] || null;
+    } else {
+      target =
+        this.dances.find((d) => d.id === danceId || d.name === danceId) ||
+        this.dances.find((d) => d.id.toLowerCase().includes(danceId.toLowerCase())) ||
+        this.dances[0] ||
+        null;
+    }
+    if (!target) {
+      this.showToast("尚未找到可播放的舞蹈，請把 .vmd 拖進視窗或放進 dance/ 資料夾。", "info");
+      return;
+    }
+
+    clearTimeout(this._idleMotionTimer);
+    this.audio.stopAll();
+    const banner = document.getElementById("dance-banner");
+    const bannerTitle = document.getElementById("dance-banner-title");
+    if (bannerTitle) bannerTitle.textContent = `正在表演：${target.name}`;
+    if (banner) banner.classList.remove("hidden");
+    this.bridge.syncNow();
+
+    const finishDance = () => {
+      this.audio.stopDanceMusic();
+      if (banner) banner.classList.add("hidden");
+      this.bridge.syncNow();
+      this._scheduleIdleMotion();
+    };
+
+    try {
+      if (target.type === "routine") {
+        this.stage.playDanceRoutine(target.id, target.sequence || ["confident", "hair_flip", "present", "shy"], finishDance);
+      } else if (target.vmd_url) {
+        if (target.audio_url && !this.config?.tts?.muted) {
+          this.audio.playDanceMusicUrl(target.audio_url);
+        }
+        await this.stage.playDanceVmd(target.id, target.vmd_url, finishDance);
+      }
+    } catch (err) {
+      finishDance();
+      this.showToast(`舞蹈播放失敗：${err.message || err}`, "error");
+    }
+  }
+
+  stopDance(notify = false) {
+    this.audio.stopDanceMusic();
+    this.stage.stopDance(true);
+    document.getElementById("dance-banner")?.classList.add("hidden");
+    this.bridge.syncNow();
+    this._scheduleIdleMotion();
+    if (notify) this.showToast("已停止舞蹈表演，回到待機狀態", "info", 2200);
+  }
+
+  _bindDragAndDropImport() {
+    const overlay = document.getElementById("drop-overlay");
+    if (!overlay) return;
+    let dragDepth = 0;
+
+    window.addEventListener("dragenter", (e) => {
+      if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes("Files")) return;
+      e.preventDefault();
+      dragDepth += 1;
+      overlay.classList.remove("hidden");
+    });
+    window.addEventListener("dragover", (e) => {
+      if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes("Files")) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+    });
+    window.addEventListener("dragleave", (e) => {
+      if (dragDepth > 0) dragDepth -= 1;
+      if (dragDepth === 0) overlay.classList.add("hidden");
+    });
+    window.addEventListener("drop", async (e) => {
+      dragDepth = 0;
+      overlay.classList.add("hidden");
+      const files = Array.from(e.dataTransfer?.files || []);
+      if (!files.length) return;
+      e.preventDefault();
+
+      const zipFile = files.find((f) => f.name.toLowerCase().endsWith(".zip"));
+      const vmdFiles = files.filter((f) => f.name.toLowerCase().endsWith(".vmd"));
+      const audioFiles = files.filter((f) => /\.(mp3|wav|ogg|m4a|flac)$/i.test(f.name));
+
+      if (vmdFiles.length > 0) {
+        const fd = new FormData();
+        for (const f of [...vmdFiles, ...audioFiles]) fd.append("files", f, f.name);
+        this.showToast("正在匯入 VMD 舞蹈檔案...", "info");
+        try {
+          const resp = await fetch("/api/dances/import", { method: "POST", body: fd });
+          const data = await resp.json();
+          if (!resp.ok) throw new Error(data.detail || "匯入舞蹈失敗");
+          this.dances = data.dances || this.dances;
+          this.showToast(data.message || "舞蹈匯入完成！立即開始表演！", "success", 3800, "music");
+          this.playDanceById(data.id);
+        } catch (err) {
+          this.showToast(err.message, "error", 4500);
+        }
+        return;
+      }
+
+      if (zipFile) {
+        const fd = new FormData();
+        fd.append("file", zipFile, zipFile.name);
+        this.showToast(`正在匯入 PMX 模型包：${zipFile.name}...`, "info");
+        try {
+          const resp = await fetch("/api/pmx/import", { method: "POST", body: fd });
+          const data = await resp.json();
+          if (!resp.ok) throw new Error(data.detail || "匯入 PMX 失敗");
+          this.pmxModels = data.pmx_models || this.pmxModels;
+          this.characterCards = data.character_cards || this.characterCards;
+          this.showToast(`${data.message}（可至設定 → 角色與動作一鍵切換）`, "success", 4500);
+        } catch (err) {
+          this.showToast(err.message, "error", 4500);
+        }
+        return;
+      }
+
+      this.showToast("請拖入 .vmd 舞蹈檔（可配 .mp3/.wav）或包含 .pmx 的 .zip 壓縮檔。", "info", 3800);
+    });
+  }
+
+  async toggleDesktopMode() {
+    try {
+      await fetch("/api/desktop/toggle-mode", { method: "POST" });
+    } catch (err) {
+      this.showToast(`切換視窗模式失敗：${err.message}`, "error");
+    }
+  }
+
+  async toggleGhostMode() {
+    try {
+      await fetch("/api/desktop/toggle-ghost", { method: "POST" });
+    } catch (err) {
+      this.showToast(`切換虛化模式失敗：${err.message}`, "error");
+    }
+  }
+
+  async toggleMinimalMode() {
+    try {
+      await fetch("/api/desktop/toggle-minimal", { method: "POST" });
+    } catch (err) {
+      this.showToast(`切換極簡模式失敗：${err.message}`, "error");
+    }
+  }
+
+  handleCharacterTouch(clientX, clientY) {
+    const now = Date.now();
+    if (now - this._lastTouchAt < 750 || this.isThinking) return;
+    const zone = this.stage.hitTestCharacter(clientX, clientY);
+    if (!zone) return;
+    this._lastTouchAt = now;
+
+    const isHead = zone === "head";
+    const baseLabel = isHead ? "摸頭互動" : "點擊互動";
+    const zoneVoices = this.idleVoices.filter((v) => _getVoiceProfile(v.text).zones.includes(zone));
+    const canSpeakTouch =
+      !this.config?.tts?.muted &&
+      !this.inGameMode &&
+      !this.audio.isSpeakingTTS &&
+      zoneVoices.length > 0;
+
+    // 50% motion + matching voice + synced dialogue bubble; 50% motion-only (silent)
+    const withVoice = canSpeakTouch && Math.random() < 0.5;
+    clearTimeout(this._idleMotionTimer);
+
+    if (withVoice) {
+      const candidates =
+        zoneVoices.length > 1
+          ? zoneVoices.filter((v) => v.url !== this._lastTouchVoiceUrl)
+          : zoneVoices;
+      const voiceItem = candidates[Math.floor(Math.random() * candidates.length)];
+      this._lastTouchVoiceUrl = voiceItem.url;
+
+      const profile = _getVoiceProfile(voiceItem.text);
+      const emotion = profile.motions[Math.floor(Math.random() * profile.motions.length)];
+
+      // Sync motion + speech bubble text (exact spoken line!) + audio playback
+      this.stage.setEmotion(emotion, {
+        loop: false,
+        resetEmotion: false,
+        onComplete: () => {
+          if (!this.audio.isPlaying && !this.isThinking) {
+            this.stage.setEmotion("neutral");
+            this._scheduleIdleMotion();
+          }
+        },
+      });
+      this.showSpeechBubble(voiceItem.text, emotion, baseLabel, 8500);
+      this.audio.playIdleVoiceUrl(voiceItem.url, baseLabel, true);
+    } else {
+      const silentPool = TOUCH_SILENT_REACTIONS[isHead ? "head" : "body"];
+      const candidates =
+        silentPool.length > 1
+          ? silentPool.filter((r) => `${r.emotion}:${r.text}` !== this._lastTouchSilentKey)
+          : silentPool;
+      const pick = candidates[Math.floor(Math.random() * candidates.length)];
+      this._lastTouchSilentKey = `${pick.emotion}:${pick.text}`;
+
+      this.stage.setEmotion(pick.emotion, {
+        loop: false,
+        resetEmotion: true,
+        onComplete: () => this._scheduleIdleMotion(),
+      });
+      this.showSpeechBubble(pick.text, pick.emotion, baseLabel, 4800);
+    }
+  }
+
+  async toggleMute() {
+    if (!this.config) return;
+    const nextMuted = !Boolean(this.config.tts.muted);
+    if (nextMuted) {
+      this.audio.stopAll();
+    }
+    try {
+      const resp = await fetch("/api/config", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tts: { muted: nextMuted } }),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        this.applyConfig(data.config, data.provider_summary);
+        this.showToast(
+          nextMuted
+            ? "已開啟靜音模式：AI 回覆將不進行語音生成，並暫停待機語音"
+            : "已恢復語音模式",
+          "info",
+          3400,
+          nextMuted ? "volume-x" : "volume-2"
+        );
+      }
+    } catch (err) {
+      this.showToast(`切換靜音失敗：${err.message}`, "error");
+    }
+  }
+
+  async triggerVisionCapture() {
+    if (!this.config?.vision?.enabled) {
+      this.showToast("視覺分析已在設定中關閉，請先啟用後再按 F2。", "info");
+      return;
+    }
+    const prompt = this.config.vision.default_f2_prompt || "看看我現在的螢幕畫面吧！";
+    await this.sendChat(prompt, true, false);
+  }
+
+  sendChatFromInput() {
+    const inp = document.getElementById("chat-input");
+    let text = (inp.value || "").trim();
+    const stagedId = this.stagedScreenshot?.id || null;
+    const includeShot = this.attachScreenshotNext || Boolean(stagedId);
+    if (!text) {
+      if (includeShot) {
+        text = this.config?.vision?.default_f2_prompt || "看看我現在螢幕上的畫面吧！";
+      } else {
+        return;
+      }
+    }
+    inp.value = "";
+    inp.style.height = "auto";
+    this._clearStagedScreenshot(false);
+    this.sendChat(text, includeShot, false, stagedId);
+  }
+
+  async sendChat(message, includeScreenshot = false, confirmedVision = false, stagedScreenshotId = null) {
+    if (this.isThinking) {
+      this.showToast("Hanser 正在思考上一句話，請等她說完再傳送喔！", "info");
+      return;
+    }
+
+    if (this.config?.system?.streaming_chat !== false) {
+      await this.sendChatStreaming(message, includeScreenshot, confirmedVision, stagedScreenshotId);
+      return;
+    }
+
+    // Non-streaming fallback path
+    clearTimeout(this._idleMotionTimer);
+    this.audio.stopAll();
+    this.isThinking = true;
+    document.getElementById("btn-send").disabled = true;
+    this._setStatus("thinking", includeScreenshot ? "觀察螢幕與思考中..." : "思考中...");
+    this.stage.setEmotion("thinking", { loop: true });
+
+    try {
+      const resp = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message,
+          include_screenshot: includeScreenshot,
+          confirmed_vision: confirmedVision,
+          staged_screenshot_id: stagedScreenshotId,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data.detail || `請求失敗 (${resp.status})`);
+      }
+
+      if (data.requires_vision_confirmation) {
+        this.pendingVisionConfirm = {
+          message: data.pending_message,
+          stagedScreenshotId: data.staged_screenshot_id || stagedScreenshotId,
+        };
+        document.getElementById("vision-confirm-text").textContent = data.notice;
+        document.getElementById("vision-confirm-dialog").classList.add("open");
+        this.stage.setEmotion("neutral");
+        this._setStatus("idle", "待機中");
+        this.bridge.syncNow();
+        return;
+      }
+
+      if (data.user_message) this.recentMessages.push(data.user_message);
+      if (data.assistant_message) this.recentMessages.push(data.assistant_message);
+      this.renderHistory();
+
+      const emotion = data.emotion || "neutral";
+      const replyText = data.assistant_message?.content || "";
+      const willSpeak = Boolean(!this.config?.tts?.muted && data.tts_segments && data.tts_segments.length > 0);
+      this.stage.setEmotion(emotion, {
+        loop: false,
+        resetEmotion: !willSpeak,
+        onComplete: () => {
+          if (!this.audio.isPlaying && !this.isThinking) this._scheduleIdleMotion();
+        },
+      });
+
+      const srcInfo = data.screenshot_meta
+        ? `視覺 ${data.screenshot_meta.width}×${data.screenshot_meta.height}`
+        : "";
+      this.showSpeechBubble(replyText, emotion, srcInfo, 14000);
+
+      if (data.remembered_facts && data.remembered_facts.length > 0) {
+        this.showToast(`Hanser 記住了：${data.remembered_facts[0].content}`, "success", 3600, "brain");
+      }
+
+      if (willSpeak) {
+        this.audio.speakSegments(data.tts_segments);
+      } else {
+        this._setStatus("idle", "待機中");
+        if (emotion === "neutral") this._scheduleIdleMotion();
+      }
+      if (data.dance_id) {
+        setTimeout(() => this.playDanceById(data.dance_id), willSpeak ? 1500 : 300);
+      }
+    } catch (err) {
+      this.stage.setEmotion("impatient", {
+        loop: false,
+        resetEmotion: true,
+        onComplete: () => this._scheduleIdleMotion(),
+      });
+      this.showToast(err.message || "網路或 AI 服務發生錯誤", "error", 5000);
+      this._setStatus("idle", "待機中");
+    } finally {
+      this.isThinking = false;
+      document.getElementById("btn-send").disabled = false;
+    }
+  }
+
+  async sendChatStreaming(message, includeScreenshot = false, confirmedVision = false, stagedScreenshotId = null) {
+    clearTimeout(this._idleMotionTimer);
+    this.audio.stopAll();
+    this.isThinking = true;
+    document.getElementById("btn-send").disabled = true;
+    this._setStatus("thinking", includeScreenshot ? "觀察螢幕與串流思考中..." : "串流思考中...");
+    this.stage.setEmotion("thinking", { loop: true });
+
+    const ttsMode = this.config?.tts?.mode || "off";
+    const ttsCanSpeak =
+      this.config?.tts?.enabled &&
+      ttsMode !== "off" &&
+      !this.config?.tts?.muted;
+    const useLiveWs =
+      ttsCanSpeak &&
+      this.config?.tts?.ws_streaming !== false &&
+      (ttsMode === "fish_audio" || ttsMode === "minimax");
+
+    let streamSessionId = null;
+    let liveWsSessionId = null;
+    let liveWsFailed = false;
+    let liveDeltaBuf = "";
+    let collectedSentences = [];
+    let chatDone = false;
+    let streamEmotion = "neutral";
+    let streamedText = "";
+
+    const startHttpFallback = () => {
+      if (liveWsFailed) return;
+      liveWsFailed = true;
+      liveWsSessionId = null;
+      if (collectedSentences.length > 0) {
+        streamSessionId = this.audio.beginStream();
+        for (const s of collectedSentences) {
+          this.audio.enqueueStreamSentence(s, streamSessionId);
+        }
+        if (chatDone) this.audio.finishStream(streamSessionId);
+      }
+    };
+
+    const flushLiveClause = (force = false) => {
+      if (liveWsSessionId === null || liveWsFailed) return;
+      if (force) {
+        if (liveDeltaBuf.trim()) {
+          this.audio.pushLiveText(liveDeltaBuf, liveWsSessionId);
+          liveDeltaBuf = "";
+        }
+        return;
+      }
+      // Push early clause chunks (6+ chars ending at punctuation, or 16+ chars) for <0.5s first-audio latency!
+      const match = liveDeltaBuf.match(/^([\s\S]{5,}?[，,、。！？!?；;…\n])([\s\S]*)$/);
+      if (match) {
+        this.audio.pushLiveText(match[1], liveWsSessionId);
+        liveDeltaBuf = match[2];
+      } else if (liveDeltaBuf.length >= 16) {
+        this.audio.pushLiveText(liveDeltaBuf, liveWsSessionId);
+        liveDeltaBuf = "";
+      }
+    };
+
+    try {
+      const resp = await fetch("/api/chat/stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message,
+          include_screenshot: includeScreenshot,
+          confirmed_vision: confirmedVision,
+          staged_screenshot_id: stagedScreenshotId,
+        }),
+      });
+      if (!resp.ok) {
+        let detail = `請求失敗 (${resp.status})`;
+        try {
+          const j = await resp.json();
+          if (j.detail) detail = j.detail;
+        } catch (_) {}
+        throw new Error(detail);
+      }
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let sseBuf = "";
+
+      const handleEvent = (evType, payload) => {
+        if (evType === "confirm") {
+          this.pendingVisionConfirm = {
+            message: payload.pending_message,
+            stagedScreenshotId: payload.staged_screenshot_id || stagedScreenshotId,
+          };
+          document.getElementById("vision-confirm-text").textContent = payload.notice;
+          document.getElementById("vision-confirm-dialog").classList.add("open");
+          this.stage.setEmotion("neutral");
+          this._setStatus("idle", "待機中");
+          this.bridge.syncNow();
+        } else if (evType === "emotion") {
+          streamEmotion = payload.emotion || "neutral";
+          this.stage.setEmotion(streamEmotion, { loop: false, resetEmotion: false });
+        } else if (evType === "delta") {
+          const chunk = payload.text || "";
+          streamedText += chunk;
+          this.showSpeechBubble(streamedText, streamEmotion, "串流回覆中…", 0);
+          if (useLiveWs && !liveWsFailed && chunk) {
+            if (liveWsSessionId === null) {
+              liveWsSessionId = this.audio.beginLiveStream(ttsMode, () => startHttpFallback());
+            }
+            liveDeltaBuf += chunk;
+            flushLiveClause(false);
+          }
+        } else if (evType === "sentence") {
+          if (ttsCanSpeak && payload.text) {
+            collectedSentences.push(payload.text);
+            if (!useLiveWs || liveWsFailed) {
+              if (streamSessionId === null) {
+                streamSessionId = this.audio.beginStream();
+              }
+              this.audio.enqueueStreamSentence(payload.text, streamSessionId);
+            }
+          }
+        } else if (evType === "done") {
+          chatDone = true;
+          if (liveWsSessionId !== null && !liveWsFailed) {
+            flushLiveClause(true);
+            this.audio.finishLiveStream(liveWsSessionId);
+          }
+          if (streamSessionId !== null) {
+            this.audio.finishStream(streamSessionId);
+          }
+          if (payload.user_message) this.recentMessages.push(payload.user_message);
+          if (payload.assistant_message) this.recentMessages.push(payload.assistant_message);
+          this.renderHistory();
+
+          const speakingActive = liveWsSessionId !== null || streamSessionId !== null;
+          const finalEmotion = payload.emotion || streamEmotion;
+          const finalText = payload.assistant_message?.content || streamedText;
+          if (finalEmotion !== streamEmotion || this.stage.currentMotionId === "thinking") {
+            this.stage.setEmotion(finalEmotion, {
+              loop: false,
+              resetEmotion: !speakingActive,
+              onComplete: () => {
+                if (!this.audio.isPlaying && !this.isThinking) this._scheduleIdleMotion();
+              },
+            });
+          } else if (!speakingActive) {
+            if (this.stage.currentMotionId === "idle") {
+              this.stage.setEmotion("neutral");
+              this._scheduleIdleMotion();
+            } else if (this.stage._activeOneShot) {
+              this.stage._activeOneShot.resetEmotion = true;
+              this.stage._activeOneShot.onComplete = () => this._scheduleIdleMotion();
+            }
+          }
+          const srcInfo = payload.screenshot_meta
+            ? `視覺 ${payload.screenshot_meta.width}×${payload.screenshot_meta.height}`
+            : "";
+          this.showSpeechBubble(finalText, finalEmotion, srcInfo, 14000);
+
+          if (payload.remembered_facts && payload.remembered_facts.length > 0) {
+            this.showToast(`Hanser 記住了：${payload.remembered_facts[0].content}`, "success", 3600, "brain");
+          }
+          if (!speakingActive) {
+            this._setStatus("idle", "待機中");
+          }
+          if (payload.dance_id) {
+            setTimeout(() => this.playDanceById(payload.dance_id), speakingActive ? 1500 : 300);
+          }
+        } else if (evType === "error") {
+          throw new Error(payload.detail || "AI 串流發生錯誤");
+        }
+      };
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        sseBuf += decoder.decode(value, { stream: true });
+        let splitIdx;
+        while ((splitIdx = sseBuf.indexOf("\n\n")) !== -1) {
+          const block = sseBuf.slice(0, splitIdx);
+          sseBuf = sseBuf.slice(splitIdx + 2);
+          let evType = "message";
+          let dataStr = "";
+          for (const line of block.split(/\r?\n/)) {
+            if (line.startsWith("event:")) evType = line.slice(6).trim();
+            else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
+          }
+          if (dataStr) {
+            handleEvent(evType, JSON.parse(dataStr));
+          }
+        }
+      }
+      if (liveWsSessionId !== null && !liveWsFailed) {
+        flushLiveClause(true);
+        this.audio.finishLiveStream(liveWsSessionId);
+      }
+      if (streamSessionId !== null) {
+        this.audio.finishStream(streamSessionId);
+      }
+    } catch (err) {
+      if (liveWsSessionId !== null && !liveWsFailed) {
+        this.audio.finishLiveStream(liveWsSessionId);
+      }
+      if (streamSessionId !== null) {
+        this.audio.finishStream(streamSessionId);
+      }
+      this.stage.setEmotion("impatient", {
+        loop: false,
+        resetEmotion: true,
+        onComplete: () => this._scheduleIdleMotion(),
+      });
+      this.showToast(err.message || "網路或 AI 服務發生錯誤", "error", 5000);
+      this._setStatus("idle", "待機中");
+    } finally {
+      this.isThinking = false;
+      document.getElementById("btn-send").disabled = false;
+    }
+  }
+
+  _scheduleIdleVoice() {
+    clearTimeout(this._idleVoiceTimer);
+    if (!this.config?.character?.idle_voice_enabled || !this.idleVoices.length) return;
+    const minS = Math.max(10, this.config.character.idle_voice_min_interval || 45);
+    const maxS = Math.max(minS + 5, this.config.character.idle_voice_max_interval || 110);
+    const delayMs = (minS + Math.random() * (maxS - minS)) * 1000;
+    this._idleVoiceTimer = setTimeout(() => {
+      this.triggerIdleVoice(false);
+      this._scheduleIdleVoice();
+    }, delayMs);
+  }
+
+  async triggerIdleVoice(manual = false) {
+    if (!this.idleVoices.length) return;
+    if (this.config?.tts?.muted) {
+      if (manual) this.showToast("目前為靜音模式，請先取消靜音再播放語音。", "info");
+      return;
+    }
+    if (!manual && (this.inGameMode || this.isThinking || this.audio.isPlaying || this.audio.isSpeakingTTS || this.voiceInput.isRecording)) {
+      return;
+    }
+    if (manual) this.audio.stopAll();
+
+    let idx = Math.floor(Math.random() * this.idleVoices.length);
+    if (this.idleVoices.length > 1 && idx === this._lastIdleVoiceIdx) {
+      idx = (idx + 1) % this.idleVoices.length;
+    }
+    this._lastIdleVoiceIdx = idx;
+    const item = this.idleVoices[idx];
+    const profile = _getVoiceProfile(item.text);
+    const emotion = profile.motions[Math.floor(Math.random() * profile.motions.length)];
+
+    clearTimeout(this._idleMotionTimer);
+    this.stage.setEmotion(emotion, {
+      loop: false,
+      resetEmotion: false,
+      onComplete: () => {
+        if (!this.audio.isPlaying && !this.isThinking) {
+          this.stage.setEmotion("neutral");
+          this._scheduleIdleMotion();
+        }
+      },
+    });
+    this.showSpeechBubble(item.text, emotion, "待機語音", 9000);
+    await this.audio.playIdleVoiceUrl(item.url, "待機語音", manual);
+  }
+
+  _scheduleIdleMotion() {
+    clearTimeout(this._idleMotionTimer);
+    if (!this.config?.character?.idle_motion_enabled) return;
+    const intervalMs = Math.max(8, this.config.character.idle_motion_interval || 24) * 1000;
+    this._idleMotionTimer = setTimeout(() => {
+      const settingsOpen = document.getElementById("settings-modal")?.classList.contains("open");
+      if (
+        this.inGameMode ||
+        this.isThinking ||
+        this.audio.isPlaying ||
+        this.voiceInput.isRecording ||
+        settingsOpen
+      ) {
+        this._scheduleIdleMotion();
+        return;
+      }
+      const allowed = (this.config?.character?.allowed_idle_motions || []).filter((id) => id !== "idle");
+      if (!allowed.length) {
+        this._scheduleIdleMotion();
+        return;
+      }
+      // Avoid repeating the exact same idle action twice in a row when multiple choices exist
+      const pool = allowed.length > 1 ? allowed.filter((id) => id !== this._lastIdleMotionId) : allowed;
+      const pick = pool[Math.floor(Math.random() * pool.length)];
+      this._lastIdleMotionId = pick;
+
+      // Play the picked idle action ONCE, smoothly return to idle.vmd, and ONLY THEN restart the countdown!
+      const started = this.stage.playMotion(
+        pick,
+        0.55,
+        true,
+        () => {
+          this._scheduleIdleMotion();
+        },
+        { resetEmotion: true }
+      );
+      if (!started) {
+        this._scheduleIdleMotion();
+      }
+    }, intervalMs);
+  }
+}
+
+function escapeHtml(s) {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+const app = new HanserApp();
+window.__hanserApp = app;
+app.init();

@@ -1,0 +1,312 @@
+"""Validated configuration schema, edition profiles, and atomic persistence."""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import shutil
+from pathlib import Path
+from typing import Dict, List, Literal, Optional
+
+from pydantic import BaseModel, Field
+
+from app.paths import get_data_dir
+
+logger = logging.getLogger(__name__)
+
+
+class AIConfig(BaseModel):
+    provider: Literal["gemini", "deepseek", "openai", "custom"] = "gemini"
+    gemini_model: str = "gemini-2.5-flash"
+    deepseek_model: str = "deepseek-chat"
+    deepseek_base_url: str = "https://api.deepseek.com/v1"
+    openai_model: str = "gpt-4o-mini"
+    openai_base_url: str = "https://api.openai.com/v1"
+    custom_model: str = "local-model"
+    custom_base_url: str = "http://127.0.0.1:11434/v1"
+    temperature: float = Field(default=0.85, ge=0.0, le=2.0)
+    max_tokens: int = Field(default=512, ge=64, le=4096)
+    timeout_seconds: float = Field(default=45.0, ge=5.0, le=180.0)
+
+
+class VisionConfig(BaseModel):
+    enabled: bool = True
+    capture_timing: Literal["on_click", "on_send"] = "on_click"
+    max_width: int = Field(default=1280, ge=480, le=2560)
+    jpeg_quality: int = Field(default=80, ge=30, le=95)
+    confirm_before_send: bool = False
+    default_f2_prompt: str = "看看我現在螢幕上的畫面，用自然、可愛的口吻跟我聊聊你看到了什麼！"
+    # Proactive watch-along / gaming companion mode (OFF by default for privacy & token control)
+    watch_mode_enabled: bool = False
+    watch_interval_seconds: int = Field(default=45, ge=15, le=300)
+    watch_change_threshold: float = Field(default=0.08, ge=0.02, le=0.45)
+    watch_cooldown_seconds: int = Field(default=90, ge=20, le=600)
+    watch_prompt: str = (
+        "你正坐在旁邊陪使用者看螢幕（可能是玩遊戲、看影片或工作）。"
+        "如果畫面有明顯有趣的新變化，請用 1~2 句自然口語簡短搭話、吐槽或關心；"
+        "如果畫面沒什麼特別值得說的，請只回覆 [SKIP]。"
+    )
+
+
+class STTConfig(BaseModel):
+    enabled: bool = True
+    engine: Literal["google", "faster-whisper"] = "google"
+    language: str = "zh-TW"
+    whisper_model: Literal["tiny", "base", "small", "medium"] = "base"
+    whisper_device: Literal["auto", "cpu", "cuda"] = "auto"
+    whisper_compute_type: Literal["int8", "float16", "float32"] = "int8"
+    max_record_seconds: int = Field(default=15, ge=3, le=60)
+    # Hands-free full-duplex continuous VAD voice chat (OFF by default)
+    hands_free_enabled: bool = False
+    vad_silence_ms: int = Field(default=1000, ge=400, le=3000)
+    vad_threshold: float = Field(default=0.026, ge=0.005, le=0.2)
+    barge_in_enabled: bool = True
+
+
+class TTSConfig(BaseModel):
+    enabled: bool = True
+    muted: bool = False
+    mode: Literal[
+        "fish_audio",
+        "siliconflow",
+        "minimax",
+        "remote_first",
+        "local_only",
+        "remote_only",
+        "off",
+    ] = "fish_audio"
+
+    # GPT-SoVITS (Remote self-hosted & Local)
+    remote_url: str = ""
+    local_url: str = "http://127.0.0.1:9880"
+    api_style: Literal["gptsovits_v2", "gptsovits_v1"] = "gptsovits_v2"
+    ref_audio_path: str = "voice/ref.wav"
+    remote_ref_audio_path: str = ""
+    prompt_text: str = "大家好，我是你們最喜歡的 Hanser 喔！"
+    prompt_lang: str = "zh"
+    text_lang: str = "zh"
+    local_sovits_dir: str = ""
+    gpt_weights_path: str = ""
+    sovits_weights_path: str = ""
+    auto_start_local_sovits: bool = True
+
+    # Fish Audio (Cloud Zero-Shot Cloning & Ultra-Low Latency)
+    fish_base_url: str = "https://api.fish.audio"
+    fish_model: str = "s3-pro-free"
+    fish_reference_id: str = ""
+    fish_latency: Literal["balanced", "normal"] = "balanced"
+
+    # SiliconFlow (CosyVoice 2 - Mainland China Direct + Alipay/WeChat)
+    siliconflow_base_url: str = "https://api.siliconflow.cn"
+    siliconflow_model: str = "FunAudioLLM/CosyVoice2-0.5B"
+    siliconflow_voice: str = "FunAudioLLM/CosyVoice2-0.5B:anna"
+
+    # MiniMax (海螺語音 T2A v2 - Mainland China Direct + Alipay/WeChat)
+    minimax_base_url: str = "https://api.minimaxi.com"
+    minimax_group_id: str = ""
+    minimax_model: str = "speech-2.8-turbo"
+    minimax_voice_id: str = "female-shaonv"
+
+    # Common output controls
+    ws_streaming: bool = True
+    speed_factor: float = Field(default=1.0, ge=0.5, le=2.0)
+    timeout_seconds: float = Field(default=25.0, ge=3.0, le=120.0)
+    volume: float = Field(default=0.9, ge=0.0, le=1.0)
+
+
+class WindowConfig(BaseModel):
+    x: int = 120
+    y: int = 80
+    width: int = Field(default=440, ge=300, le=1920)
+    height: int = Field(default=680, ge=400, le=1440)
+    always_on_top: bool = False
+    desktop_mode: bool = True
+    minimal_mode: bool = False
+
+
+class CameraConfig(BaseModel):
+    pos_x: float = 0.0
+    pos_y: float = 10.2
+    pos_z: float = 37.5
+    target_x: float = 0.0
+    target_y: float = 9.6
+    target_z: float = 0.0
+    fov: float = Field(default=35.0, ge=15.0, le=75.0)
+
+
+class GhostConfig(BaseModel):
+    enabled: bool = False
+    radius: float = Field(default=95.0, ge=30.0, le=320.0)
+    feather: float = Field(default=48.0, ge=8.0, le=160.0)
+
+
+class CharacterConfig(BaseModel):
+    active_character_id: str = "hanser"
+    model_id: str = "hanserdress"
+    camera_preset: Literal["full", "half", "closeup", "custom"] = "full"
+    enable_outline: bool = True
+    micro_motion_enabled: bool = True
+    idle_voice_enabled: bool = True
+    idle_voice_min_interval: int = Field(default=45, ge=10, le=1800)
+    idle_voice_max_interval: int = Field(default=110, ge=15, le=3600)
+    idle_motion_enabled: bool = True
+    idle_motion_interval: int = Field(default=24, ge=8, le=300)
+    allowed_idle_motions: List[str] = Field(
+        default_factory=lambda: ["idle", "stretching", "confident", "shy", "hair_flip", "present", "guard"]
+    )
+    lip_sync_gain: float = Field(default=2.6, ge=0.5, le=6.0)
+    auto_blink: bool = True
+    look_at_cursor: bool = True
+    touch_interaction_enabled: bool = True
+
+
+class HotkeysConfig(BaseModel):
+    toggle_mode: str = "F1"
+    vision_capture: str = "F2"
+    toggle_ghost: str = "F3"
+    toggle_minimal: str = "F4"
+
+
+class SystemConfig(BaseModel):
+    auto_start: bool = False
+    game_mode_enabled: bool = True
+    game_mode_fps: int = Field(default=15, ge=0, le=60)
+    streaming_chat: bool = True
+    onboarding_completed: bool = False
+    download_mirror: Literal["auto", "cn_mirror", "official"] = "auto"
+
+
+class MemoryConfig(BaseModel):
+    max_short_term_turns: int = Field(default=16, ge=4, le=60)
+    auto_summarize_threshold: int = Field(default=24, ge=10, le=100)
+    enable_long_term: bool = True
+    max_retrieved_facts: int = Field(default=12, ge=3, le=40)
+    auto_journal_enabled: bool = True
+
+
+class AppConfig(BaseModel):
+    edition: Literal["desktop-text", "cloud-voice", "remote-voice", "full-local"] = "cloud-voice"
+    ai: AIConfig = Field(default_factory=AIConfig)
+    vision: VisionConfig = Field(default_factory=VisionConfig)
+    stt: STTConfig = Field(default_factory=STTConfig)
+    tts: TTSConfig = Field(default_factory=TTSConfig)
+    window: WindowConfig = Field(default_factory=WindowConfig)
+    camera: CameraConfig = Field(default_factory=CameraConfig)
+    ghost: GhostConfig = Field(default_factory=GhostConfig)
+    character: CharacterConfig = Field(default_factory=CharacterConfig)
+    hotkeys: HotkeysConfig = Field(default_factory=HotkeysConfig)
+    system: SystemConfig = Field(default_factory=SystemConfig)
+    memory: MemoryConfig = Field(default_factory=MemoryConfig)
+
+    def active_provider_summary(self) -> Dict[str, str]:
+        p = self.ai.provider
+        model_map = {
+            "gemini": self.ai.gemini_model,
+            "deepseek": self.ai.deepseek_model,
+            "openai": self.ai.openai_model,
+            "custom": self.ai.custom_model,
+        }
+        label_map = {
+            "gemini": "Google Gemini",
+            "deepseek": "DeepSeek",
+            "openai": "OpenAI",
+            "custom": f"自訂服務 ({self.ai.custom_base_url})",
+        }
+        return {
+            "provider": p,
+            "provider_label": label_map.get(p, p),
+            "model": model_map.get(p, ""),
+        }
+
+
+class ConfigManager:
+    """Loads, validates, and atomically persists non-secret application settings."""
+
+    def __init__(self, config_path: Optional[Path] = None) -> None:
+        self.config_path = config_path or (get_data_dir() / "settings.json")
+        self.config: AppConfig = self._load()
+
+    def _load(self) -> AppConfig:
+        if not self.config_path.exists():
+            cfg = AppConfig()
+            self.save(cfg)
+            return cfg
+        try:
+            data = json.loads(self.config_path.read_text(encoding="utf-8"))
+            return AppConfig.model_validate(data)
+        except Exception as exc:
+            logger.warning("Settings file invalid, restoring defaults (backup kept): %s", exc)
+            bak = self.config_path.with_suffix(".json.corrupt")
+            try:
+                shutil.copy2(self.config_path, bak)
+            except Exception:
+                pass
+            cfg = AppConfig()
+            self.save(cfg)
+            return cfg
+
+    def save(self, cfg: Optional[AppConfig] = None) -> AppConfig:
+        if cfg is not None:
+            self.config = cfg
+        self.config_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = self.config.model_dump_json(indent=2)
+        tmp = self.config_path.with_suffix(".json.tmp")
+        tmp.write_text(payload, encoding="utf-8")
+        if self.config_path.exists():
+            try:
+                shutil.copy2(self.config_path, self.config_path.with_suffix(".json.bak"))
+            except Exception:
+                pass
+        os.replace(tmp, self.config_path)
+        return self.config
+
+    def update(self, patch: dict) -> AppConfig:
+        current = self.config.model_dump()
+        _deep_merge(current, patch)
+        # Apply edition preset defaults gently only when edition explicitly changed and caller didn't override
+        validated = AppConfig.model_validate(current)
+        if validated.character.idle_voice_max_interval < validated.character.idle_voice_min_interval:
+            validated.character.idle_voice_max_interval = validated.character.idle_voice_min_interval + 15
+        return self.save(validated)
+
+    def apply_edition(
+        self, edition: Literal["desktop-text", "cloud-voice", "remote-voice", "full-local"]
+    ) -> AppConfig:
+        cfg = self.config.model_copy(deep=True)
+        cfg.edition = edition
+        if edition == "desktop-text":
+            cfg.stt.enabled = False
+            cfg.tts.mode = "off"
+            cfg.tts.enabled = False
+        elif edition == "cloud-voice":
+            cfg.stt.enabled = True
+            cfg.stt.engine = "google"
+            cfg.tts.enabled = True
+            # Preserve user's already selected cloud TTS provider (Fish Audio / SiliconFlow / MiniMax)
+            if cfg.tts.mode not in ("fish_audio", "siliconflow", "minimax"):
+                cfg.tts.mode = "fish_audio"
+        elif edition == "remote-voice":
+            cfg.stt.enabled = True
+            cfg.stt.engine = "google"
+            cfg.tts.enabled = True
+            if cfg.tts.mode not in ("remote_first", "remote_only"):
+                cfg.tts.mode = "remote_first"
+        elif edition == "full-local":
+            cfg.stt.enabled = True
+            cfg.stt.engine = "faster-whisper"
+            cfg.tts.enabled = True
+            cfg.tts.mode = "local_only"
+        return self.save(cfg)
+
+    def reload(self) -> AppConfig:
+        self.config = self._load()
+        return self.config
+
+
+def _deep_merge(dst: dict, src: dict) -> dict:
+    for k, v in src.items():
+        if isinstance(v, dict) and isinstance(dst.get(k), dict):
+            _deep_merge(dst[k], v)
+        else:
+            dst[k] = v
+    return dst

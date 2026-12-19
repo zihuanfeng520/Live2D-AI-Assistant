@@ -1,0 +1,501 @@
+"""Persistent persona, short-term chat history, SQLite FTS5 long-term retrieval, daily journals, and safe compaction."""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import shutil
+import sqlite3
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from pydantic import BaseModel, Field
+
+from app.paths import get_data_dir
+
+logger = logging.getLogger(__name__)
+
+
+DEFAULT_PERSONA_BACKGROUND = (
+    "你是 Hanser（憨色／天使），一位活潑可愛、聲音清亮、帶點小傲嬌又很暖心的虛擬歌手與桌面夥伴。"
+    "你常駐在使用者的 Windows 桌面上陪伴他工作、學習、玩遊戲與聊天。"
+)
+
+DEFAULT_SPEAKING_STYLE = (
+    "使用自然親切的繁體中文，語氣靈動活潑，偶爾帶一點可愛的小吐槽、關心或撒嬌，偶爾會用『嘿嘿』『哼哼』『喔～』『啦』等語氣詞。"
+    "絕對不要用制式客服、機器人或過於官腔的口氣。回覆長度保持自然簡潔（通常 1~3 句，需要詳細說明時才展開），適合語音朗讀。"
+)
+
+
+class PersonaProfile(BaseModel):
+    name: str = "Hanser"
+    user_nickname: str = "毛怪"
+    background: str = DEFAULT_PERSONA_BACKGROUND
+    speaking_style: str = DEFAULT_SPEAKING_STYLE
+    extra_instructions: str = (
+        "關心使用者的作息、喝水與心情；看到螢幕畫面時會像朋友坐在旁邊一樣給出有趣或有幫助的回應。"
+    )
+
+
+class ChatMessage(BaseModel):
+    id: str = Field(default_factory=lambda: uuid.uuid4().hex[:12])
+    role: str  # "user" | "assistant" | "system"
+    content: str
+    emotion: str = "neutral"
+    has_screenshot: bool = False
+    timestamp: str = Field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
+
+
+class MemoryFact(BaseModel):
+    id: str = Field(default_factory=lambda: uuid.uuid4().hex[:10])
+    category: str = "general"  # "user_info" | "preference" | "fact" | "summary" | "general"
+    content: str
+    created_at: str = Field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
+
+
+class JournalEntry(BaseModel):
+    id: str = Field(default_factory=lambda: uuid.uuid4().hex[:10])
+    date: str = Field(default_factory=lambda: datetime.now().strftime("%Y-%m-%d"))
+    character_id: str = "hanser"
+    character_name: str = "Hanser"
+    title: str = "今日陪伴小記"
+    mood: str = "neutral"
+    content: str = ""
+    created_at: str = Field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
+
+
+class MemoryStoreData(BaseModel):
+    persona: PersonaProfile = Field(default_factory=PersonaProfile)
+    long_term_facts: List[MemoryFact] = Field(default_factory=list)
+    summaries: List[MemoryFact] = Field(default_factory=list)
+    journals: List[JournalEntry] = Field(default_factory=list)
+    short_term: List[ChatMessage] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Zero-Dependency SQLite FTS5 Memory Retrieval Engine (CJK Bigram + Word Tokens)
+# ---------------------------------------------------------------------------
+_CJK_SPAN_RE = re.compile(r"[\u3400-\u9fff]+")
+_WORD_RE = re.compile(r"[a-zA-Z0-9_]+")
+
+
+def tokenize_for_fts(text: str) -> str:
+    """
+    Produces space-separated tokens for SQLite FTS5 so both Chinese/Japanese (CJK bigrams + unigrams)
+    and English/numeric terms are accurately matched via BM25 without any external NLP libraries.
+    """
+    raw = (text or "").strip().lower()
+    if not raw:
+        return ""
+    tokens: List[str] = []
+    for w in _WORD_RE.findall(raw):
+        if len(w) >= 2:
+            tokens.append(w)
+    for span in _CJK_SPAN_RE.findall(raw):
+        if len(span) == 1:
+            tokens.append(span)
+        else:
+            for i in range(len(span) - 1):
+                tokens.append(span[i : i + 2])
+            if len(span) <= 4:
+                tokens.append(span)
+    return " ".join(tokens)
+
+
+class _SQLiteMemoryIndex:
+    """Lightweight local SQLite FTS5 mirror of long-term facts, summaries, and journals."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = db_path
+        self._fts_available = False
+        self._init_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(self.db_path), timeout=5.0)
+        return conn
+
+    def _init_db(self) -> None:
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
+                        item_id UNINDEXED,
+                        kind UNINDEXED,
+                        category UNINDEXED,
+                        created_at UNINDEXED,
+                        raw_text UNINDEXED,
+                        tokens
+                    )
+                    """
+                )
+            self._fts_available = True
+        except Exception as exc:
+            logger.warning("SQLite FTS5 unavailable, using Python fallback search: %s", exc)
+            self._fts_available = False
+
+    def rebuild(self, store: MemoryStoreData) -> None:
+        if not self._fts_available:
+            return
+        rows = []
+        for f in store.long_term_facts:
+            rows.append((f.id, "fact", f.category, f.created_at, f.content, tokenize_for_fts(f.content)))
+        for s in store.summaries:
+            rows.append((s.id, "summary", s.category, s.created_at, s.content, tokenize_for_fts(s.content)))
+        for j in store.journals:
+            combined = f"{j.title} {j.content}"
+            rows.append((j.id, "journal", j.date, j.created_at, combined, tokenize_for_fts(combined)))
+        try:
+            with self._connect() as conn:
+                conn.execute("DELETE FROM memory_fts")
+                if rows:
+                    conn.executemany(
+                        "INSERT INTO memory_fts (item_id, kind, category, created_at, raw_text, tokens) VALUES (?, ?, ?, ?, ?, ?)",
+                        rows,
+                    )
+        except Exception as exc:
+            logger.debug("SQLite FTS rebuild warning: %s", exc)
+
+    def search(self, query: str, kinds: Optional[List[str]] = None, limit: int = 12) -> List[Dict[str, Any]]:
+        if not self._fts_available:
+            return []
+        toks = tokenize_for_fts(query).split()
+        if not toks:
+            return []
+        # Deduplicate while preserving order; limit query clauses for fast BM25 execution
+        uniq: List[str] = []
+        seen = set()
+        for t in toks:
+            if t not in seen:
+                seen.add(t)
+                uniq.append(f'"{t}"')
+            if len(uniq) >= 18:
+                break
+        match_expr = " OR ".join(uniq)
+        try:
+            with self._connect() as conn:
+                if kinds:
+                    placeholders = ",".join("?" for _ in kinds)
+                    sql = (
+                        f"SELECT item_id, kind, category, created_at, raw_text, bm25(memory_fts) AS rank "
+                        f"FROM memory_fts WHERE memory_fts MATCH ? AND kind IN ({placeholders}) "
+                        f"ORDER BY rank ASC LIMIT ?"
+                    )
+                    params: List[Any] = [match_expr, *kinds, limit]
+                else:
+                    sql = (
+                        "SELECT item_id, kind, category, created_at, raw_text, bm25(memory_fts) AS rank "
+                        "FROM memory_fts WHERE memory_fts MATCH ? ORDER BY rank ASC LIMIT ?"
+                    )
+                    params = [match_expr, limit]
+                cur = conn.execute(sql, params)
+                return [
+                    {
+                        "id": r[0],
+                        "kind": r[1],
+                        "category": r[2],
+                        "created_at": r[3],
+                        "content": r[4],
+                        "score": round(float(-r[5]), 4),
+                    }
+                    for r in cur.fetchall()
+                ]
+        except Exception as exc:
+            logger.debug("SQLite FTS query fallback: %s", exc)
+            return []
+
+
+class MemoryManager:
+    """Thread-safe-friendly atomic JSON store + SQLite FTS5 search index for persona, facts, journals, and chat memory."""
+
+    def __init__(self, store_path: Optional[Path] = None) -> None:
+        self.store_path = store_path or (get_data_dir() / "memory.json")
+        self._fts = _SQLiteMemoryIndex(self.store_path.with_name("memory_index.db"))
+        self.data: MemoryStoreData = self._load()
+        self._fts.rebuild(self.data)
+
+    def _load(self) -> MemoryStoreData:
+        if not self.store_path.exists():
+            store = MemoryStoreData()
+            self.save(store)
+            return store
+        try:
+            raw = json.loads(self.store_path.read_text(encoding="utf-8"))
+            return MemoryStoreData.model_validate(raw)
+        except Exception as exc:
+            logger.error("Memory file corrupted, attempting .bak recovery: %s", exc)
+            bak = self.store_path.with_suffix(".json.bak")
+            if bak.exists():
+                try:
+                    raw = json.loads(bak.read_text(encoding="utf-8"))
+                    store = MemoryStoreData.model_validate(raw)
+                    self.save(store)
+                    return store
+                except Exception:
+                    pass
+            return MemoryStoreData()
+
+    def save(self, store: Optional[MemoryStoreData] = None) -> None:
+        if store is not None:
+            self.data = store
+        self.store_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = self.data.model_dump_json(indent=2)
+        tmp = self.store_path.with_suffix(".json.tmp")
+        tmp.write_text(payload, encoding="utf-8")
+        if self.store_path.exists():
+            try:
+                shutil.copy2(self.store_path, self.store_path.with_suffix(".json.bak"))
+            except Exception:
+                pass
+        os.replace(tmp, self.store_path)
+        self._fts.rebuild(self.data)
+
+    # --- Persona ---
+    def update_persona(self, patch: Dict[str, str]) -> PersonaProfile:
+        merged = self.data.persona.model_dump()
+        merged.update({k: v for k, v in patch.items() if k in merged and isinstance(v, str)})
+        self.data.persona = PersonaProfile.model_validate(merged)
+        self.save()
+        return self.data.persona
+
+    def set_persona(self, persona: PersonaProfile) -> PersonaProfile:
+        self.data.persona = persona.model_copy(deep=True)
+        self.save()
+        return self.data.persona
+
+    # --- Short-term history ---
+    def add_message(
+        self, role: str, content: str, emotion: str = "neutral", has_screenshot: bool = False
+    ) -> ChatMessage:
+        msg = ChatMessage(
+            role=role, content=content, emotion=emotion, has_screenshot=has_screenshot
+        )
+        self.data.short_term.append(msg)
+        self.save()
+        return msg
+
+    def get_recent_messages(self, max_turns: int = 16) -> List[ChatMessage]:
+        limit = max(2, max_turns * 2)
+        return self.data.short_term[-limit:]
+
+    def clear_short_term(self) -> None:
+        self.data.short_term = []
+        self.save()
+
+    # --- Long-term facts ---
+    def add_fact(self, content: str, category: str = "fact") -> MemoryFact:
+        cleaned = content.strip()
+        for existing in self.data.long_term_facts:
+            if existing.content.strip() == cleaned:
+                return existing
+        fact = MemoryFact(content=cleaned, category=category)
+        self.data.long_term_facts.append(fact)
+        self.save()
+        return fact
+
+    def update_fact(self, fact_id: str, content: str, category: Optional[str] = None) -> Optional[MemoryFact]:
+        for f in self.data.long_term_facts:
+            if f.id == fact_id:
+                f.content = content.strip()
+                if category:
+                    f.category = category
+                self.save()
+                return f
+        return None
+
+    def delete_fact(self, fact_id: str) -> bool:
+        before = len(self.data.long_term_facts)
+        self.data.long_term_facts = [f for f in self.data.long_term_facts if f.id != fact_id]
+        if len(self.data.long_term_facts) != before:
+            self.save()
+            return True
+        before_s = len(self.data.summaries)
+        self.data.summaries = [s for s in self.data.summaries if s.id != fact_id]
+        if len(self.data.summaries) != before_s:
+            self.save()
+            return True
+        return False
+
+    # --- Character Daily Journals ---
+    def add_journal(
+        self,
+        title: str,
+        content: str,
+        mood: str = "neutral",
+        character_id: str = "hanser",
+        character_name: str = "Hanser",
+        date_str: Optional[str] = None,
+    ) -> JournalEntry:
+        day = date_str or datetime.now().strftime("%Y-%m-%d")
+        entry = JournalEntry(
+            date=day,
+            character_id=character_id,
+            character_name=character_name,
+            title=title.strip() or f"{day} 的陪伴日記",
+            mood=mood or "neutral",
+            content=content.strip(),
+        )
+        # Replace same-day entry for the same character to avoid clutter
+        self.data.journals = [
+            j for j in self.data.journals if not (j.date == day and j.character_id == character_id)
+        ]
+        self.data.journals.insert(0, entry)
+        if len(self.data.journals) > 90:
+            self.data.journals = self.data.journals[:90]
+        self.save()
+        return entry
+
+    def delete_journal(self, journal_id: str) -> bool:
+        before = len(self.data.journals)
+        self.data.journals = [j for j in self.data.journals if j.id != journal_id]
+        if len(self.data.journals) != before:
+            self.save()
+            return True
+        return False
+
+    def clear_all(self) -> None:
+        self.data.short_term = []
+        self.data.long_term_facts = []
+        self.data.summaries = []
+        self.data.journals = []
+        self.save()
+
+    # --- SQLite FTS5 Retrieval ---
+    def search_memories(
+        self, query: str, kinds: Optional[List[str]] = None, limit: int = 12
+    ) -> List[Dict[str, Any]]:
+        """Searches long-term facts, summaries, and journals via SQLite FTS5 BM25."""
+        q = (query or "").strip()
+        if not q:
+            return []
+        hits = self._fts.search(q, kinds=kinds, limit=limit)
+        if hits:
+            return hits
+        # Deterministic substring fallback if FTS returned nothing
+        q_low = q.lower()
+        out: List[Dict[str, Any]] = []
+        allow = set(kinds) if kinds else {"fact", "summary", "journal"}
+        if "fact" in allow:
+            for f in reversed(self.data.long_term_facts):
+                if q_low in f.content.lower():
+                    out.append({"id": f.id, "kind": "fact", "category": f.category, "created_at": f.created_at, "content": f.content, "score": 1.0})
+        if "summary" in allow:
+            for s in reversed(self.data.summaries):
+                if q_low in s.content.lower():
+                    out.append({"id": s.id, "kind": "summary", "category": s.category, "created_at": s.created_at, "content": s.content, "score": 1.0})
+        if "journal" in allow:
+            for j in self.data.journals:
+                comb = f"{j.title} {j.content}"
+                if q_low in comb.lower():
+                    out.append({"id": j.id, "kind": "journal", "category": j.date, "created_at": j.created_at, "content": comb, "score": 1.0})
+        return out[:limit]
+
+    def retrieve_relevant_facts(self, query: str = "", limit: int = 12) -> List[MemoryFact]:
+        """Returns topic-relevant long-term facts via SQLite FTS5 blended with most recent facts."""
+        all_facts = self.data.long_term_facts
+        if not all_facts:
+            return []
+        if len(all_facts) <= limit or not (query or "").strip():
+            return all_facts[-limit:]
+
+        fact_by_id = {f.id: f for f in all_facts}
+        hits = self.search_memories(query, kinds=["fact"], limit=max(4, limit - 3))
+        picked: List[MemoryFact] = []
+        picked_ids = set()
+        for h in hits:
+            f = fact_by_id.get(h["id"])
+            if f and f.id not in picked_ids:
+                picked.append(f)
+                picked_ids.add(f.id)
+        # Always include a few most recent facts for continuity
+        for f in reversed(all_facts):
+            if len(picked) >= limit:
+                break
+            if f.id not in picked_ids:
+                picked.append(f)
+                picked_ids.add(f.id)
+        return picked[:limit]
+
+    # --- Safe Compaction / Summarization ---
+    def apply_compaction(
+        self, summary_text: str, new_facts: List[str], keep_recent_messages: int = 12
+    ) -> MemoryFact:
+        """
+        Safely compacts older short-term turns into a summary + facts while keeping recent turns intact.
+        Atomic save with .bak guarantees no data loss on failure.
+        """
+        summary = MemoryFact(category="summary", content=summary_text.strip())
+        self.data.summaries.append(summary)
+        if len(self.data.summaries) > 20:
+            self.data.summaries = self.data.summaries[-20:]
+        for item in new_facts:
+            item = item.strip()
+            if item:
+                self.add_fact(item, category="user_info")
+        if len(self.data.short_term) > keep_recent_messages:
+            self.data.short_term = self.data.short_term[-keep_recent_messages:]
+        self.save()
+        return summary
+
+    # --- System Prompt Builder ---
+    def build_system_prompt(
+        self,
+        enable_long_term: bool = True,
+        query: str = "",
+        max_facts: int = 12,
+        available_dances: Optional[List[Dict[str, Any]]] = None,
+    ) -> str:
+        p = self.data.persona
+        lines = [
+            f"你的名字是「{p.name}」。你稱呼使用者為「{p.user_nickname}」。",
+            f"【角色背景】\n{p.background}",
+            f"【說話風格】\n{p.speaking_style}",
+        ]
+        if p.extra_instructions.strip():
+            lines.append(f"【互動準則】\n{p.extra_instructions}")
+
+        if enable_long_term:
+            relevant_facts = self.retrieve_relevant_facts(query=query, limit=max_facts)
+            if relevant_facts:
+                facts_txt = "\n".join(f"- ({f.category}) {f.content}" for f in relevant_facts)
+                lines.append(f"【長期記憶（與目前對話最相關的使用者資訊與事實）】\n{facts_txt}")
+            if self.data.summaries:
+                sum_txt = "\n".join(f"- {s.content}" for s in self.data.summaries[-4:])
+                lines.append(f"【過往對話壓縮摘要】\n{sum_txt}")
+            if self.data.journals:
+                j_txt = "\n".join(
+                    f"- [{j.date}] {j.title}：{j.content[:120]}" for j in self.data.journals[:2]
+                )
+                lines.append(f"【近期角色日記】\n{j_txt}")
+
+        dance_hint = ""
+        if available_dances:
+            dance_names = ", ".join(f"{d['id']}({d['name']})" for d in available_dances[:8])
+            dance_hint = (
+                f"3. 若使用者要求你跳舞或表演一段舞步，可在回覆結尾加上 [dance:舞蹈ID]（可用：{dance_names}；"
+                "或寫 [dance:random] 隨機挑一支舞）。沒被要求跳舞就不要加。\n"
+            )
+            rule_end_num = "4"
+        else:
+            rule_end_num = "3"
+
+        lines.append(
+            "【情緒、記憶與動作標記格式（務必遵守）】\n"
+            "1. 每次回覆最開頭請加上一個情緒標籤，從以下七種之中選擇最適合當下語境的一種：\n"
+            "   [emotion:neutral] 一般/待機\n"
+            "   [emotion:shy] 害羞/被誇獎/臉紅\n"
+            "   [emotion:confident] 自信/得意/開心炫耀\n"
+            "   [emotion:impatient] 不耐煩/小抱怨/被冷落/吐槽\n"
+            "   [emotion:thinking] 思考/疑惑/分析問題\n"
+            "   [emotion:stretching] 伸展/放鬆/睏了/休息一下\n"
+            "   [emotion:surprised] 驚訝/嚇一跳/發現新鮮事\n"
+            "2. 如果使用者在這次對話中提到值得長期記住的重要個人資訊（例如姓名、喜好、工作、目標、寵物等），"
+            "可在回覆結尾附上 [remember:簡短記憶內容]（沒有就不要加）。\n"
+            f"{dance_hint}"
+            f"{rule_end_num}. 標籤之外只輸出角色自然說出的繁體中文對話內容，不要解釋標籤，不要使用過多 Markdown 符號影響語音朗讀。"
+        )
+        return "\n\n".join(lines)

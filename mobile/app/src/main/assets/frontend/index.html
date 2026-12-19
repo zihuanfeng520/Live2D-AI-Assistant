@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Hanser 桌面助理</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body class="mobile-app">
+  <div id="app-root">
+    <!-- 3D MMD WebGL Stage -->
+    <canvas id="mmd-canvas"></canvas>
+
+    <!-- Loading Overlay -->
+    <div id="loading-overlay" class="loading-overlay">
+      <div class="loading-card">
+        <div class="spinner"></div>
+        <div id="loading-text">正在召喚 Hanser...</div>
+      </div>
+    </div>
+
+    <!-- Minimal Mode Tap-to-Restore Pill (since phones have no F4 key) -->
+    <button id="btn-exit-minimal" type="button" class="exit-minimal-pill hidden" aria-label="恢復介面">
+      <span data-icon="sparkles" data-size="13"></span>恢復介面
+    </button>
+
+    <!-- Top Floating Action Bar -->
+    <header id="top-bar" class="top-bar">
+      <div class="top-bar-left">
+        <span id="status-dot" class="status-dot idle"></span>
+        <span id="status-label" class="status-label">待機中</span>
+      </div>
+      <div class="top-bar-actions">
+        <button id="btn-overlay-toggle" class="icon-btn" title="開啟／關閉桌面懸浮 3D 桌寵小窗" aria-label="桌面懸浮桌寵"><span data-icon="layers" data-size="15"></span></button>
+        <button id="btn-minimal-mode" class="icon-btn" title="極簡純角色模式" aria-label="極簡純角色模式"><span data-icon="eye-off" data-size="15"></span></button>
+        <button id="btn-camera-preset" class="icon-btn" title="一鍵切換鏡頭構圖（全身 ／ 半身 ／ 特寫）" aria-label="切換鏡頭構圖"><span data-icon="video" data-size="15"></span></button>
+        <button id="btn-watch-toggle" class="icon-btn" title="陪看／陪玩螢幕主動反應模式" aria-label="陪看主動反應"><span data-icon="scan-eye" data-size="15"></span></button>
+        <button id="btn-mute-toggle" class="icon-btn" title="靜音切換" aria-label="靜音切換"><span data-icon="volume-2" data-size="15"></span></button>
+        <button id="btn-history" class="icon-btn" title="對話紀錄" aria-label="對話紀錄"><span data-icon="message-square" data-size="15"></span></button>
+        <button id="btn-settings" class="icon-btn" title="設定、角色卡與記憶管理" aria-label="設定中心"><span data-icon="settings" data-size="15"></span></button>
+      </div>
+    </header>
+
+    <!-- Toast Notifications -->
+    <div id="toast-container" class="toast-container"></div>
+
+    <!-- Active Dance Floating Banner -->
+    <div id="dance-banner" class="dance-banner hidden">
+      <span class="inline-icon-text"><span data-icon="music" data-size="14"></span><span id="dance-banner-title">正在跳舞...</span></span>
+      <button id="btn-stop-dance" type="button" class="btn-danger mini-btn">停止跳舞</button>
+    </div>
+
+    <!-- Speech Subtitle Bubble -->
+    <div id="speech-bubble" class="speech-bubble hidden">
+      <div class="speech-bubble-header">
+        <span id="bubble-emotion" class="emotion-tag">一般</span>
+        <span id="bubble-source" class="source-tag"></span>
+        <button id="btn-close-bubble" class="mini-close" title="隱藏氣泡" aria-label="隱藏氣泡"><span data-icon="x" data-size="12"></span></button>
+      </div>
+      <div id="bubble-text" class="speech-bubble-text"></div>
+    </div>
+
+    <!-- Bottom Floating Chat Input Bar -->
+    <footer id="chat-dock" class="chat-dock">
+      <!-- Quick Vision Picker Sheet (Gallery / Camera / Screen Freeze-Frame) -->
+      <div id="vision-picker-bar" class="vision-picker-bar hidden">
+        <button id="btn-pick-gallery" type="button" class="btn-secondary mini-btn btn-with-icon"><span data-icon="palette" data-size="13"></span>相簿選圖</button>
+        <button id="btn-take-photo" type="button" class="btn-secondary mini-btn btn-with-icon"><span data-icon="camera" data-size="13"></span>相機拍照</button>
+        <button id="btn-stage-screen" type="button" class="btn-primary mini-btn btn-with-icon"><span data-icon="scan-eye" data-size="13"></span>定格螢幕</button>
+        <button id="btn-close-vpicker" type="button" class="mini-icon-btn" aria-label="關閉"><span data-icon="x" data-size="12"></span></button>
+      </div>
+
+      <div id="vision-disclosure" class="vision-disclosure hidden">
+        <img id="vision-thumb" class="vision-thumb hidden" alt="圖片預覽" />
+        <span class="vision-disclosure-copy">
+          <span class="inline-icon-text"><span data-icon="camera" data-size="13"></span><span id="vision-mode-prefix">已附帶圖片 · 傳送至：</span><strong id="vision-provider-label"></strong></span>
+        </span>
+        <div id="vision-staged-actions" class="vision-staged-actions hidden">
+          <button id="btn-cancel-shot" type="button" class="mini-icon-btn" title="取消附帶此圖" aria-label="取消圖片"><span data-icon="x" data-size="12"></span></button>
+        </div>
+      </div>
+
+      <div class="chat-input-row">
+        <button id="btn-attach-shot" class="dock-btn" title="附帶圖片（相簿／拍照／定格螢幕）" aria-label="附帶圖片"><span data-icon="camera" data-size="17"></span></button>
+        <button id="btn-mic" class="dock-btn" title="原生語音輸入（免費繁中即時辨識）" aria-label="語音輸入"><span data-icon="mic" data-size="17"></span></button>
+        <button id="btn-hands-free" class="dock-btn" title="免按鍵連續語音對話（硬體回音消除＋隨時打斷）" aria-label="免按鍵語音對話"><span data-icon="audio-lines" data-size="17"></span></button>
+        <textarea id="chat-input" rows="1" placeholder="跟 Hanser 聊聊天…"></textarea>
+        <button id="btn-send" class="send-btn" title="傳送">傳送</button>
+      </div>
+    </footer>
+
+    <!-- Chat History Drawer -->
+    <aside id="history-drawer" class="history-drawer">
+      <div class="drawer-header">
+        <h3 class="icon-heading"><span data-icon="message-square" data-size="15"></span>對話紀錄</h3>
+        <div class="drawer-actions">
+          <button id="btn-clear-history-quick" class="text-btn danger">清除短期</button>
+          <button id="btn-close-history" class="icon-btn" aria-label="關閉對話紀錄"><span data-icon="x" data-size="14"></span></button>
+        </div>
+      </div>
+      <div id="history-list" class="history-list"></div>
+    </aside>
+
+    <!-- Vision Confirmation Dialog -->
+    <div id="vision-confirm-dialog" class="confirm-dialog">
+      <div class="confirm-card">
+        <h3 class="icon-heading"><span data-icon="scan-eye" data-size="16"></span>傳送畫面確認</h3>
+        <p id="vision-confirm-text"></p>
+        <div class="confirm-actions">
+          <button id="btn-vision-cancel" class="btn-secondary">取消</button>
+          <button id="btn-vision-ok" class="btn-primary">確認傳送</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Settings Modal -->
+    <div id="settings-modal" class="modal-backdrop">
+      <div class="modal-card">
+        <div class="modal-header">
+          <div class="modal-title-group">
+            <h2 class="icon-heading"><span data-icon="settings" data-size="17"></span>設定中心</h2>
+            <span id="settings-edition-badge" class="pill-badge accent"></span>
+          </div>
+          <button id="btn-close-settings" class="icon-btn" aria-label="關閉設定"><span data-icon="x" data-size="14"></span></button>
+        </div>
+
+        <div class="modal-shell">
+          <nav class="modal-tabs" id="settings-tabs">
+            <button class="tab-btn active" data-tab="ai"><span data-icon="bot" data-size="14"></span>AI 與視覺</button>
+            <button class="tab-btn" data-tab="voice"><span data-icon="audio-lines" data-size="14"></span>語音與克隆</button>
+            <button class="tab-btn" data-tab="character"><span data-icon="user-round" data-size="14"></span>角色與動作</button>
+            <button class="tab-btn" data-tab="window"><span data-icon="monitor" data-size="14"></span>浮窗與系統</button>
+            <button class="tab-btn" data-tab="memory"><span data-icon="brain" data-size="14"></span>人設與日記</button>
+            <button class="tab-btn" data-tab="models"><span data-icon="layers" data-size="14"></span>版本與資產</button>
+          </nav>
+
+          <div class="modal-body" id="settings-body"></div>
+        </div>
+
+        <div class="modal-footer">
+          <span id="settings-hint" class="settings-hint">金鑰經 Android Keystore 硬體加密儲存於本機。</span>
+          <div class="footer-btns">
+            <button id="btn-reload-settings" class="btn-secondary">重載</button>
+            <button id="btn-save-settings" class="btn-primary">儲存並套用</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- First-Run 3-Step Onboarding Wizard -->
+    <div id="onboarding-modal" class="modal-backdrop"></div>
+  </div>
+
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>

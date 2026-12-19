@@ -1,0 +1,1053 @@
+import * as THREE from "three";
+import { OrbitControls } from "/vendor/three/examples/jsm/controls/OrbitControls.js";
+import { MMDLoader } from "/vendor/three/examples/jsm/loaders/MMDLoader.js";
+import { MMDAnimationHelper } from "/vendor/three/examples/jsm/animation/MMDAnimationHelper.js";
+import { OutlineEffect } from "/vendor/three/examples/jsm/effects/OutlineEffect.js";
+import { ANIME_OUTLINE_COLOR, applyTrue2DAnimeMaterials } from "/js/anime_shader.js";
+
+/**
+ * Fullscreen composite shader for the MSAA linear-HDR offscreen buffer.
+ * Applies Three.js tone mapping + sRGB encoding identically to direct rendering,
+ * then applies the feathered circular cutout mask in premultiplied RGBA so the
+ * center reveals the real Windows desktop behind with zero gamma shift or halo.
+ */
+const GHOST_VERT = /* glsl */ `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = vec4(position.xy, 0.0, 1.0);
+}
+`;
+
+const GHOST_FRAG = /* glsl */ `
+precision highp float;
+uniform sampler2D tDiffuse;
+uniform vec2 uResolution;
+uniform vec2 uCursor;
+uniform float uGhostStrength;
+uniform float uRadius;
+uniform float uFeather;
+varying vec2 vUv;
+
+void main() {
+  vec4 texel = texture2D(tDiffuse, vUv);
+  if (texel.a <= 0.001) {
+    gl_FragColor = vec4(0.0);
+    return;
+  }
+
+  // Un-premultiply linear RGB before tone mapping & sRGB encoding so edges never darken
+  vec3 linearRgb = texel.rgb / max(texel.a, 0.001);
+  gl_FragColor = vec4(linearRgb, texel.a);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+
+  float alpha = gl_FragColor.a;
+  if (uGhostStrength > 0.001) {
+    vec2 fragPx = vec2(vUv.x * uResolution.x, (1.0 - vUv.y) * uResolution.y);
+    float dist = distance(fragPx, uCursor);
+    float innerR = max(0.0, uRadius - uFeather * 0.5);
+    float outerR = uRadius + uFeather * 0.5;
+    float cutoutMask = smoothstep(innerR, outerR, dist);
+    alpha *= mix(1.0, cutoutMask, uGhostStrength);
+  }
+
+  // Re-premultiply for WebGL transparent canvas compositing over Windows DWM
+  gl_FragColor = vec4(gl_FragColor.rgb * alpha, alpha);
+}
+`;
+
+const EMOTION_MORPH_PRESETS = {
+  neutral: {},
+  shy: { "笑い": 0.35, "困る": 0.45, "ω": 0.3, "下瞼上げ": 0.4 },
+  confident: { "にやり": 0.65, "笑い": 0.45, "ウィンク": 0.25, "happy": 0.5 },
+  impatient: { "じと目": 0.78, "怒り": 0.45, "怒り目": 0.45, "口角下げ": 0.5, "despise": 0.6 },
+  thinking: { "困る": 0.35, "じと目": 0.25, "curious": 0.55, "上": 0.2 },
+  stretching: { "なごみ": 0.55, "笑い": 0.4, "ω": 0.25 },
+  surprised: { "びっくり": 0.78, "びっくり1": 0.7, "瞳小": 0.25, "お": 0.35 },
+  present: { "笑い": 0.4, "happy": 0.45 },
+  guard: { "困る": 0.45, "笑い": 0.25 },
+  hair_flip: { "にやり": 0.45, "笑い": 0.35 },
+};
+
+const MOUTH_MORPH_CANDIDATES = ["あ", "あ2", "あ２", "い", "う", "え", "お", "ワ", "□"];
+const BLINK_MORPH_CANDIDATES = ["まばたき", "ウィンク２"];
+
+export const CAMERA_PRESETS = {
+  full: {
+    id: "full",
+    label: "全身",
+    pos_x: 0.0,
+    pos_y: 10.2,
+    pos_z: 37.5,
+    target_x: 0.0,
+    target_y: 9.6,
+    target_z: 0.0,
+    fov: 35.0,
+  },
+  half: {
+    id: "half",
+    label: "半身",
+    pos_x: 0.0,
+    pos_y: 13.0,
+    pos_z: 21.5,
+    target_x: 0.0,
+    target_y: 12.6,
+    target_z: 0.0,
+    fov: 32.0,
+  },
+  closeup: {
+    id: "closeup",
+    label: "特寫",
+    pos_x: 0.0,
+    pos_y: 15.2,
+    pos_z: 12.8,
+    target_x: 0.0,
+    target_y: 15.0,
+    target_z: 0.0,
+    fov: 28.0,
+  },
+};
+
+export class MMDStage {
+  constructor(canvas, audioEngine) {
+    this.canvas = canvas;
+    this.audioEngine = audioEngine;
+
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(35, 1, 0.5, 500);
+    this.camera.position.set(0, 10.2, 37.5);
+
+    this.renderer = new THREE.WebGLRenderer({
+      canvas: this.canvas,
+      antialias: true,
+      alpha: true,
+      premultipliedAlpha: true,
+      preserveDrawingBuffer: true,
+      powerPreference: "high-performance",
+    });
+    this.renderer.setClearColor(0x000000, 0);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    // Standard color space with NoToneMapping (Blender Standard equivalent): keeps anime whites & creamy skin pure!
+    this.renderer.toneMapping = THREE.NoToneMapping;
+
+    this.outlineEffect = new OutlineEffect(this.renderer, {
+      defaultThickness: 0.0012,
+      defaultColor: ANIME_OUTLINE_COLOR.slice(),
+      defaultAlpha: 1.0,
+    });
+
+    this.controls = new OrbitControls(this.camera, this.canvas);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.08;
+    this.controls.target.set(0, 9.6, 0);
+    this.controls.minDistance = 8;
+    this.controls.maxDistance = 75;
+    this.controls.maxPolarAngle = Math.PI * 0.88;
+    this.controls.update();
+
+    this._setupLights();
+    this._setupPostPass();
+    this._setupLoader();
+
+    // Character & animation state
+    this.mesh = null;
+    this.helper = null;
+    this.mixer = null;
+    this.actions = new Map();
+    this.danceActions = new Map();
+    this.vmdCatalog = [];
+    this.currentMotionId = "idle";
+    this.currentEmotion = "neutral";
+    this._activeOneShot = null;
+    this._danceState = null; // { id, action, onComplete, routineQueue }
+    this.emotionWeights = new Map();
+    this.mouthIndices = {};
+    this.blinkIndex = -1;
+    this.headBone = null;
+    this.neckBone = null;
+    this.upperBodyBone = null;
+    this.upperBody2Bone = null;
+    this.raycaster = new THREE.Raycaster();
+    this._rayNdc = new THREE.Vector2();
+    this._tmpVec3 = new THREE.Vector3();
+
+    // Config mirrors
+    this.enableOutline = true;
+    this.microMotionEnabled = true;
+    this.lipSyncGain = 2.6;
+    this.autoBlink = true;
+    this.lookAtCursor = true;
+    this._lookYaw = 0;
+    this._lookPitch = 0;
+    this._lookEuler = new THREE.Euler(0, 0, 0, "YXZ");
+    this._lookQuat = new THREE.Quaternion();
+    this._microEuler = new THREE.Euler(0, 0, 0, "YXZ");
+    this._microQuat = new THREE.Quaternion();
+    this._breathTime = 0;
+    this._speakGestureTime = 0;
+    this._lastCursorMoveMs = 0;
+    this._idleGazeTimer = 3.5;
+    this._idleGazeYaw = 0;
+    this._idleGazePitch = 0;
+    this._camAnim = null; // Smooth camera preset transition state
+    this._renderPaused = false;
+    this._maxFps = 0; // 0 = uncapped native vsync; >0 = low-power game mode FPS cap
+    this._lastFrameMs = 0;
+    this._gamePaused = false;
+    this.ghostEnabled = false;
+    this.ghostStrength = 0;
+    this.ghostRadius = 95;
+    this.ghostFeather = 48;
+    this.cursorCssX = -9999;
+    this.cursorCssY = -9999;
+
+    // Auto-blink state
+    this._blinkTimer = 3.2;
+    this._blinkPhase = 0;
+
+    this._clock = new THREE.Clock();
+    this._disposed = false;
+    this._loadingToken = 0;
+
+    this.onCameraChanged = null;
+    this.controls.addEventListener("end", () => {
+      if (typeof this.onCameraChanged === "function") {
+        this.onCameraChanged(this.getCameraState());
+      }
+    });
+
+    this._onResize = () => this.resize();
+    window.addEventListener("resize", this._onResize);
+    this.resize();
+    this._animate();
+  }
+
+  _setupLights() {
+    // True-2D cel-shaded anime materials compute their own clean 3-direction math lighting
+    // inside onBeforeCompile and do not pick up 3D scene light tint or specular glare.
+  }
+
+  _setupPostPass() {
+    // Standard RGBA8 MSAA render target avoids Windows ANGLE D3D11 HalfFloat MSAA artifacts
+    this.renderTarget = new THREE.WebGLRenderTarget(1, 1, {
+      format: THREE.RGBAFormat,
+      type: THREE.UnsignedByteType,
+      samples: 4,
+      depthBuffer: true,
+      stencilBuffer: false,
+    });
+    this.renderTarget.texture.colorSpace = THREE.LinearSRGBColorSpace;
+
+    this.postScene = new THREE.Scene();
+    this.postCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    this.postMaterial = new THREE.ShaderMaterial({
+      uniforms: {
+        tDiffuse: { value: this.renderTarget.texture },
+        uResolution: { value: new THREE.Vector2(1, 1) },
+        uCursor: { value: new THREE.Vector2(-9999, -9999) },
+        uGhostStrength: { value: 0.0 },
+        uRadius: { value: 95.0 },
+        uFeather: { value: 48.0 },
+      },
+      vertexShader: GHOST_VERT,
+      fragmentShader: GHOST_FRAG,
+      transparent: false,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: true,
+    });
+    const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.postMaterial);
+    this.postScene.add(quad);
+  }
+
+  _setupLoader() {
+    this.loadingManager = new THREE.LoadingManager();
+    // Normalize Windows backslashes (\) inside PMX texture paths & encode CJK filenames cleanly
+    this.loadingManager.setURLModifier((url) => {
+      if (!url || url.startsWith("data:") || url.startsWith("blob:")) return url;
+      const normalized = url.replace(/\\/g, "/");
+      try {
+        const parsed = new URL(normalized, window.location.origin);
+        const encodedPath = parsed.pathname
+          .split("/")
+          .map((seg) => encodeURIComponent(decodeURIComponent(seg)))
+          .join("/");
+        return encodedPath + parsed.search;
+      } catch (_) {
+        return normalized
+          .split("/")
+          .map((seg) => (seg ? encodeURIComponent(seg) : ""))
+          .join("/");
+      }
+    });
+    this.mmdLoader = new MMDLoader(this.loadingManager);
+  }
+
+  resize() {
+    const parent = this.canvas.parentElement || document.body;
+    const width = Math.max(1, parent.clientWidth || window.innerWidth);
+    const height = Math.max(1, parent.clientHeight || window.innerHeight);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+
+    this.renderer.setPixelRatio(dpr);
+    this.renderer.setSize(width, height, false);
+    this.outlineEffect.setSize(width, height);
+
+    const physW = Math.max(1, Math.floor(width * dpr));
+    const physH = Math.max(1, Math.floor(height * dpr));
+    this.renderTarget.setSize(physW, physH);
+    this.postMaterial.uniforms.uResolution.value.set(physW, physH);
+  }
+
+  setCursorPosition(cssX, cssY) {
+    if (Math.hypot(cssX - this.cursorCssX, cssY - this.cursorCssY) > 1.5) {
+      this._lastCursorMoveMs = performance.now();
+    }
+    this.cursorCssX = cssX;
+    this.cursorCssY = cssY;
+  }
+
+  setGhostConfig({ enabled, radius, feather }) {
+    if (typeof enabled === "boolean") this.ghostEnabled = enabled;
+    if (typeof radius === "number") this.ghostRadius = radius;
+    if (typeof feather === "number") this.ghostFeather = feather;
+  }
+
+  setCharacterSettings({ enableOutline, lipSyncGain, autoBlink, lookAtCursor, microMotionEnabled }) {
+    if (typeof enableOutline === "boolean") this.enableOutline = enableOutline;
+    if (typeof lipSyncGain === "number") this.lipSyncGain = lipSyncGain;
+    if (typeof autoBlink === "boolean") this.autoBlink = autoBlink;
+    if (typeof lookAtCursor === "boolean") this.lookAtCursor = lookAtCursor;
+    if (typeof microMotionEnabled === "boolean") this.microMotionEnabled = microMotionEnabled;
+  }
+
+  setGameThrottle(active, targetFps = 15) {
+    if (!active) {
+      this._gamePaused = false;
+      this._maxFps = 0;
+      this._clock.getDelta();
+      return;
+    }
+    const fps = Math.max(0, Math.min(60, Number(targetFps) || 0));
+    if (fps === 0) {
+      this._gamePaused = true;
+      this._maxFps = 0;
+    } else {
+      this._gamePaused = false;
+      this._maxFps = fps;
+    }
+  }
+
+  /**
+   * Raycasts a CSS pointer coordinate against the 3D character mesh and classifies whether
+   * the user clicked the character's head ('head'), body ('body'), or empty space (null).
+   */
+  hitTestCharacter(clientX, clientY) {
+    if (!this.mesh) return null;
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+
+    this._rayNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this._rayNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(this._rayNdc, this.camera);
+
+    const hits = this.raycaster.intersectObject(this.mesh, false);
+    if (!hits || hits.length === 0) return null;
+
+    const hitY = hits[0].point.y;
+    let neckY = 14.5;
+    if (this.neckBone) {
+      this.neckBone.getWorldPosition(this._tmpVec3);
+      neckY = this._tmpVec3.y;
+    } else if (this.headBone) {
+      this.headBone.getWorldPosition(this._tmpVec3);
+      neckY = this._tmpVec3.y - 0.5;
+    }
+    return hitY >= neckY - 0.15 ? "head" : "body";
+  }
+
+  setRenderPaused(paused) {
+    this._renderPaused = Boolean(paused);
+    if (!this._renderPaused) {
+      this._clock.getDelta(); // reset delta so animation doesn't jump after pause
+    }
+  }
+
+  applyCameraState(cam) {
+    if (!cam) return;
+    this._camAnim = null;
+    if (typeof cam.fov === "number") {
+      this.camera.fov = cam.fov;
+      this.camera.updateProjectionMatrix();
+    }
+    this.camera.position.set(cam.pos_x ?? 0, cam.pos_y ?? 10.2, cam.pos_z ?? 37.5);
+    this.controls.target.set(cam.target_x ?? 0, cam.target_y ?? 9.6, cam.target_z ?? 0);
+    this.controls.update();
+  }
+
+  setCameraPreset(presetId, animate = true) {
+    const preset = CAMERA_PRESETS[presetId] || CAMERA_PRESETS.full;
+    if (!animate) {
+      this.applyCameraState(preset);
+      return preset;
+    }
+    this._camAnim = {
+      startMs: performance.now(),
+      durationMs: 460,
+      fromPos: this.camera.position.clone(),
+      toPos: new THREE.Vector3(preset.pos_x, preset.pos_y, preset.pos_z),
+      fromTarget: this.controls.target.clone(),
+      toTarget: new THREE.Vector3(preset.target_x, preset.target_y, preset.target_z),
+      fromFov: this.camera.fov,
+      toFov: preset.fov,
+    };
+    return preset;
+  }
+
+  _updateCameraTransition() {
+    if (!this._camAnim) return;
+    const a = this._camAnim;
+    const rawT = Math.min(1, (performance.now() - a.startMs) / a.durationMs);
+    const ease = 1 - Math.pow(1 - rawT, 3);
+    this.camera.position.lerpVectors(a.fromPos, a.toPos, ease);
+    this.controls.target.lerpVectors(a.fromTarget, a.toTarget, ease);
+    const nextFov = a.fromFov + (a.toFov - a.fromFov) * ease;
+    if (Math.abs(nextFov - this.camera.fov) > 0.01) {
+      this.camera.fov = nextFov;
+      this.camera.updateProjectionMatrix();
+    }
+    if (rawT >= 1) {
+      this._camAnim = null;
+      if (typeof this.onCameraChanged === "function") {
+        this.onCameraChanged(this.getCameraState());
+      }
+    }
+  }
+
+  resetCamera() {
+    this.applyCameraState({
+      pos_x: 0,
+      pos_y: 10.2,
+      pos_z: 37.5,
+      target_x: 0,
+      target_y: 9.6,
+      target_z: 0,
+      fov: 35,
+    });
+    if (typeof this.onCameraChanged === "function") {
+      this.onCameraChanged(this.getCameraState());
+    }
+  }
+
+  getCameraState() {
+    return {
+      pos_x: Number(this.camera.position.x.toFixed(2)),
+      pos_y: Number(this.camera.position.y.toFixed(2)),
+      pos_z: Number(this.camera.position.z.toFixed(2)),
+      target_x: Number(this.controls.target.x.toFixed(2)),
+      target_y: Number(this.controls.target.y.toFixed(2)),
+      target_z: Number(this.controls.target.z.toFixed(2)),
+      fov: Number(this.camera.fov.toFixed(1)),
+    };
+  }
+
+  setControlsEnabled(enabled) {
+    this.controls.enabled = Boolean(enabled);
+  }
+
+  /**
+   * Converts loaded PMX materials into True-2D Cel-Shaded Anime Materials with deep ink outlines.
+   */
+  _calibrateMaterials(mesh, modelId = "") {
+    applyTrue2DAnimeMaterials(mesh, modelId);
+  }
+
+  /**
+   * Dampens extreme lower-body Z-roll in idle.vmd if needed and ensures upright grounding.
+   */
+  _sanitizeClip(clip, motionId) {
+    if (!clip || !clip.tracks) return clip;
+    // In idle.vmd, 下半身 Z-roll (±8.1°) without full MikuMikuDance physics can make the
+    // character look noticeably crooked/leaning sideways. Soften 下半身 rotation amplitude
+    // to a subtle natural breathing sway (~20%) so she stands upright and balanced.
+    if (motionId === "idle") {
+      const identity = new THREE.Quaternion();
+      const q = new THREE.Quaternion();
+      for (const track of clip.tracks) {
+        if (track.name.includes("下半身") && track.name.endsWith(".quaternion")) {
+          const vals = track.values;
+          for (let i = 0; i < vals.length; i += 4) {
+            q.set(vals[i], vals[i + 1], vals[i + 2], vals[i + 3]);
+            q.slerp(identity, 0.8);
+            vals[i] = q.x;
+            vals[i + 1] = q.y;
+            vals[i + 2] = q.z;
+            vals[i + 3] = q.w;
+          }
+        }
+      }
+    }
+    return clip;
+  }
+
+  /**
+   * Loads a PMX model and binds all discovered VMD animations with proper PMX IK/Grant ordering.
+   */
+  async loadModel(pmxUrl, vmdCatalog = [], onProgress = null, modelId = "") {
+    const token = ++this._loadingToken;
+    this.vmdCatalog = vmdCatalog;
+
+    const mesh = await new Promise((resolve, reject) => {
+      this.mmdLoader.load(
+        pmxUrl,
+        (loadedMesh) => resolve(loadedMesh),
+        (xhr) => {
+          if (typeof onProgress === "function" && xhr.total > 0) {
+            onProgress(Math.round((xhr.loaded / xhr.total) * 100));
+          }
+        },
+        (err) => reject(err)
+      );
+    });
+
+    if (token !== this._loadingToken) {
+      this._disposeMesh(mesh);
+      return;
+    }
+
+    if (this.mesh) {
+      this.scene.remove(this.mesh);
+      this._disposeMesh(this.mesh);
+      this.mesh = null;
+      this.helper = null;
+      this.mixer = null;
+      this._activeOneShot = null;
+      this._danceState = null;
+      this.actions.clear();
+      this.danceActions.clear();
+    }
+
+    this._calibrateMaterials(mesh, modelId);
+    mesh.position.set(0, 0, 0);
+    this.mesh = mesh;
+    this.scene.add(mesh);
+
+    this._indexMorphTargets(mesh);
+    const bones = mesh.skeleton?.bones || [];
+    this.headBone = bones.find((b) => b.name === "頭") || null;
+    this.neckBone = bones.find((b) => b.name === "首") || null;
+    this.upperBodyBone = bones.find((b) => b.name === "上半身") || null;
+    this.upperBody2Bone = bones.find((b) => b.name === "上半身2") || null;
+
+    // pmxAnimation: true ensures PMX GrantSolver (腰キャンセル) and CCDIKSolver (左足ＩＫ/右足ＩＫ)
+    // execute in true PMX transformationClass order so feet stay planted and body stays upright!
+    this.helper = new MMDAnimationHelper({
+      afterglow: 1.5,
+      resetPhysicsOnLoop: false,
+      pmxAnimation: true,
+    });
+    const idleEntry = vmdCatalog.find((v) => v.id === "idle") || vmdCatalog[0];
+
+    if (idleEntry) {
+      try {
+        const idleClip = this._sanitizeClip(await this._loadVmdClip(idleEntry.url, mesh), idleEntry.id);
+        if (token !== this._loadingToken) return;
+        this.helper.add(mesh, { animation: idleClip, physics: false });
+        const obj = this.helper.objects.get(mesh);
+        this.mixer = obj ? obj.mixer : new THREE.AnimationMixer(mesh);
+        const idleAction = this.mixer.clipAction(idleClip);
+        idleAction.setLoop(THREE.LoopRepeat, Infinity);
+        idleAction.play();
+        this.actions.set(idleEntry.id, idleAction);
+        this.currentMotionId = idleEntry.id;
+      } catch (err) {
+        console.warn("Failed to load idle VMD:", err);
+        this.helper.add(mesh, { physics: false });
+        this.mixer = new THREE.AnimationMixer(mesh);
+      }
+    } else {
+      this.helper.add(mesh, { physics: false });
+      this.mixer = new THREE.AnimationMixer(mesh);
+    }
+
+    // Listen for one-shot action completion so non-idle motions & dances play cleanly and blend back to idle
+    this.mixer.addEventListener("finished", (e) => {
+      if (this._danceState && e.action === this._danceState.action) {
+        const ds = this._danceState;
+        if (ds.routineQueue && ds.routineQueue.length > 0) {
+          const nextId = ds.routineQueue.shift();
+          const nextAct = this.actions.get(nextId);
+          if (nextAct) {
+            nextAct.reset();
+            nextAct.enabled = true;
+            nextAct.setEffectiveWeight(1);
+            nextAct.setLoop(THREE.LoopOnce, 1);
+            nextAct.clampWhenFinished = true;
+            ds.action.crossFadeTo(nextAct, 0.35, false);
+            nextAct.play();
+            ds.action = nextAct;
+            this.currentMotionId = nextId;
+            return;
+          }
+        }
+        this._danceState = null;
+        this.currentEmotion = "neutral";
+        this.playMotion("idle", 0.65, false);
+        if (typeof ds.onComplete === "function") ds.onComplete();
+        return;
+      }
+      if (!this._activeOneShot || e.action !== this._activeOneShot.action) return;
+      const doneInfo = this._activeOneShot;
+      this._activeOneShot = null;
+      if (doneInfo.resetEmotion) {
+        this.currentEmotion = "neutral";
+      }
+      this.playMotion("idle", 0.65, false);
+      if (typeof doneInfo.onComplete === "function") {
+        doneInfo.onComplete();
+      }
+    });
+
+    // Preload remaining VMD motions in background
+    for (const entry of vmdCatalog) {
+      if (entry.id === this.currentMotionId) continue;
+      this._loadVmdClip(entry.url, mesh)
+        .then((clip) => {
+          if (token !== this._loadingToken || !this.mixer) return;
+          this._sanitizeClip(clip, entry.id);
+          const act = this.mixer.clipAction(clip);
+          act.setLoop(THREE.LoopRepeat, Infinity);
+          this.actions.set(entry.id, act);
+        })
+        .catch((err) => console.warn(`VMD preload failed (${entry.id}):`, err));
+    }
+  }
+
+  _loadVmdClip(vmdUrl, mesh) {
+    return new Promise((resolve, reject) => {
+      this.mmdLoader.loadAnimation(vmdUrl, mesh, resolve, undefined, reject);
+    });
+  }
+
+  _indexMorphTargets(mesh) {
+    this.mouthIndices = {};
+    this.blinkIndex = -1;
+    const dict = mesh.morphTargetDictionary || {};
+
+    for (const name of MOUTH_MORPH_CANDIDATES) {
+      if (dict[name] !== undefined) {
+        this.mouthIndices[name] = dict[name];
+      }
+    }
+    for (const b of BLINK_MORPH_CANDIDATES) {
+      if (dict[b] !== undefined) {
+        this.blinkIndex = dict[b];
+        break;
+      }
+    }
+  }
+
+  get isDancing() {
+    return Boolean(this._danceState);
+  }
+
+  /**
+   * Plays an external dance VMD file once from start to finish, then smoothly returns to idle.
+   */
+  async playDanceVmd(danceId, vmdUrl, onComplete = null) {
+    if (!this.mixer || !this.mesh) return false;
+    this.stopDance(false);
+    let act = this.danceActions.get(vmdUrl);
+    if (!act) {
+      const clip = await this._loadVmdClip(vmdUrl, this.mesh);
+      act = this.mixer.clipAction(clip);
+      this.danceActions.set(vmdUrl, act);
+    }
+    const prevAct = this.actions.get(this.currentMotionId);
+    this._activeOneShot = null;
+    act.reset();
+    act.enabled = true;
+    act.setEffectiveTimeScale(1);
+    act.setEffectiveWeight(1);
+    act.setLoop(THREE.LoopOnce, 1);
+    act.clampWhenFinished = true;
+    this.currentEmotion = "confident";
+    if (prevAct && prevAct !== act) {
+      act.play();
+      prevAct.crossFadeTo(act, 0.4, false);
+    } else {
+      act.fadeIn(0.4).play();
+    }
+    this._danceState = { id: danceId, action: act, onComplete, routineQueue: [] };
+    this.currentMotionId = `dance:${danceId}`;
+    return true;
+  }
+
+  /**
+   * Plays a chained mini-dance showcase routine using built-in action VMDs (works out-of-the-box!).
+   */
+  playDanceRoutine(danceId, sequenceIds = ["confident", "hair_flip", "present", "shy"], onComplete = null) {
+    if (!this.mixer) return false;
+    const validSeq = sequenceIds.filter((id) => this.actions.has(id));
+    if (!validSeq.length) return false;
+    this.stopDance(false);
+    const firstId = validSeq.shift();
+    const firstAct = this.actions.get(firstId);
+    const prevAct = this.actions.get(this.currentMotionId);
+    this._activeOneShot = null;
+    firstAct.reset();
+    firstAct.enabled = true;
+    firstAct.setEffectiveTimeScale(1);
+    firstAct.setEffectiveWeight(1);
+    firstAct.setLoop(THREE.LoopOnce, 1);
+    firstAct.clampWhenFinished = true;
+    this.currentEmotion = "confident";
+    if (prevAct && prevAct !== firstAct) {
+      firstAct.play();
+      prevAct.crossFadeTo(firstAct, 0.35, false);
+    } else {
+      firstAct.fadeIn(0.35).play();
+    }
+    this._danceState = { id: danceId, action: firstAct, onComplete, routineQueue: validSeq };
+    this.currentMotionId = firstId;
+    return true;
+  }
+
+  stopDance(blendToIdle = true) {
+    if (!this._danceState) return;
+    const ds = this._danceState;
+    this._danceState = null;
+    try {
+      if (ds.action && blendToIdle) {
+        const idleAct = this.actions.get("idle");
+        if (idleAct && idleAct !== ds.action) {
+          idleAct.reset();
+          idleAct.enabled = true;
+          idleAct.setEffectiveWeight(1);
+          idleAct.setLoop(THREE.LoopRepeat, Infinity);
+          idleAct.play();
+          ds.action.crossFadeTo(idleAct, 0.45, false);
+          this.currentMotionId = "idle";
+        } else {
+          ds.action.stop();
+        }
+      } else if (ds.action) {
+        ds.action.stop();
+      }
+    } catch (_) {}
+    if (blendToIdle) {
+      this.currentEmotion = "neutral";
+    }
+  }
+
+  playMotion(motionId, fadeSeconds = 0.45, loopOnce = false, onComplete = null, opts = {}) {
+    if (!this.mixer) return false;
+    const targetId = this.actions.has(motionId) ? motionId : "idle";
+    const nextAction = this.actions.get(targetId);
+    if (!nextAction) return false;
+
+    const prevAction = this.actions.get(this.currentMotionId);
+    const shouldLoopOnce = Boolean(loopOnce) && targetId !== "idle";
+    if (prevAction === nextAction && !shouldLoopOnce) {
+      this._activeOneShot = null;
+      return true;
+    }
+
+    // Cancel any previous one-shot callback before transitioning
+    this._activeOneShot = null;
+
+    const clipDur = nextAction.getClip ? nextAction.getClip().duration || 0 : 0;
+    const effectiveFade =
+      shouldLoopOnce && clipDur > 0.2 ? Math.min(fadeSeconds, Math.max(0.2, clipDur * 0.3)) : fadeSeconds;
+
+    nextAction.reset();
+    nextAction.enabled = true;
+    nextAction.setEffectiveTimeScale(1);
+    nextAction.setEffectiveWeight(1);
+    if (shouldLoopOnce) {
+      nextAction.setLoop(THREE.LoopOnce, 1);
+      nextAction.clampWhenFinished = true;
+      this._activeOneShot = {
+        action: nextAction,
+        motionId: targetId,
+        resetEmotion: Boolean(opts.resetEmotion),
+        onComplete,
+      };
+    } else {
+      nextAction.setLoop(THREE.LoopRepeat, Infinity);
+      nextAction.clampWhenFinished = false;
+    }
+
+    if (prevAction && prevAction !== nextAction) {
+      nextAction.play();
+      prevAction.crossFadeTo(nextAction, effectiveFade, false);
+    } else {
+      nextAction.fadeIn(effectiveFade).play();
+    }
+    this.currentMotionId = targetId;
+    return true;
+  }
+
+  setEmotion(emotionId, options = {}) {
+    const valid = Object.prototype.hasOwnProperty.call(EMOTION_MORPH_PRESETS, emotionId)
+      ? emotionId
+      : "neutral";
+    this.currentEmotion = valid;
+    const motionMap = {
+      neutral: "idle",
+      shy: "shy",
+      confident: "confident",
+      impatient: "impatient",
+      thinking: "thinking",
+      stretching: "stretching",
+      surprised: "surprised",
+      present: "present",
+      guard: "guard",
+      hair_flip: "hair_flip",
+    };
+    const targetMotion = motionMap[valid] || "idle";
+    if (targetMotion === "idle") {
+      this.playMotion("idle", 0.55, false);
+      return;
+    }
+    // Non-idle emotions default to playing ONCE and smoothly returning to idle
+    // unless { loop: true } is explicitly passed (e.g. while waiting for AI response).
+    const loopOnce = options.loop === true ? false : true;
+    const resetEmotion = options.resetEmotion !== undefined ? Boolean(options.resetEmotion) : loopOnce;
+    this.playMotion(targetMotion, 0.45, loopOnce, options.onComplete || null, { resetEmotion });
+  }
+
+  _updateFacialExpressions(delta) {
+    if (!this.mesh || !this.mesh.morphTargetInfluences || !this.mesh.morphTargetDictionary) {
+      return;
+    }
+    const inf = this.mesh.morphTargetInfluences;
+    const dict = this.mesh.morphTargetDictionary;
+
+    const targetPreset = EMOTION_MORPH_PRESETS[this.currentEmotion] || {};
+    const allKnownEmotionKeys = new Set();
+    for (const preset of Object.values(EMOTION_MORPH_PRESETS)) {
+      for (const k of Object.keys(preset)) allKnownEmotionKeys.add(k);
+    }
+    const lerpSpeed = Math.min(1, delta * 5.5);
+    for (const key of allKnownEmotionKeys) {
+      const idx = dict[key];
+      if (idx === undefined) continue;
+      const goal = targetPreset[key] || 0;
+      const prev = this.emotionWeights.get(key) || 0;
+      const next = prev + (goal - prev) * lerpSpeed;
+      this.emotionWeights.set(key, next);
+      if (next > 0.005) {
+        inf[idx] = Math.max(inf[idx] * 0.35, next);
+      }
+    }
+
+    if (this.autoBlink && this.blinkIndex >= 0) {
+      this._blinkTimer -= delta;
+      if (this._blinkTimer <= 0 && this._blinkPhase <= 0) {
+        this._blinkPhase = 0.001;
+      }
+      if (this._blinkPhase > 0) {
+        this._blinkPhase += delta * 6.2;
+        const blinkVal = Math.sin(Math.min(1, this._blinkPhase) * Math.PI);
+        inf[this.blinkIndex] = Math.max(inf[this.blinkIndex], blinkVal);
+        if (this._blinkPhase >= 1) {
+          this._blinkPhase = 0;
+          this._blinkTimer = 2.6 + Math.random() * 3.4;
+        }
+      }
+    }
+
+    const mouthLevel = this.audioEngine ? this.audioEngine.getMouthOpenLevel(this.lipSyncGain) : 0;
+    const primaryA =
+      this.mouthIndices["あ"] ??
+      this.mouthIndices["あ2"] ??
+      this.mouthIndices["あ２"] ??
+      this.mouthIndices["ワ"];
+    const secondaryO = this.mouthIndices["お"];
+    const secondaryI = this.mouthIndices["い"];
+
+    if (this.audioEngine && this.audioEngine.isPlaying) {
+      for (const idx of Object.values(this.mouthIndices)) {
+        inf[idx] = 0;
+      }
+      const t = performance.now() * 0.012;
+      if (primaryA !== undefined) {
+        inf[primaryA] = Math.min(1.0, mouthLevel * (0.82 + 0.18 * Math.sin(t)));
+      }
+      if (secondaryO !== undefined) {
+        inf[secondaryO] = Math.min(0.45, mouthLevel * Math.max(0, Math.cos(t * 0.7)) * 0.45);
+      }
+      if (secondaryI !== undefined) {
+        inf[secondaryI] = Math.min(0.35, mouthLevel * Math.max(0, Math.sin(t * 1.1)) * 0.3);
+      }
+    } else if (mouthLevel > 0.002) {
+      if (primaryA !== undefined) inf[primaryA] = mouthLevel;
+    } else {
+      for (const idx of Object.values(this.mouthIndices)) {
+        inf[idx] *= 0.15;
+      }
+    }
+  }
+
+  _applyCursorHeadLook(delta) {
+    if (!this.headBone || this.isDancing) return;
+    const rect = this.canvas.getBoundingClientRect();
+    let targetYaw = 0;
+    let targetPitch = 0;
+    const cursorRecent = performance.now() - this._lastCursorMoveMs < 4500;
+    if (
+      this.lookAtCursor &&
+      cursorRecent &&
+      rect.width > 0 &&
+      rect.height > 0 &&
+      this.cursorCssX > -1000 &&
+      this.cursorCssY > -1000
+    ) {
+      const nx = Math.max(-1, Math.min(1, ((this.cursorCssX - rect.left) / rect.width) * 2 - 1));
+      const ny = Math.max(-1, Math.min(1, ((this.cursorCssY - rect.top) / rect.height) * 2 - 1));
+      // Gentle natural eye-contact tracking (±10° yaw, ±6° pitch)
+      targetYaw = nx * 0.175;
+      targetPitch = ny * 0.105;
+    } else if (this.microMotionEnabled) {
+      // Autonomous subtle gaze shifts when cursor is idle so she feels alive
+      this._idleGazeTimer -= delta;
+      if (this._idleGazeTimer <= 0) {
+        this._idleGazeTimer = 3.2 + Math.random() * 3.8;
+        this._idleGazeYaw = (Math.random() - 0.5) * 0.16;
+        this._idleGazePitch = (Math.random() - 0.5) * 0.08;
+      }
+      targetYaw = this._idleGazeYaw;
+      targetPitch = this._idleGazePitch;
+    }
+    const smooth = Math.min(1, delta * 4.5);
+    this._lookYaw += (targetYaw - this._lookYaw) * smooth;
+    this._lookPitch += (targetPitch - this._lookPitch) * smooth;
+    this._lookEuler.set(this._lookPitch, this._lookYaw, 0, "YXZ");
+    this._lookQuat.setFromEuler(this._lookEuler);
+    this.headBone.quaternion.multiply(this._lookQuat);
+    this.headBone.updateMatrixWorld(true);
+  }
+
+  _applyProceduralMicroMotion(delta) {
+    if (!this.microMotionEnabled || this.isDancing) return;
+    this._breathTime += delta;
+
+    // 1. Subtle natural chest breathing (~0.26 Hz)
+    const breathWave = Math.sin(this._breathTime * 1.65);
+    const chestBone = this.upperBody2Bone || this.upperBodyBone;
+    if (chestBone) {
+      this._microEuler.set(breathWave * 0.015, Math.sin(this._breathTime * 0.52) * 0.01, 0, "YXZ");
+      this._microQuat.setFromEuler(this._microEuler);
+      chestBone.quaternion.multiply(this._microQuat);
+      chestBone.updateMatrixWorld(true);
+    }
+
+    // 2. Expressive subtle head nod & tilt while speaking
+    if (this.headBone && this.audioEngine && this.audioEngine.isPlaying) {
+      const rms = this.audioEngine.getMouthOpenLevel(1.4);
+      this._speakGestureTime += delta * (3.2 + rms * 2.4);
+      const nodPitch = Math.sin(this._speakGestureTime) * 0.045 * Math.min(1, rms + 0.25);
+      const tiltRoll = Math.sin(this._speakGestureTime * 0.55) * 0.038 * Math.min(1, rms + 0.2);
+      this._microEuler.set(nodPitch, 0, tiltRoll, "YXZ");
+      this._microQuat.setFromEuler(this._microEuler);
+      this.headBone.quaternion.multiply(this._microQuat);
+      this.headBone.updateMatrixWorld(true);
+    }
+  }
+
+  _animate() {
+    if (this._disposed) return;
+    requestAnimationFrame(() => this._animate());
+
+    // Zero GPU draw calls when minimized, paused by Settings modal, or paused by fullscreen game
+    if (document.hidden || this._renderPaused || this._gamePaused) {
+      return;
+    }
+
+    // Low-power FPS cap during fullscreen games (e.g. 15fps)
+    if (this._maxFps > 0) {
+      const now = performance.now();
+      const minInterval = 1000 / this._maxFps;
+      if (now - this._lastFrameMs < minInterval) {
+        return;
+      }
+      this._lastFrameMs = now;
+    }
+
+    const delta = Math.min(this._clock.getDelta(), 0.05);
+    this._updateCameraTransition();
+    this.controls.update();
+
+    if (this.helper && this.mesh) {
+      this.helper.update(delta);
+      this._applyProceduralMicroMotion(delta);
+      this._applyCursorHeadLook(delta);
+      this._updateFacialExpressions(delta);
+    }
+
+    const targetGhost = this.ghostEnabled ? 1.0 : 0.0;
+    this.ghostStrength += (targetGhost - this.ghostStrength) * Math.min(1, delta * 12);
+    if (Math.abs(targetGhost - this.ghostStrength) < 0.002) {
+      this.ghostStrength = targetGhost;
+    }
+
+    const dpr = this.renderer.getPixelRatio();
+    const rect = this.canvas.getBoundingClientRect();
+    const localX = (this.cursorCssX - rect.left) * dpr;
+    const localY = (this.cursorCssY - rect.top) * dpr;
+
+    this.postMaterial.uniforms.uGhostStrength.value = this.ghostStrength;
+    this.postMaterial.uniforms.uCursor.value.set(localX, localY);
+    this.postMaterial.uniforms.uRadius.value = this.ghostRadius * dpr;
+    this.postMaterial.uniforms.uFeather.value = this.ghostFeather * dpr;
+
+    if (this.ghostStrength > 0.001) {
+      // Pass 1: render linear HDR 3D character into offscreen MSAA RGBA target
+      this.renderer.setRenderTarget(this.renderTarget);
+      this.renderer.clear(true, true, true);
+      if (this.enableOutline) {
+        this.outlineEffect.render(this.scene, this.camera);
+      } else {
+        this.renderer.render(this.scene, this.camera);
+      }
+      // Pass 2: tone-map, sRGB encode, and carve smooth circular transparent hole
+      this.renderer.setRenderTarget(null);
+      this.renderer.clear(true, true, true);
+      this.renderer.render(this.postScene, this.postCamera);
+    } else {
+      this.renderer.setRenderTarget(null);
+      this.renderer.clear(true, true, true);
+      if (this.enableOutline) {
+        this.outlineEffect.render(this.scene, this.camera);
+      } else {
+        this.renderer.render(this.scene, this.camera);
+      }
+    }
+  }
+
+  _disposeMesh(mesh) {
+    if (!mesh) return;
+    if (mesh.geometry) mesh.geometry.dispose();
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const m of mats) {
+      if (!m) continue;
+      if (m.map) m.map.dispose();
+      if (m.matcap) m.matcap.dispose();
+      if (m.gradientMap) m.gradientMap.dispose();
+      m.dispose();
+    }
+  }
+
+  dispose() {
+    this._disposed = true;
+    window.removeEventListener("resize", this._onResize);
+    this._disposeMesh(this.mesh);
+    this.renderTarget.dispose();
+    this.renderer.dispose();
+  }
+}

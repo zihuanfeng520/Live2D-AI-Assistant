@@ -1,0 +1,1358 @@
+"""Local FastAPI server (127.0.0.1 only) providing REST API, WebSocket events, and allowlisted assets."""
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager
+import json
+import logging
+import mimetypes
+import re
+import uuid
+import webbrowser
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Set
+from urllib.parse import unquote, urlparse
+
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from pydantic import BaseModel
+
+from app.ai_service import AIService, AIServiceError, VALID_EMOTIONS, extract_dance_tag, parse_ai_response
+from app.character_cards import CharacterCard, CharacterCardManager
+from app.config import ConfigManager
+from app.dance_manager import DanceManager
+from app.local_sovits import LocalSoVITSManager
+from app.memory import MemoryManager
+from app.model_manager import ModelManager
+from app.paths import get_assets_root, get_frontend_dir
+from app.security import SecretVault, resolve_safe_asset
+from app.stt_service import STTError, STTService
+from app.tts_service import TTSError, TTSService, split_tts_segments
+from app.vision import ScreenshotPayload, capture_desktop_screenshot, encode_image_for_vision
+from app.watch_companion import WatchCompanionService
+from app.win32_helper import get_autostart_enabled, set_autostart_enabled
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Request Schemas
+# ---------------------------------------------------------------------------
+class ChatRequest(BaseModel):
+    message: str
+    include_screenshot: bool = False
+    confirmed_vision: bool = False
+    staged_screenshot_id: Optional[str] = None
+
+
+class VisionTriggerRequest(BaseModel):
+    prompt: Optional[str] = None
+    confirmed: bool = False
+
+
+class TTSRequest(BaseModel):
+    text: str
+
+
+class TTSCloneRequest(BaseModel):
+    provider: str
+
+
+class OpenUrlRequest(BaseModel):
+    url: str
+
+
+class SecretUpdateRequest(BaseModel):
+    gemini_api_key: Optional[str] = None
+    deepseek_api_key: Optional[str] = None
+    openai_api_key: Optional[str] = None
+    custom_api_key: Optional[str] = None
+    remote_tts_token: Optional[str] = None
+    fish_api_key: Optional[str] = None
+    siliconflow_api_key: Optional[str] = None
+    minimax_api_key: Optional[str] = None
+
+
+class EditionRequest(BaseModel):
+    edition: str
+
+
+class PersonaUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    user_nickname: Optional[str] = None
+    background: Optional[str] = None
+    speaking_style: Optional[str] = None
+    extra_instructions: Optional[str] = None
+
+
+class FactCreateRequest(BaseModel):
+    content: str
+    category: str = "fact"
+
+
+class FactUpdateRequest(BaseModel):
+    content: str
+    category: Optional[str] = None
+
+
+class ModelActionRequest(BaseModel):
+    model_id: str
+    force: bool = False
+
+
+class CharacterActivateRequest(BaseModel):
+    card_id: str
+    model_id: Optional[str] = None
+
+
+class HitRect(BaseModel):
+    x: float
+    y: float
+    width: float
+    height: float
+
+
+class HitRectsUpdate(BaseModel):
+    rects: List[HitRect]
+
+
+# ---------------------------------------------------------------------------
+# Desktop Host Callback Bridge
+# ---------------------------------------------------------------------------
+class DesktopBridgeHooks:
+    """Optional hooks attached when running inside the PyQt6 desktop overlay window."""
+
+    def __init__(self) -> None:
+        self.is_desktop_app: bool = False
+        self.toggle_desktop_mode: Optional[Callable[[Optional[bool]], None]] = None
+        self.toggle_ghost_mode: Optional[Callable[[Optional[bool]], None]] = None
+        self.toggle_minimal_mode: Optional[Callable[[Optional[bool]], None]] = None
+        self.set_always_on_top: Optional[Callable[[bool], None]] = None
+        self.update_hit_rects: Optional[Callable[[List[dict]], None]] = None
+        self.open_in_browser: Optional[Callable[[], None]] = None
+        self.start_move: Optional[Callable[[], None]] = None
+        self.start_resize: Optional[Callable[[], None]] = None
+        self.minimize_window: Optional[Callable[[], None]] = None
+        self.quit_app: Optional[Callable[[], None]] = None
+        self.reload_hotkeys: Optional[Callable[[], None]] = None
+
+
+class WebSocketHub:
+    """Broadcasts real-time desktop/hotkey/download events to all connected UI clients."""
+
+    def __init__(self) -> None:
+        self._clients: Set[WebSocket] = set()
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+
+    def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._loop = loop
+
+    async def connect(self, ws: WebSocket) -> None:
+        await ws.accept()
+        self._clients.add(ws)
+
+    def disconnect(self, ws: WebSocket) -> None:
+        self._clients.discard(ws)
+
+    async def broadcast(self, event_type: str, payload: Optional[Dict[str, Any]] = None) -> None:
+        msg = {"type": event_type, "payload": payload or {}}
+        dead: List[WebSocket] = []
+        for ws in list(self._clients):
+            try:
+                await ws.send_json(msg)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self._clients.discard(ws)
+
+    def broadcast_threadsafe(self, event_type: str, payload: Optional[Dict[str, Any]] = None) -> None:
+        if self._loop and self._loop.is_running():
+            asyncio.run_coroutine_threadsafe(self.broadcast(event_type, payload), self._loop)
+
+
+# ---------------------------------------------------------------------------
+# FastAPI Application Factory
+# ---------------------------------------------------------------------------
+class AppState:
+    def __init__(self) -> None:
+        self.vault = SecretVault()
+        self.config_mgr = ConfigManager()
+        self.memory_mgr = MemoryManager()
+        self.ai_service = AIService(self.vault)
+        self.stt_service = STTService()
+        self.local_sovits_mgr = LocalSoVITSManager()
+        self.tts_service = TTSService(self.vault, local_sovits_mgr=self.local_sovits_mgr)
+        self.model_mgr = ModelManager()
+        self.character_mgr = CharacterCardManager()
+        self.dance_mgr = DanceManager()
+        self.watch_service = WatchCompanionService(self)
+        self.ws_hub = WebSocketHub()
+        self.desktop = DesktopBridgeHooks()
+        self._chat_lock: Optional[asyncio.Lock] = None
+        self.is_busy = False
+        # In-memory only staged freeze-frame screenshots (never written to disk)
+        self._staged_screenshots: Dict[str, ScreenshotPayload] = {}
+
+    def get_chat_lock(self) -> asyncio.Lock:
+        if self._chat_lock is None:
+            self._chat_lock = asyncio.Lock()
+        return self._chat_lock
+
+
+def create_app(state: Optional[AppState] = None) -> FastAPI:
+    st = state or AppState()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        st.ws_hub.bind_loop(asyncio.get_running_loop())
+        st.watch_service.start()
+        yield
+        await st.watch_service.stop()
+        st.local_sovits_mgr.stop_service()
+
+    app = FastAPI(title="Hanser Desktop Character Assistant", version="2.0.0", lifespan=lifespan)
+    app.state.hanser = st
+
+    # Strictly allow only localhost origins
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["http://127.0.0.1", "http://localhost"],
+        allow_origin_regex=r"^http://(127\.0\.0\.1|localhost)(:\d+)?$",
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    # -----------------------------------------------------------------------
+    # Bootstrap & Diagnostics
+    # -----------------------------------------------------------------------
+    @app.get("/api/health")
+    async def health() -> dict:
+        return {"status": "ok", "desktop_app": st.desktop.is_desktop_app, "busy": st.is_busy}
+
+    @app.get("/api/bootstrap")
+    async def bootstrap() -> dict:
+        cfg = st.config_mgr.config
+        cfg_dict = cfg.model_dump()
+        # Reflect real Windows Registry auto-start status
+        cfg_dict["system"]["auto_start"] = get_autostart_enabled()
+        cards = st.character_mgr.list_cards()
+        active_card = st.character_mgr.get_card(cfg.character.active_character_id) or (cards[0] if cards else None)
+        idle_voices = st.character_mgr.discover_idle_voices_for_card(active_card)
+        return {
+            "config": cfg_dict,
+            "provider_summary": cfg.active_provider_summary(),
+            "secrets": st.vault.masked_status(),
+            "persona": st.memory_mgr.data.persona.model_dump(),
+            "recent_messages": [m.model_dump() for m in st.memory_mgr.data.short_term[-30:]],
+            "pmx_models": st.model_mgr.discover_pmx_models(),
+            "vmd_motions": st.model_mgr.discover_vmd_motions(),
+            "idle_voices": idle_voices,
+            "character_cards": [c.model_dump() for c in cards],
+            "active_character_id": active_card.id if active_card else cfg.character.active_character_id,
+            "dances": st.dance_mgr.list_dances(),
+            "journals": [j.model_dump() for j in st.memory_mgr.data.journals[:20]],
+            "watch_status": st.watch_service.get_status(),
+            "desktop_app": st.desktop.is_desktop_app,
+        }
+
+    # -----------------------------------------------------------------------
+    # Chat & Vision
+    # -----------------------------------------------------------------------
+    @app.post("/api/chat")
+    async def chat_endpoint(req: ChatRequest) -> dict:
+        raw_msg = (req.message or "").strip()
+        if not raw_msg:
+            raise HTTPException(status_code=400, detail="訊息內容不能為空。")
+
+        cfg = st.config_mgr.config
+        has_staged = bool(req.staged_screenshot_id and req.staged_screenshot_id in st._staged_screenshots)
+        wants_screenshot = has_staged or req.include_screenshot or ("+截圖" in raw_msg) or ("+截图" in raw_msg)
+        clean_msg = raw_msg.replace("+截圖", "").replace("+截图", "").strip()
+        if wants_screenshot and not clean_msg:
+            clean_msg = cfg.vision.default_f2_prompt
+
+        if wants_screenshot and not cfg.vision.enabled:
+            raise HTTPException(
+                status_code=400, detail="視覺分析目前已在設定中關閉，請先開啟後再使用截圖功能。"
+            )
+
+        provider_info = cfg.active_provider_summary()
+        if wants_screenshot and cfg.vision.confirm_before_send and not req.confirmed_vision:
+            return {
+                "requires_vision_confirmation": True,
+                "provider_summary": provider_info,
+                "pending_message": raw_msg,
+                "staged_screenshot_id": req.staged_screenshot_id if has_staged else None,
+                "notice": (
+                    f"即將傳送剛才定格的螢幕畫面至 {provider_info['provider_label']} ({provider_info['model']})，截圖僅存於記憶體不會寫入硬碟。"
+                    if has_staged
+                    else f"即將擷取目前螢幕畫面並傳送至 {provider_info['provider_label']} ({provider_info['model']})，截圖僅存於記憶體不會寫入硬碟。"
+                ),
+            }
+
+        async with st.get_chat_lock():
+            st.is_busy = True
+            await st.ws_hub.broadcast("assistant_state", {"state": "thinking"})
+            screenshot_payload = None
+            try:
+                if wants_screenshot:
+                    if req.staged_screenshot_id and req.staged_screenshot_id in st._staged_screenshots:
+                        screenshot_payload = st._staged_screenshots.pop(req.staged_screenshot_id)
+                    else:
+                        screenshot_payload = await asyncio.to_thread(
+                            capture_desktop_screenshot,
+                            cfg.vision.max_width,
+                            cfg.vision.jpeg_quality,
+                        )
+
+                history = st.memory_mgr.get_recent_messages(cfg.memory.max_short_term_turns)
+                system_prompt = st.memory_mgr.build_system_prompt(
+                    enable_long_term=cfg.memory.enable_long_term,
+                    query=clean_msg,
+                    max_facts=cfg.memory.max_retrieved_facts,
+                    available_dances=st.dance_mgr.list_dances(),
+                )
+
+                reply = await st.ai_service.chat(
+                    cfg=cfg,
+                    system_prompt=system_prompt,
+                    history=history,
+                    user_text=clean_msg,
+                    screenshot=screenshot_payload,
+                )
+
+                user_record = st.memory_mgr.add_message(
+                    "user", clean_msg, has_screenshot=wants_screenshot
+                )
+                bot_record = st.memory_mgr.add_message(
+                    "assistant", reply.text, emotion=reply.emotion
+                )
+
+                saved_facts = []
+                if cfg.memory.enable_long_term:
+                    for fact_text in reply.remembered_facts:
+                        saved_facts.append(st.memory_mgr.add_fact(fact_text, category="user_info").model_dump())
+
+                # Auto-summarize older turns if short-term history exceeds threshold
+                compacted = False
+                if (
+                    cfg.memory.enable_long_term
+                    and len(st.memory_mgr.data.short_term) >= cfg.memory.auto_summarize_threshold
+                ):
+                    older = st.memory_mgr.data.short_term[:-12]
+                    summary_txt, extra_facts = await st.ai_service.summarize_memory(cfg, older)
+                    if summary_txt:
+                        st.memory_mgr.apply_compaction(summary_txt, extra_facts, keep_recent_messages=12)
+                        compacted = True
+
+                tts_segments = (
+                    split_tts_segments(reply.text)
+                    if (cfg.tts.enabled and cfg.tts.mode != "off" and not cfg.tts.muted)
+                    else []
+                )
+
+                return {
+                    "user_message": user_record.model_dump(),
+                    "assistant_message": bot_record.model_dump(),
+                    "emotion": reply.emotion,
+                    "dance_id": reply.dance_id,
+                    "tts_segments": tts_segments,
+                    "remembered_facts": saved_facts,
+                    "compacted": compacted,
+                    "provider_summary": provider_info,
+                    "screenshot_meta": (
+                        {
+                            "width": screenshot_payload.width,
+                            "height": screenshot_payload.height,
+                            "kb": max(1, screenshot_payload.byte_size // 1024),
+                        }
+                        if screenshot_payload
+                        else None
+                    ),
+                }
+            except AIServiceError as exc:
+                raise HTTPException(status_code=502, detail=str(exc))
+            except Exception as exc:
+                logger.exception("Unexpected error during chat")
+                raise HTTPException(status_code=500, detail=f"對話處理發生錯誤：{exc}")
+            finally:
+                st.is_busy = False
+                await st.ws_hub.broadcast("assistant_state", {"state": "idle"})
+
+    @app.post("/api/vision/stage")
+    async def vision_stage() -> dict:
+        """Captures the current screen immediately in RAM and returns a lightweight thumbnail preview."""
+        cfg = st.config_mgr.config
+        if not cfg.vision.enabled:
+            raise HTTPException(status_code=400, detail="視覺分析目前已在設定中關閉，請先開啟後再使用截圖功能。")
+        try:
+            payload = await asyncio.to_thread(
+                capture_desktop_screenshot,
+                cfg.vision.max_width,
+                cfg.vision.jpeg_quality,
+            )
+            import io
+            from PIL import Image
+
+            def _make_thumb(jpeg_bytes: bytes) -> str:
+                with Image.open(io.BytesIO(jpeg_bytes)) as im:
+                    thumb = encode_image_for_vision(im, max_width=180, jpeg_quality=68)
+                    return f"data:image/jpeg;base64,{thumb.base64_str}"
+
+            thumb_url = await asyncio.to_thread(_make_thumb, payload.jpeg_bytes)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"擷取定格畫面失敗：{exc}")
+
+        sid = uuid.uuid4().hex[:12]
+        # Keep at most 3 recent staged frames in RAM
+        while len(st._staged_screenshots) >= 3:
+            oldest_key = next(iter(st._staged_screenshots))
+            st._staged_screenshots.pop(oldest_key, None)
+        st._staged_screenshots[sid] = payload
+        return {
+            "screenshot_id": sid,
+            "width": payload.width,
+            "height": payload.height,
+            "kb": max(1, payload.byte_size // 1024),
+            "thumbnail_data_url": thumb_url,
+        }
+
+    @app.delete("/api/vision/stage/{screenshot_id}")
+    async def vision_unstage(screenshot_id: str) -> dict:
+        removed = st._staged_screenshots.pop(screenshot_id, None) is not None
+        return {"removed": removed}
+
+    @app.post("/api/vision/analyze")
+    async def vision_analyze(req: VisionTriggerRequest) -> dict:
+        cfg = st.config_mgr.config
+        prompt = (req.prompt or "").strip() or cfg.vision.default_f2_prompt
+        return await chat_endpoint(
+            ChatRequest(message=prompt, include_screenshot=True, confirmed_vision=req.confirmed)
+        )
+
+    @app.post("/api/chat/stream")
+    async def chat_stream_endpoint(req: ChatRequest):
+        """
+        SSE Streaming chat endpoint:
+          - event: emotion   -> immediate emotion tag extracted from start of stream
+          - event: delta     -> incremental visible reply text
+          - event: sentence  -> complete spoken sentence ready for immediate TTS synthesis
+          - event: done      -> final persisted messages, facts, and metadata
+          - event: confirm   -> vision confirmation required before capturing screenshot
+          - event: error     -> user-friendly error message
+        """
+        raw_msg = (req.message or "").strip()
+        if not raw_msg:
+            raise HTTPException(status_code=400, detail="訊息內容不能為空。")
+
+        cfg = st.config_mgr.config
+        has_staged = bool(req.staged_screenshot_id and req.staged_screenshot_id in st._staged_screenshots)
+        wants_screenshot = has_staged or req.include_screenshot or ("+截圖" in raw_msg) or ("+截图" in raw_msg)
+        clean_msg = raw_msg.replace("+截圖", "").replace("+截图", "").strip()
+        if wants_screenshot and not clean_msg:
+            clean_msg = cfg.vision.default_f2_prompt
+
+        if wants_screenshot and not cfg.vision.enabled:
+            raise HTTPException(
+                status_code=400, detail="視覺分析目前已在設定中關閉，請先開啟後再使用截圖功能。"
+            )
+
+        provider_info = cfg.active_provider_summary()
+
+        def _sse(event: str, data: dict) -> str:
+            return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+        async def event_generator():
+            if wants_screenshot and cfg.vision.confirm_before_send and not req.confirmed_vision:
+                yield _sse(
+                    "confirm",
+                    {
+                        "requires_vision_confirmation": True,
+                        "provider_summary": provider_info,
+                        "pending_message": raw_msg,
+                        "staged_screenshot_id": req.staged_screenshot_id if has_staged else None,
+                        "notice": (
+                            f"即將傳送剛才定格的螢幕畫面至 {provider_info['provider_label']} ({provider_info['model']})，截圖僅存於記憶體不會寫入硬碟。"
+                            if has_staged
+                            else f"即將擷取目前螢幕畫面並傳送至 {provider_info['provider_label']} ({provider_info['model']})，截圖僅存於記憶體不會寫入硬碟。"
+                        ),
+                    },
+                )
+                return
+
+            async with st.get_chat_lock():
+                st.is_busy = True
+                await st.ws_hub.broadcast("assistant_state", {"state": "thinking"})
+                screenshot_payload = None
+                try:
+                    if wants_screenshot:
+                        if req.staged_screenshot_id and req.staged_screenshot_id in st._staged_screenshots:
+                            screenshot_payload = st._staged_screenshots.pop(req.staged_screenshot_id)
+                        else:
+                            screenshot_payload = await asyncio.to_thread(
+                                capture_desktop_screenshot,
+                                cfg.vision.max_width,
+                                cfg.vision.jpeg_quality,
+                            )
+
+                    history = st.memory_mgr.get_recent_messages(cfg.memory.max_short_term_turns)
+                    system_prompt = st.memory_mgr.build_system_prompt(
+                        enable_long_term=cfg.memory.enable_long_term,
+                        query=clean_msg,
+                        max_facts=cfg.memory.max_retrieved_facts,
+                        available_dances=st.dance_mgr.list_dances(),
+                    )
+                    tts_active = cfg.tts.enabled and cfg.tts.mode != "off" and not cfg.tts.muted
+
+                    full_raw = ""
+                    header_resolved = False
+                    header_buf = ""
+                    in_bracket_tag = False
+                    bracket_buf = ""
+                    sentence_buf = ""
+                    emitted_emotion = "neutral"
+
+                    def _pop_sentences(buf: str, flush_all: bool = False):
+                        emitted = []
+                        rest = buf
+                        if not flush_all:
+                            # Split immediately on Chinese/English sentence enders or long comma clause
+                            while True:
+                                m = re.search(r"[。！？!?；;\n]", rest)
+                                if m:
+                                    cut = m.end()
+                                    seg = rest[:cut].strip()
+                                    rest = rest[cut:]
+                                    if seg:
+                                        emitted.append(seg)
+                                    continue
+                                if len(rest) >= 38:
+                                    mc = re.search(r"[，,、]", rest[14:])
+                                    if mc:
+                                        cut = 14 + mc.end()
+                                        seg = rest[:cut].strip()
+                                        rest = rest[cut:]
+                                        if seg:
+                                            emitted.append(seg)
+                                        continue
+                                break
+                        else:
+                            if rest.strip():
+                                emitted.append(rest.strip())
+                            rest = ""
+                        return emitted, rest
+
+                    async for chunk in st.ai_service.chat_stream(
+                        cfg=cfg,
+                        system_prompt=system_prompt,
+                        history=history,
+                        user_text=clean_msg,
+                        screenshot=screenshot_payload,
+                    ):
+                        full_raw += chunk
+                        visible_piece = ""
+
+                        if not header_resolved:
+                            header_buf += chunk
+                            stripped = header_buf.lstrip()
+                            if stripped.startswith("["):
+                                end_idx = stripped.find("]")
+                                if end_idx == -1 and len(stripped) < 32:
+                                    continue  # wait for closing ']' of [emotion:...]
+                                if end_idx != -1:
+                                    tag = stripped[: end_idx + 1]
+                                    m_em = re.match(r"\[emotion\s*:\s*([a-zA-Z_]+)\]", tag, re.IGNORECASE)
+                                    if m_em and m_em.group(1).lower() in VALID_EMOTIONS:
+                                        emitted_emotion = m_em.group(1).lower()
+                                        visible_piece = stripped[end_idx + 1 :].lstrip()
+                                    else:
+                                        visible_piece = stripped
+                                else:
+                                    visible_piece = header_buf
+                                header_resolved = True
+                                yield _sse("emotion", {"emotion": emitted_emotion})
+                            elif len(stripped) >= 1:
+                                header_resolved = True
+                                visible_piece = header_buf
+                                yield _sse("emotion", {"emotion": emitted_emotion})
+                        else:
+                            visible_piece = chunk
+
+                        # Filter any trailing [remember:...] or [dance:...] tag before emitting to UI/TTS
+                        clean_out = ""
+                        for ch in visible_piece:
+                            if in_bracket_tag:
+                                bracket_buf += ch
+                                if ch == "]":
+                                    low_b = bracket_buf.lower()
+                                    if not (low_b.startswith("[remember") or low_b.startswith("[dance")):
+                                        clean_out += bracket_buf
+                                    in_bracket_tag = False
+                                    bracket_buf = ""
+                            elif ch == "[":
+                                in_bracket_tag = True
+                                bracket_buf = "["
+                            else:
+                                clean_out += ch
+
+                        if clean_out:
+                            yield _sse("delta", {"text": clean_out})
+                            if tts_active:
+                                sentence_buf += clean_out
+                                ready_segs, sentence_buf = _pop_sentences(sentence_buf, flush_all=False)
+                                for s in ready_segs:
+                                    for sub in split_tts_segments(s):
+                                        yield _sse("sentence", {"text": sub})
+
+                    # Flush any remaining text / buffered non-remember bracket
+                    tail = ""
+                    if not header_resolved and header_buf:
+                        tail += header_buf
+                    if in_bracket_tag and bracket_buf and not (
+                        bracket_buf.lower().startswith("[remember") or bracket_buf.lower().startswith("[dance")
+                    ):
+                        tail += bracket_buf
+                    if tail:
+                        yield _sse("delta", {"text": tail})
+                        if tts_active:
+                            sentence_buf += tail
+
+                    if tts_active and sentence_buf.strip():
+                        ready_segs, _ = _pop_sentences(sentence_buf, flush_all=True)
+                        for s in ready_segs:
+                            for sub in split_tts_segments(s):
+                                yield _sse("sentence", {"text": sub})
+
+                    cleaned_text, parsed_emotion, facts = parse_ai_response(full_raw)
+                    dance_id = extract_dance_tag(full_raw)
+                    if not cleaned_text:
+                        cleaned_text = "嗯？我剛剛好像走神了一下下，可以再說一次嗎？"
+                    final_emotion = emitted_emotion if emitted_emotion != "neutral" else parsed_emotion
+
+                    user_record = st.memory_mgr.add_message(
+                        "user", clean_msg, has_screenshot=wants_screenshot
+                    )
+                    bot_record = st.memory_mgr.add_message(
+                        "assistant", cleaned_text, emotion=final_emotion
+                    )
+
+                    saved_facts = []
+                    if cfg.memory.enable_long_term:
+                        for fact_text in facts:
+                            saved_facts.append(
+                                st.memory_mgr.add_fact(fact_text, category="user_info").model_dump()
+                            )
+
+                    compacted = False
+                    if (
+                        cfg.memory.enable_long_term
+                        and len(st.memory_mgr.data.short_term) >= cfg.memory.auto_summarize_threshold
+                    ):
+                        older = st.memory_mgr.data.short_term[:-12]
+                        summary_txt, extra_facts = await st.ai_service.summarize_memory(cfg, older)
+                        if summary_txt:
+                            st.memory_mgr.apply_compaction(
+                                summary_txt, extra_facts, keep_recent_messages=12
+                            )
+                            compacted = True
+
+                    yield _sse(
+                        "done",
+                        {
+                            "user_message": user_record.model_dump(),
+                            "assistant_message": bot_record.model_dump(),
+                            "emotion": final_emotion,
+                            "dance_id": dance_id,
+                            "remembered_facts": saved_facts,
+                            "compacted": compacted,
+                            "provider_summary": provider_info,
+                            "screenshot_meta": (
+                                {
+                                    "width": screenshot_payload.width,
+                                    "height": screenshot_payload.height,
+                                    "kb": max(1, screenshot_payload.byte_size // 1024),
+                                }
+                                if screenshot_payload
+                                else None
+                            ),
+                        },
+                    )
+                except AIServiceError as exc:
+                    yield _sse("error", {"detail": str(exc)})
+                except Exception as exc:
+                    logger.exception("Unexpected error during streaming chat")
+                    yield _sse("error", {"detail": f"串流對話處理發生錯誤：{exc}"})
+                finally:
+                    st.is_busy = False
+                    await st.ws_hub.broadcast("assistant_state", {"state": "idle"})
+
+        return StreamingResponse(
+            event_generator(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    # -----------------------------------------------------------------------
+    # Speech-to-Text (Voice Input)
+    # -----------------------------------------------------------------------
+    @app.post("/api/stt/transcribe")
+    async def stt_transcribe(file: UploadFile = File(...)) -> dict:
+        try:
+            raw = await file.read()
+            result = await st.stt_service.transcribe_bytes(
+                st.config_mgr.config, raw, file.content_type or "audio/webm"
+            )
+            return result
+        except STTError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            logger.exception("Unexpected STT error")
+            raise HTTPException(status_code=500, detail=f"語音辨識發生錯誤：{exc}")
+
+    @app.post("/api/stt/record-local")
+    async def stt_record_local() -> dict:
+        try:
+            return await st.stt_service.record_and_transcribe_local(st.config_mgr.config)
+        except STTError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            logger.exception("Local mic STT error")
+            raise HTTPException(status_code=500, detail=f"本機麥克風辨識失敗：{exc}")
+
+    # -----------------------------------------------------------------------
+    # Text-to-Speech (Voice Output)
+    # -----------------------------------------------------------------------
+    @app.post("/api/tts/synthesize")
+    async def tts_synthesize(req: TTSRequest) -> Response:
+        if st.config_mgr.config.tts.muted:
+            raise HTTPException(status_code=409, detail="目前為靜音模式，已略過語音合成。")
+        try:
+            result = await st.tts_service.synthesize(st.config_mgr.config, req.text)
+            return Response(
+                content=result.audio_bytes,
+                media_type=result.media_type,
+                headers={"X-TTS-Source": result.source},
+            )
+        except TTSError as exc:
+            raise HTTPException(status_code=502, detail=str(exc))
+        except Exception as exc:
+            logger.exception("Unexpected TTS error")
+            raise HTTPException(status_code=500, detail=f"語音合成發生錯誤：{exc}")
+
+    @app.get("/api/tts/probe")
+    async def tts_probe() -> dict:
+        return await st.tts_service.probe_active(st.config_mgr.config)
+
+    @app.post("/api/tts/clone-voice")
+    async def tts_clone_voice(req: TTSCloneRequest) -> dict:
+        try:
+            res = await st.tts_service.clone_local_voice(st.config_mgr.config, req.provider)
+            # Persist the newly cloned voice URI / ID immediately into config
+            field = res.get("field")
+            value = res.get("value")
+            if field and value:
+                updated = st.config_mgr.update({"tts": {field: value}})
+                await st.ws_hub.broadcast("config_updated", updated.model_dump())
+                res["config"] = updated.model_dump()
+            return res
+        except TTSError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            logger.exception("Unexpected voice clone error")
+            raise HTTPException(status_code=500, detail=f"上傳克隆音色失敗：{exc}")
+
+    # -----------------------------------------------------------------------
+    # Configuration & Encrypted Secrets
+    # -----------------------------------------------------------------------
+    @app.get("/api/config")
+    async def get_config() -> dict:
+        return {
+            "config": st.config_mgr.config.model_dump(),
+            "provider_summary": st.config_mgr.config.active_provider_summary(),
+        }
+
+    @app.patch("/api/config")
+    async def patch_config(request: Request) -> dict:
+        patch = await request.json()
+        try:
+            updated = st.config_mgr.update(patch)
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"設定驗證失敗：{exc}")
+
+        # Sync Windows auto-start registry when system.auto_start changed
+        if "system" in patch and "auto_start" in patch["system"]:
+            set_autostart_enabled(bool(updated.system.auto_start), get_assets_root())
+
+        # Sync relevant desktop window properties immediately
+        if st.desktop.is_desktop_app:
+            if "window" in patch and "always_on_top" in patch["window"] and st.desktop.set_always_on_top:
+                st.desktop.set_always_on_top(updated.window.always_on_top)
+            if "window" in patch and "desktop_mode" in patch["window"] and st.desktop.toggle_desktop_mode:
+                st.desktop.toggle_desktop_mode(updated.window.desktop_mode)
+            if "window" in patch and "minimal_mode" in patch["window"] and st.desktop.toggle_minimal_mode:
+                st.desktop.toggle_minimal_mode(updated.window.minimal_mode)
+            if "ghost" in patch and "enabled" in patch["ghost"] and st.desktop.toggle_ghost_mode:
+                st.desktop.toggle_ghost_mode(updated.ghost.enabled)
+            if "hotkeys" in patch and st.desktop.reload_hotkeys:
+                st.desktop.reload_hotkeys()
+
+        await st.ws_hub.broadcast("config_updated", updated.model_dump())
+        return {
+            "config": updated.model_dump(),
+            "provider_summary": updated.active_provider_summary(),
+        }
+
+    @app.post("/api/config/reload")
+    async def reload_config() -> dict:
+        reloaded = st.config_mgr.reload()
+        await st.ws_hub.broadcast("config_updated", reloaded.model_dump())
+        return {"config": reloaded.model_dump()}
+
+    @app.post("/api/config/edition")
+    async def set_edition(req: EditionRequest) -> dict:
+        if req.edition not in ("desktop-text", "cloud-voice", "remote-voice", "full-local"):
+            raise HTTPException(status_code=400, detail="無效的版本設定。")
+        updated = st.config_mgr.apply_edition(req.edition)  # type: ignore[arg-type]
+        await st.ws_hub.broadcast("config_updated", updated.model_dump())
+        return {"config": updated.model_dump()}
+
+    @app.get("/api/secrets")
+    async def get_secrets_status() -> dict:
+        return {"secrets": st.vault.masked_status()}
+
+    @app.post("/api/secrets")
+    async def update_secrets(req: SecretUpdateRequest) -> dict:
+        st.vault.set_many(req.model_dump())
+        return {"secrets": st.vault.masked_status(), "message": "憑證已透過 Windows DPAPI 加密儲存。"}
+
+    # -----------------------------------------------------------------------
+    # Persona & Memory Management
+    # -----------------------------------------------------------------------
+    @app.get("/api/memory")
+    async def get_memory() -> dict:
+        return st.memory_mgr.data.model_dump()
+
+    @app.patch("/api/memory/persona")
+    async def update_persona(req: PersonaUpdateRequest) -> dict:
+        patch = {k: v for k, v in req.model_dump().items() if v is not None}
+        updated = st.memory_mgr.update_persona(patch)
+        # Keep active character card's persona in sync so switching characters preserves edits
+        active_id = st.config_mgr.config.character.active_character_id
+        card = st.character_mgr.get_card(active_id)
+        if card:
+            card.persona = updated.model_copy(deep=True)
+            st.character_mgr.save_card(card)
+        return {"persona": updated.model_dump()}
+
+    @app.get("/api/memory/search")
+    async def search_memory(q: str = "", limit: int = 15) -> dict:
+        hits = st.memory_mgr.search_memories(q, limit=max(1, min(limit, 50)))
+        return {"query": q, "results": hits}
+
+    @app.get("/api/memory/journal")
+    async def list_journals() -> dict:
+        return {"journals": [j.model_dump() for j in st.memory_mgr.data.journals]}
+
+    @app.post("/api/memory/journal/generate")
+    async def generate_journal() -> dict:
+        cfg = st.config_mgr.config
+        p = st.memory_mgr.data.persona
+        facts = [f.content for f in st.memory_mgr.data.long_term_facts[-10:]]
+        title, mood, content = await st.ai_service.generate_daily_journal(
+            cfg=cfg,
+            persona_name=p.name,
+            user_nickname=p.user_nickname,
+            speaking_style=p.speaking_style,
+            messages=st.memory_mgr.data.short_term[-24:],
+            recent_facts=facts,
+        )
+        entry = st.memory_mgr.add_journal(
+            title=title,
+            content=content,
+            mood=mood,
+            character_id=cfg.character.active_character_id,
+            character_name=p.name,
+        )
+        return {"journal": entry.model_dump(), "journals": [j.model_dump() for j in st.memory_mgr.data.journals]}
+
+    @app.delete("/api/memory/journal/{journal_id}")
+    async def delete_journal(journal_id: str) -> dict:
+        ok = st.memory_mgr.delete_journal(journal_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="找不到指定的日記項目。")
+        return {"deleted": True}
+
+    # -----------------------------------------------------------------------
+    # Multi-Character Cards & Drag-and-Drop PMX Import
+    # -----------------------------------------------------------------------
+    @app.get("/api/characters")
+    async def list_characters() -> dict:
+        cards = st.character_mgr.list_cards()
+        return {
+            "active_character_id": st.config_mgr.config.character.active_character_id,
+            "cards": [c.model_dump() for c in cards],
+        }
+
+    @app.post("/api/characters/activate")
+    async def activate_character(req: CharacterActivateRequest) -> dict:
+        card = st.character_mgr.get_card(req.card_id)
+        if not card:
+            raise HTTPException(status_code=404, detail=f"找不到角色卡：{req.card_id}")
+
+        # Persist current persona back onto previous card before switching
+        prev_id = st.config_mgr.config.character.active_character_id
+        if prev_id and prev_id != card.id:
+            prev_card = st.character_mgr.get_card(prev_id)
+            if prev_card:
+                prev_card.persona = st.memory_mgr.data.persona.model_copy(deep=True)
+                st.character_mgr.save_card(prev_card)
+
+        target_model = req.model_id if (req.model_id and req.model_id in card.outfit_ids) else card.model_id
+        # Apply card persona + voice settings atomically
+        persona = st.memory_mgr.set_persona(card.persona)
+
+        tts_patch: Dict[str, Any] = {
+            "ref_audio_path": card.voice.ref_audio_path,
+            "prompt_text": card.voice.prompt_text,
+            "prompt_lang": card.voice.prompt_lang or "zh",
+            "gpt_weights_path": card.voice.gpt_weights_path,
+            "sovits_weights_path": card.voice.sovits_weights_path,
+        }
+        if card.voice.fish_reference_id:
+            tts_patch["fish_reference_id"] = card.voice.fish_reference_id
+        if card.voice.siliconflow_voice:
+            tts_patch["siliconflow_voice"] = card.voice.siliconflow_voice
+        if card.voice.minimax_voice_id:
+            tts_patch["minimax_voice_id"] = card.voice.minimax_voice_id
+
+        updated = st.config_mgr.update(
+            {
+                "character": {
+                    "active_character_id": card.id,
+                    "model_id": target_model,
+                },
+                "tts": tts_patch,
+            }
+        )
+
+        # If local GPT-SoVITS is running, reload weights for the newly activated character automatically
+        weight_notice = ""
+        if st.local_sovits_mgr.is_running():
+            try:
+                w_res = await st.local_sovits_mgr.ensure_weights_loaded(updated, updated.tts.local_url, force=True)
+                weight_notice = w_res.get("detail", "")
+            except Exception as exc:
+                logger.warning("Character switch weight sync warning: %s", exc)
+
+        idle_voices = st.character_mgr.discover_idle_voices_for_card(card)
+        payload = {
+            "card": card.model_dump(),
+            "active_character_id": card.id,
+            "config": updated.model_dump(),
+            "persona": persona.model_dump(),
+            "idle_voices": idle_voices,
+            "weight_notice": weight_notice,
+        }
+        await st.ws_hub.broadcast("character_changed", payload)
+        await st.ws_hub.broadcast("config_updated", updated.model_dump())
+        return payload
+
+    @app.put("/api/characters/{card_id}")
+    async def save_character_card(card_id: str, card: CharacterCard) -> dict:
+        card.id = card_id
+        saved = st.character_mgr.save_card(card)
+        if st.config_mgr.config.character.active_character_id == saved.id:
+            st.memory_mgr.set_persona(saved.persona)
+        cards = st.character_mgr.list_cards()
+        return {"card": saved.model_dump(), "cards": [c.model_dump() for c in cards]}
+
+    @app.post("/api/characters")
+    async def create_character_card(card: CharacterCard) -> dict:
+        saved = st.character_mgr.save_card(card)
+        cards = st.character_mgr.list_cards()
+        return {"card": saved.model_dump(), "cards": [c.model_dump() for c in cards]}
+
+    @app.delete("/api/characters/{card_id}")
+    async def delete_character_card(card_id: str) -> dict:
+        try:
+            ok = st.character_mgr.delete_card(card_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if not ok:
+            raise HTTPException(status_code=404, detail="找不到可刪除的自訂角色卡。")
+        return {"deleted": True, "cards": [c.model_dump() for c in st.character_mgr.list_cards()]}
+
+    @app.post("/api/pmx/import")
+    async def import_pmx_archive(file: UploadFile = File(...)) -> dict:
+        fname = file.filename or "custom_model.zip"
+        if not fname.lower().endswith(".zip"):
+            raise HTTPException(status_code=400, detail="請拖入包含 .pmx 與貼圖的 .zip 壓縮檔。")
+        try:
+            raw = await file.read()
+            res = await asyncio.to_thread(st.character_mgr.import_pmx_zip, raw, fname)
+            pmx_models = st.model_mgr.discover_pmx_models()
+            cards = [c.model_dump() for c in st.character_mgr.list_cards()]
+            await st.ws_hub.broadcast("assets_updated", {"pmx_models": pmx_models, "character_cards": cards})
+            return {**res, "pmx_models": pmx_models, "character_cards": cards}
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    # -----------------------------------------------------------------------
+    # Desktop VMD Dance Performance & Drag-and-Drop Import
+    # -----------------------------------------------------------------------
+    @app.get("/api/dances")
+    async def list_dances() -> dict:
+        return {"dances": st.dance_mgr.list_dances()}
+
+    @app.post("/api/dances/import")
+    async def import_dance(files: List[UploadFile] = File(...), name: Optional[str] = None) -> dict:
+        payload_files = []
+        for f in files:
+            data = await f.read()
+            payload_files.append((f.filename or "dance.vmd", data))
+        try:
+            res = await asyncio.to_thread(st.dance_mgr.import_dance_files, payload_files, name)
+            dances = st.dance_mgr.list_dances()
+            await st.ws_hub.broadcast("dances_updated", {"dances": dances})
+            return {**res, "dances": dances}
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.delete("/api/dances/{dance_id}")
+    async def delete_dance(dance_id: str) -> dict:
+        try:
+            ok = st.dance_mgr.delete_dance(dance_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if not ok:
+            raise HTTPException(status_code=404, detail="找不到指定的舞蹈檔案。")
+        dances = st.dance_mgr.list_dances()
+        await st.ws_hub.broadcast("dances_updated", {"dances": dances})
+        return {"deleted": True, "dances": dances}
+
+    # -----------------------------------------------------------------------
+    # Proactive Watch-Along / Gaming Companion Mode
+    # -----------------------------------------------------------------------
+    @app.get("/api/vision/watch/status")
+    async def watch_status() -> dict:
+        return st.watch_service.get_status()
+
+    @app.post("/api/vision/watch/toggle")
+    async def watch_toggle() -> dict:
+        next_on = not st.config_mgr.config.vision.watch_mode_enabled
+        updated = st.config_mgr.update({"vision": {"watch_mode_enabled": next_on}})
+        st.watch_service.reset_baseline()
+        await st.ws_hub.broadcast("config_updated", updated.model_dump())
+        await st.ws_hub.broadcast("watch_mode_changed", {"enabled": next_on})
+        return {"enabled": next_on, "status": st.watch_service.get_status()}
+
+    @app.post("/api/vision/watch/check-now")
+    async def watch_check_now() -> dict:
+        return await st.watch_service.check_once(force=True)
+
+    @app.post("/api/memory/facts")
+    async def add_fact(req: FactCreateRequest) -> dict:
+        if not req.content.strip():
+            raise HTTPException(status_code=400, detail="記憶內容不能為空。")
+        fact = st.memory_mgr.add_fact(req.content, req.category)
+        return {"fact": fact.model_dump()}
+
+    @app.patch("/api/memory/facts/{fact_id}")
+    async def edit_fact(fact_id: str, req: FactUpdateRequest) -> dict:
+        updated = st.memory_mgr.update_fact(fact_id, req.content, req.category)
+        if not updated:
+            raise HTTPException(status_code=404, detail="找不到指定的記憶項目。")
+        return {"fact": updated.model_dump()}
+
+    @app.delete("/api/memory/facts/{fact_id}")
+    async def delete_fact(fact_id: str) -> dict:
+        ok = st.memory_mgr.delete_fact(fact_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="找不到指定的記憶項目。")
+        return {"deleted": True}
+
+    @app.post("/api/memory/summarize")
+    async def summarize_now() -> dict:
+        msgs = st.memory_mgr.data.short_term
+        if len(msgs) < 2:
+            return {"compacted": False, "message": "目前對話數量還很少，不需要整理摘要。"}
+        summary_txt, facts = await st.ai_service.summarize_memory(st.config_mgr.config, msgs)
+        if not summary_txt:
+            return {"compacted": False, "message": "無法產生摘要。"}
+        keep = min(6, len(msgs))
+        entry = st.memory_mgr.apply_compaction(summary_txt, facts, keep_recent_messages=keep)
+        return {
+            "compacted": True,
+            "summary": entry.model_dump(),
+            "extracted_facts": facts,
+            "memory": st.memory_mgr.data.model_dump(),
+        }
+
+    @app.delete("/api/memory/short-term")
+    async def clear_short_term() -> dict:
+        st.memory_mgr.clear_short_term()
+        return {"cleared": True}
+
+    @app.delete("/api/memory/all")
+    async def clear_all_memory() -> dict:
+        st.memory_mgr.clear_all()
+        return {"cleared": True}
+
+    # -----------------------------------------------------------------------
+    # Model & Resource Manager
+    # -----------------------------------------------------------------------
+    @app.get("/api/models")
+    async def get_models() -> dict:
+        return st.model_mgr.get_inventory(st.config_mgr.config)
+
+    @app.post("/api/models/download")
+    async def download_model(req: ModelActionRequest) -> dict:
+        try:
+            res = await st.model_mgr.download_model(
+                req.model_id, download_mirror=st.config_mgr.config.system.download_mirror
+            )
+            await st.ws_hub.broadcast("models_updated", {})
+            return res
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    # -----------------------------------------------------------------------
+    # Optional Local GPT-SoVITS Extension Manager (Download, Auto-Weights, Host)
+    # -----------------------------------------------------------------------
+    @app.get("/api/sovits/status")
+    async def sovits_status() -> dict:
+        return await st.local_sovits_mgr.get_status(st.config_mgr.config)
+
+    @app.post("/api/sovits/download")
+    async def sovits_download() -> dict:
+        def _on_prog(state_dict: dict) -> None:
+            st.ws_hub.broadcast_threadsafe("sovits_download_progress", state_dict)
+
+        return await st.local_sovits_mgr.start_download(st.config_mgr.config, on_progress_cb=_on_prog)
+
+    @app.post("/api/sovits/cancel-download")
+    async def sovits_cancel_download() -> dict:
+        return st.local_sovits_mgr.cancel_download()
+
+    @app.post("/api/sovits/start")
+    async def sovits_start() -> dict:
+        try:
+            res = await st.local_sovits_mgr.start_service(st.config_mgr.config)
+            # Zero-config UX: automatically switch TTS to local_only & enabled once started!
+            updated = st.config_mgr.update({"tts": {"enabled": True, "mode": "local_only"}})
+            await st.ws_hub.broadcast("config_updated", updated.model_dump())
+            res["config"] = updated.model_dump()
+            return res
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/sovits/stop")
+    async def sovits_stop() -> dict:
+        return st.local_sovits_mgr.stop_service()
+
+    @app.post("/api/sovits/load-weights")
+    async def sovits_load_weights() -> dict:
+        try:
+            cfg = st.config_mgr.config
+            return await st.local_sovits_mgr.ensure_weights_loaded(cfg, cfg.tts.local_url, force=True)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/models/verify")
+    async def verify_model(req: ModelActionRequest) -> dict:
+        return await st.model_mgr.verify_model(req.model_id)
+
+    @app.post("/api/models/remove")
+    async def remove_model(req: ModelActionRequest) -> dict:
+        try:
+            res = st.model_mgr.remove_model(req.model_id, st.config_mgr.config, force=req.force)
+            if res.get("removed"):
+                await st.ws_hub.broadcast("models_updated", {})
+            return res
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    # -----------------------------------------------------------------------
+    # Desktop Host Controls (for F1 / F3 / click-through hit-rects / browser open)
+    # -----------------------------------------------------------------------
+    @app.post("/api/desktop/toggle-mode")
+    async def desktop_toggle_mode() -> dict:
+        new_state = not st.config_mgr.config.window.desktop_mode
+        if st.desktop.is_desktop_app and st.desktop.toggle_desktop_mode:
+            st.desktop.toggle_desktop_mode(new_state)
+        else:
+            st.config_mgr.update({"window": {"desktop_mode": new_state}})
+            await st.ws_hub.broadcast("desktop_mode_changed", {"desktop_mode": new_state})
+        return {"desktop_mode": new_state, "desktop_app": st.desktop.is_desktop_app}
+
+    @app.post("/api/desktop/toggle-ghost")
+    async def desktop_toggle_ghost() -> dict:
+        new_state = not st.config_mgr.config.ghost.enabled
+        if st.desktop.is_desktop_app and st.desktop.toggle_ghost_mode:
+            st.desktop.toggle_ghost_mode(new_state)
+        else:
+            st.config_mgr.update({"ghost": {"enabled": new_state}})
+            await st.ws_hub.broadcast("ghost_mode_changed", {"enabled": new_state})
+        return {"enabled": new_state}
+
+    @app.post("/api/desktop/toggle-minimal")
+    async def desktop_toggle_minimal() -> dict:
+        new_state = not st.config_mgr.config.window.minimal_mode
+        if st.desktop.is_desktop_app and st.desktop.toggle_minimal_mode:
+            st.desktop.toggle_minimal_mode(new_state)
+        else:
+            st.config_mgr.update({"window": {"minimal_mode": new_state}})
+            await st.ws_hub.broadcast("minimal_mode_changed", {"minimal_mode": new_state, "focus_input": not new_state})
+        return {"minimal_mode": new_state}
+
+    @app.post("/api/desktop/hit-rects")
+    async def desktop_hit_rects(payload: HitRectsUpdate) -> dict:
+        if st.desktop.is_desktop_app and st.desktop.update_hit_rects:
+            st.desktop.update_hit_rects([r.model_dump() for r in payload.rects])
+        return {"ok": True}
+
+    @app.post("/api/desktop/open-browser")
+    async def desktop_open_browser() -> dict:
+        if st.desktop.open_in_browser:
+            st.desktop.open_in_browser()
+            return {"ok": True}
+        return {"ok": False}
+
+    @app.post("/api/desktop/open-url")
+    async def desktop_open_url(req: OpenUrlRequest) -> dict:
+        url = (req.url or "").strip()
+        parsed = urlparse(url)
+        allowed_hosts = {
+            "fish.audio",
+            "docs.fish.audio",
+            "cloud.siliconflow.cn",
+            "cloud.siliconflow.com",
+            "docs.siliconflow.cn",
+            "platform.minimaxi.com",
+            "platform.minimax.io",
+            "aistudio.google.com",
+            "platform.deepseek.com",
+            "platform.openai.com",
+            "github.com",
+            "huggingface.co",
+            "hf-mirror.com",
+            "www.yuque.com",
+            "modelscope.cn",
+        }
+        if parsed.scheme != "https" or (parsed.hostname or "").lower() not in allowed_hosts:
+            raise HTTPException(status_code=400, detail="不允許開啟未受信任的外部網址。")
+        webbrowser.open(url)
+        return {"ok": True, "url": url}
+
+    @app.post("/api/desktop/start-move")
+    async def desktop_start_move() -> dict:
+        if st.desktop.start_move:
+            st.desktop.start_move()
+            return {"ok": True}
+        return {"ok": False}
+
+    @app.post("/api/desktop/start-resize")
+    async def desktop_start_resize() -> dict:
+        if st.desktop.start_resize:
+            st.desktop.start_resize()
+            return {"ok": True}
+        return {"ok": False}
+
+    @app.post("/api/desktop/minimize")
+    async def desktop_minimize() -> dict:
+        if st.desktop.minimize_window:
+            st.desktop.minimize_window()
+            return {"ok": True}
+        return {"ok": False}
+
+    @app.post("/api/desktop/quit")
+    async def desktop_quit() -> dict:
+        if st.desktop.quit_app:
+            st.desktop.quit_app()
+            return {"ok": True}
+        return {"ok": False}
+
+    # -----------------------------------------------------------------------
+    # WebSocket Real-time Channel
+    # -----------------------------------------------------------------------
+    @app.websocket("/ws")
+    async def websocket_endpoint(ws: WebSocket) -> None:
+        await st.ws_hub.connect(ws)
+        try:
+            while True:
+                await ws.receive_text()
+        except WebSocketDisconnect:
+            st.ws_hub.disconnect(ws)
+        except Exception:
+            st.ws_hub.disconnect(ws)
+
+    @app.websocket("/ws/tts-stream")
+    async def tts_stream_websocket(ws: WebSocket) -> None:
+        await ws.accept()
+        try:
+            await st.tts_service.stream_websocket_bridge(st.config_mgr.config, ws)
+        except WebSocketDisconnect:
+            pass
+        except Exception as exc:
+            logger.debug("TTS stream websocket closed: %s", exc)
+        finally:
+            try:
+                await ws.close()
+            except Exception:
+                pass
+
+    # -----------------------------------------------------------------------
+    # Strict Allowlisted Asset Serving (pmx / action / idle_voices / voice)
+    # -----------------------------------------------------------------------
+    @app.get("/assets/{category}/{rel_path:path}")
+    async def serve_asset(category: str, rel_path: str):
+        decoded = unquote(rel_path)
+        target = resolve_safe_asset(category, decoded)
+        if target is None:
+            raise HTTPException(status_code=404, detail="找不到指定的角色素材或存取被拒絕。")
+        mime, _ = mimetypes.guess_type(str(target))
+        if target.suffix.lower() in (".pmx", ".vmd"):
+            mime = "application/octet-stream"
+        return FileResponse(str(target), media_type=mime or "application/octet-stream")
+
+    # -----------------------------------------------------------------------
+    # Frontend Static Files (never exposes repo/project root files!)
+    # -----------------------------------------------------------------------
+    frontend_dir = get_frontend_dir()
+
+    @app.get("/")
+    async def serve_index():
+        idx = frontend_dir / "index.html"
+        if not idx.is_file():
+            return JSONResponse({"error": "Frontend index.html missing"}, status_code=500)
+        return FileResponse(str(idx), media_type="text/html; charset=utf-8")
+
+    @app.get("/{static_path:path}")
+    async def serve_frontend_file(static_path: str):
+        if static_path.startswith(("api/", "assets/", "ws")):
+            raise HTTPException(status_code=404, detail="Not Found")
+        norm = static_path.replace("\\", "/").lstrip("/")
+        if ".." in norm.split("/"):
+            raise HTTPException(status_code=403, detail="Forbidden")
+        target = (frontend_dir / norm).resolve()
+        try:
+            if not target.is_relative_to(frontend_dir.resolve()):
+                raise HTTPException(status_code=403, detail="Forbidden")
+        except AttributeError:
+            if str(frontend_dir.resolve()) not in str(target):
+                raise HTTPException(status_code=403, detail="Forbidden")
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="Not Found")
+        mime, _ = mimetypes.guess_type(str(target))
+        if target.suffix.lower() == ".js":
+            mime = "application/javascript; charset=utf-8"
+        elif target.suffix.lower() == ".css":
+            mime = "text/css; charset=utf-8"
+        elif target.suffix.lower() == ".wasm":
+            mime = "application/wasm"
+        headers = {"Cache-Control": "no-store"} if target.suffix.lower() in (".js", ".css", ".html") else {}
+        return FileResponse(str(target), media_type=mime or "application/octet-stream", headers=headers)
+
+    return app

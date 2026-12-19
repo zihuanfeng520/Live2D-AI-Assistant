@@ -1,0 +1,566 @@
+"""Cloud & local LLM chat + vision + emotion parsing + memory summarization."""
+from __future__ import annotations
+
+import json
+import logging
+import re
+from dataclasses import dataclass, field
+from typing import AsyncGenerator, List, Optional, Tuple
+
+import httpx
+
+from app.config import AppConfig
+from app.memory import ChatMessage
+from app.security import SecretVault
+from app.vision import ScreenshotPayload
+
+logger = logging.getLogger(__name__)
+
+VALID_EMOTIONS = ("neutral", "shy", "confident", "impatient", "thinking", "stretching", "surprised")
+
+_EMOTION_RE = re.compile(r"\[emotion\s*:\s*([a-zA-Z_]+)\]", re.IGNORECASE)
+_REMEMBER_RE = re.compile(r"\[remember\s*:\s*([^\]]+)\]", re.IGNORECASE)
+_DANCE_RE = re.compile(r"\[dance\s*:\s*([^\]]+)\]", re.IGNORECASE)
+
+
+def extract_dance_tag(raw_text: str) -> Optional[str]:
+    """Extracts optional [dance:<id>] trigger tag from model output."""
+    m = _DANCE_RE.search(raw_text or "")
+    if not m:
+        return None
+    val = m.group(1).strip()
+    return val or None
+
+
+@dataclass
+class AIReply:
+    text: str
+    emotion: str = "neutral"
+    remembered_facts: List[str] = field(default_factory=list)
+    dance_id: Optional[str] = None
+    provider: str = ""
+    model: str = ""
+
+
+def parse_ai_response(raw_text: str) -> Tuple[str, str, List[str]]:
+    """Extracts [emotion:...] and [remember:...] tags cleanly from model output (also strips [dance:...])."""
+    text = (raw_text or "").strip()
+    emotion = "neutral"
+
+    m = _EMOTION_RE.search(text)
+    if m:
+        cand = m.group(1).strip().lower()
+        if cand in VALID_EMOTIONS:
+            emotion = cand
+        text = _EMOTION_RE.sub("", text)
+
+    facts: List[str] = []
+    for fm in _REMEMBER_RE.finditer(text):
+        fact = fm.group(1).strip()
+        if fact:
+            facts.append(fact)
+    text = _REMEMBER_RE.sub("", text)
+    text = _DANCE_RE.sub("", text)
+
+    # Fallback heuristic emotion inference if model omitted the tag
+    if emotion == "neutral":
+        if any(k in text for k in ("害羞", "臉紅", "討厭啦", "才沒有", "笨蛋", "哼！")):
+            emotion = "shy"
+        elif any(k in text for k in ("哼哼", "當然啦", "厲害吧", "交給我", "小菜一碟", "嘿嘿")):
+            emotion = "confident"
+        elif any(k in text for k in ("等好久", "都不理我", "拜託", "快點啦", "無聊")):
+            emotion = "impatient"
+        elif any(k in text for k in ("嗯...", "想想", "讓我想", "原來如此", "分析")):
+            emotion = "thinking"
+        elif any(k in text for k in ("伸個懶腰", "好睏", "休息一下", "打哈欠", "喝口水")):
+            emotion = "stretching"
+        elif any(k in text for k in ("哇！", "真的假的", "嚇一跳", "居然", "天啊", "咦？！")):
+            emotion = "surprised"
+
+    cleaned = re.sub(r"\n{3,}", "\n\n", text).strip()
+    return cleaned, emotion, facts
+
+
+class AIServiceError(RuntimeError):
+    """User-friendly error raised when AI provider fails."""
+
+
+class AIService:
+    """Unified async client for Gemini, DeepSeek, OpenAI, and custom OpenAI-compatible APIs."""
+
+    def __init__(self, vault: SecretVault) -> None:
+        self.vault = vault
+
+    async def chat(
+        self,
+        cfg: AppConfig,
+        system_prompt: str,
+        history: List[ChatMessage],
+        user_text: str,
+        screenshot: Optional[ScreenshotPayload] = None,
+    ) -> AIReply:
+        provider = cfg.ai.provider
+        if provider == "gemini":
+            raw = await self._call_gemini(cfg, system_prompt, history, user_text, screenshot)
+            model = cfg.ai.gemini_model
+        elif provider in ("deepseek", "openai", "custom"):
+            raw, model = await self._call_openai_compat(
+                cfg, provider, system_prompt, history, user_text, screenshot
+            )
+        else:
+            raise AIServiceError(f"不支援的 AI 服務提供者：{provider}")
+
+        cleaned, emotion, facts = parse_ai_response(raw)
+        dance_id = extract_dance_tag(raw)
+        if not cleaned:
+            cleaned = "嗯？我剛剛好像走神了一下下，可以再說一次嗎？"
+        return AIReply(
+            text=cleaned,
+            emotion=emotion,
+            remembered_facts=facts,
+            dance_id=dance_id,
+            provider=provider,
+            model=model,
+        )
+
+    async def chat_stream(
+        self,
+        cfg: AppConfig,
+        system_prompt: str,
+        history: List[ChatMessage],
+        user_text: str,
+        screenshot: Optional[ScreenshotPayload] = None,
+    ) -> AsyncGenerator[str, None]:
+        """Streams raw text deltas from Gemini or OpenAI-compatible providers via SSE."""
+        provider = cfg.ai.provider
+        if provider == "gemini":
+            async for chunk in self._stream_gemini(cfg, system_prompt, history, user_text, screenshot):
+                yield chunk
+        elif provider in ("deepseek", "openai", "custom"):
+            async for chunk in self._stream_openai_compat(
+                cfg, provider, system_prompt, history, user_text, screenshot
+            ):
+                yield chunk
+        else:
+            raise AIServiceError(f"不支援的 AI 服務提供者：{provider}")
+
+    async def _stream_gemini(
+        self,
+        cfg: AppConfig,
+        system_prompt: str,
+        history: List[ChatMessage],
+        user_text: str,
+        screenshot: Optional[ScreenshotPayload],
+    ) -> AsyncGenerator[str, None]:
+        api_key = self.vault.get("gemini_api_key")
+        if not api_key:
+            raise AIServiceError("尚未設定 Gemini API Key，請先到「設定 → AI 模型」輸入金鑰。")
+
+        model = cfg.ai.gemini_model.strip() or "gemini-2.5-flash"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse"
+
+        contents = []
+        for msg in history:
+            role = "user" if msg.role == "user" else "model"
+            contents.append({"role": role, "parts": [{"text": msg.content}]})
+
+        user_parts: List[dict] = [{"text": user_text}]
+        if screenshot is not None:
+            user_parts.append(
+                {"inline_data": {"mime_type": "image/jpeg", "data": screenshot.base64_str}}
+            )
+        contents.append({"role": "user", "parts": user_parts})
+
+        payload = {
+            "system_instruction": {"parts": [{"text": system_prompt}]},
+            "contents": contents,
+            "generationConfig": {
+                "temperature": cfg.ai.temperature,
+                "maxOutputTokens": cfg.ai.max_tokens,
+            },
+        }
+
+        try:
+            async with httpx.AsyncClient(timeout=cfg.ai.timeout_seconds) as client:
+                async with client.stream(
+                    "POST",
+                    url,
+                    headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                    json=payload,
+                ) as resp:
+                    if resp.status_code != 200:
+                        await resp.aread()
+                        raise AIServiceError(
+                            f"Gemini API 回傳錯誤 ({resp.status_code})：{_extract_http_error(resp)}"
+                        )
+                    async for line in resp.aiter_lines():
+                        if not line or not line.startswith("data:"):
+                            continue
+                        raw_data = line[5:].strip()
+                        if not raw_data or raw_data == "[DONE]":
+                            continue
+                        try:
+                            obj = json.loads(raw_data)
+                            parts = obj.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+                            piece = "".join(p.get("text", "") for p in parts)
+                            if piece:
+                                yield piece
+                        except Exception:
+                            continue
+        except AIServiceError:
+            raise
+        except httpx.TimeoutException:
+            raise AIServiceError("連線 Gemini 串流逾時，請檢查網路狀態或稍後再試。")
+        except httpx.HTTPError as exc:
+            raise AIServiceError(f"無法連線到 Gemini API：{type(exc).__name__}")
+
+    async def _stream_openai_compat(
+        self,
+        cfg: AppConfig,
+        provider: str,
+        system_prompt: str,
+        history: List[ChatMessage],
+        user_text: str,
+        screenshot: Optional[ScreenshotPayload],
+    ) -> AsyncGenerator[str, None]:
+        if provider == "deepseek":
+            api_key = self.vault.get("deepseek_api_key")
+            base_url = cfg.ai.deepseek_base_url.rstrip("/")
+            model = cfg.ai.deepseek_model.strip() or "deepseek-chat"
+            if not api_key:
+                raise AIServiceError("尚未設定 DeepSeek API Key，請先到「設定 → AI 模型」輸入金鑰。")
+        elif provider == "openai":
+            api_key = self.vault.get("openai_api_key")
+            base_url = cfg.ai.openai_base_url.rstrip("/")
+            model = cfg.ai.openai_model.strip() or "gpt-4o-mini"
+            if not api_key:
+                raise AIServiceError("尚未設定 OpenAI API Key，請先到「設定 → AI 模型」輸入金鑰。")
+        else:
+            api_key = self.vault.get("custom_api_key")
+            base_url = cfg.ai.custom_base_url.rstrip("/")
+            model = cfg.ai.custom_model.strip() or "local-model"
+
+        messages: List[dict] = [{"role": "system", "content": system_prompt}]
+        for msg in history:
+            role = "user" if msg.role == "user" else "assistant"
+            messages.append({"role": role, "content": msg.content})
+
+        if screenshot is not None:
+            if provider == "deepseek" and "vl" not in model.lower():
+                raise AIServiceError(
+                    f"目前的 DeepSeek 模型（{model}）不支援圖片視覺輸入；"
+                    "請切換為 Gemini（如 gemini-2.5-flash）或支援視覺的 OpenAI / 自訂多模態模型。"
+                )
+            messages.append(
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": user_text},
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": f"data:image/jpeg;base64,{screenshot.base64_str}"},
+                        },
+                    ],
+                }
+            )
+        else:
+            messages.append({"role": "user", "content": user_text})
+
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        payload = {
+            "model": model,
+            "messages": messages,
+            "temperature": cfg.ai.temperature,
+            "max_tokens": cfg.ai.max_tokens,
+            "stream": True,
+        }
+
+        try:
+            async with httpx.AsyncClient(timeout=cfg.ai.timeout_seconds) as client:
+                async with client.stream(
+                    "POST", f"{base_url}/chat/completions", headers=headers, json=payload
+                ) as resp:
+                    if resp.status_code != 200:
+                        await resp.aread()
+                        raise AIServiceError(
+                            f"{provider} API 回傳錯誤 ({resp.status_code})：{_extract_http_error(resp)}"
+                        )
+                    async for line in resp.aiter_lines():
+                        if not line or not line.startswith("data:"):
+                            continue
+                        raw_data = line[5:].strip()
+                        if not raw_data or raw_data == "[DONE]":
+                            break
+                        try:
+                            obj = json.loads(raw_data)
+                            delta = obj.get("choices", [{}])[0].get("delta", {})
+                            piece = delta.get("content") or ""
+                            if piece:
+                                yield piece
+                        except Exception:
+                            continue
+        except AIServiceError:
+            raise
+        except httpx.TimeoutException:
+            raise AIServiceError(f"連線 {provider} 串流逾時，請檢查網路狀態或 API 位址。")
+        except httpx.HTTPError as exc:
+            raise AIServiceError(f"無法連線到 {provider} API：{type(exc).__name__}")
+
+    async def summarize_memory(
+        self, cfg: AppConfig, messages: List[ChatMessage]
+    ) -> Tuple[str, List[str]]:
+        """Summarizes older turns into a concise Traditional Chinese summary + user facts."""
+        if not messages:
+            return "", []
+        transcript = "\n".join(
+            f"{'使用者' if m.role == 'user' else 'Hanser'}: {m.content}" for m in messages
+        )
+        prompt = (
+            "請將以下對話整理成 JSON 格式，包含兩個欄位：\n"
+            '{"summary": "2~3句繁體中文對話重點摘要", "facts": ["值得長期記住的使用者資訊或偏好（沒有就給空陣列）"]}\n'
+            "只輸出純 JSON，不要加任何程式碼區塊或額外說明。\n\n"
+            f"對話內容：\n{transcript}"
+        )
+        try:
+            reply = await self.chat(
+                cfg=cfg,
+                system_prompt="你是精確的對話記憶整理助手，只回傳合法的 JSON。",
+                history=[],
+                user_text=prompt,
+                screenshot=None,
+            )
+            raw = reply.text
+            m = re.search(r"\{[\s\S]*\}", raw)
+            if m:
+                parsed = json.loads(m.group(0))
+                summary = str(parsed.get("summary", "")).strip()
+                facts = [str(x).strip() for x in parsed.get("facts", []) if str(x).strip()]
+                return summary, facts
+        except Exception as exc:
+            logger.warning("LLM memory summarization fell back to local summary: %s", exc)
+
+        # Safe deterministic fallback so memory compaction NEVER fails or loses data
+        user_lines = [m.content for m in messages if m.role == "user"]
+        preview = "；".join(line[:30] for line in user_lines[:4])
+        return f"過去對話提及：{preview}", []
+
+    async def generate_daily_journal(
+        self,
+        cfg: AppConfig,
+        persona_name: str,
+        user_nickname: str,
+        speaking_style: str,
+        messages: List[ChatMessage],
+        recent_facts: List[str],
+    ) -> Tuple[str, str, str]:
+        """Generates a charming first-person character daily journal entry (title, mood, content)."""
+        transcript = "\n".join(
+            f"{user_nickname if m.role == 'user' else persona_name}: {m.content}"
+            for m in messages[-24:]
+        )
+        facts_str = "；".join(recent_facts[-8:]) if recent_facts else "無特別新增"
+        prompt = (
+            f"請以「{persona_name}」的第一人稱視角，用自己的口吻寫一篇今天陪伴「{user_nickname}」的簡短私密日記。\n"
+            f"說話風格：{speaking_style}\n"
+            "請輸出純 JSON，格式如下（不要加 Markdown 程式碼區塊）：\n"
+            '{"title": "10字內可愛標題", "mood": "neutral|shy|confident|impatient|thinking|stretching|surprised", "content": "80~160字繁體中文日記內容"}\n\n'
+            f"近期記憶：{facts_str}\n"
+            f"今日互動對話：\n{transcript or '今天靜靜待在桌面上陪著對方。'}"
+        )
+        try:
+            reply = await self.chat(
+                cfg=cfg,
+                system_prompt="你正在幫桌面角色撰寫每日日記，只輸出合法 JSON。",
+                history=[],
+                user_text=prompt,
+                screenshot=None,
+            )
+            m = re.search(r"\{[\s\S]*\}", reply.text)
+            if m:
+                parsed = json.loads(m.group(0))
+                title = str(parsed.get("title") or "").strip()[:30]
+                mood = str(parsed.get("mood") or "confident").strip().lower()
+                if mood not in VALID_EMOTIONS:
+                    mood = "confident"
+                content = str(parsed.get("content") or "").strip()
+                if content:
+                    return title or f"{persona_name} 的今日小記", mood, content
+        except Exception as exc:
+            logger.warning("Daily journal LLM generation fell back to local template: %s", exc)
+
+        # Deterministic offline fallback so journal works even without API key
+        user_msgs = [m.content for m in messages if m.role == "user"]
+        if user_msgs:
+            snippet = "、".join(t[:18] for t in user_msgs[-3:])
+            content = f"今天在桌面上陪著{user_nickname}，我們聊到了「{snippet}」這些事。雖然時間過得很快，但能待在螢幕前看著對方忙碌又偶爾跟我搭話，感覺真的很開心呢！"
+        else:
+            content = f"今天靜靜待在桌面上陪著{user_nickname}工作與休息。明天也要記得多喝水、別太晚睡喔！"
+        return f"和{user_nickname}在一起的一天", "confident", content
+
+    async def _call_gemini(
+        self,
+        cfg: AppConfig,
+        system_prompt: str,
+        history: List[ChatMessage],
+        user_text: str,
+        screenshot: Optional[ScreenshotPayload],
+    ) -> str:
+        api_key = self.vault.get("gemini_api_key")
+        if not api_key:
+            raise AIServiceError("尚未設定 Gemini API Key，請先到「設定 → AI 模型」輸入金鑰。")
+
+        model = cfg.ai.gemini_model.strip() or "gemini-2.5-flash"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+
+        contents = []
+        for msg in history:
+            role = "user" if msg.role == "user" else "model"
+            contents.append({"role": role, "parts": [{"text": msg.content}]})
+
+        user_parts: List[dict] = [{"text": user_text}]
+        if screenshot is not None:
+            user_parts.append(
+                {
+                    "inline_data": {
+                        "mime_type": "image/jpeg",
+                        "data": screenshot.base64_str,
+                    }
+                }
+            )
+        contents.append({"role": "user", "parts": user_parts})
+
+        payload = {
+            "system_instruction": {"parts": [{"text": system_prompt}]},
+            "contents": contents,
+            "generationConfig": {
+                "temperature": cfg.ai.temperature,
+                "maxOutputTokens": cfg.ai.max_tokens,
+            },
+        }
+
+        try:
+            async with httpx.AsyncClient(timeout=cfg.ai.timeout_seconds) as client:
+                resp = await client.post(
+                    url,
+                    headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                    json=payload,
+                )
+        except httpx.TimeoutException:
+            raise AIServiceError("連線 Gemini 逾時，請檢查網路狀態或稍後再試。")
+        except httpx.HTTPError as exc:
+            raise AIServiceError(f"無法連線到 Gemini API：{type(exc).__name__}")
+
+        if resp.status_code != 200:
+            detail = _extract_http_error(resp)
+            raise AIServiceError(f"Gemini API 回傳錯誤 ({resp.status_code})：{detail}")
+
+        data = resp.json()
+        try:
+            candidates = data.get("candidates") or []
+            parts = candidates[0]["content"]["parts"]
+            return "".join(p.get("text", "") for p in parts).strip()
+        except Exception:
+            raise AIServiceError("Gemini 回傳格式異常，沒有取得文字內容。")
+
+    async def _call_openai_compat(
+        self,
+        cfg: AppConfig,
+        provider: str,
+        system_prompt: str,
+        history: List[ChatMessage],
+        user_text: str,
+        screenshot: Optional[ScreenshotPayload],
+    ) -> Tuple[str, str]:
+        if provider == "deepseek":
+            api_key = self.vault.get("deepseek_api_key")
+            base_url = cfg.ai.deepseek_base_url.rstrip("/")
+            model = cfg.ai.deepseek_model.strip() or "deepseek-chat"
+            if not api_key:
+                raise AIServiceError("尚未設定 DeepSeek API Key，請先到「設定 → AI 模型」輸入金鑰。")
+        elif provider == "openai":
+            api_key = self.vault.get("openai_api_key")
+            base_url = cfg.ai.openai_base_url.rstrip("/")
+            model = cfg.ai.openai_model.strip() or "gpt-4o-mini"
+            if not api_key:
+                raise AIServiceError("尚未設定 OpenAI API Key，請先到「設定 → AI 模型」輸入金鑰。")
+        else:
+            api_key = self.vault.get("custom_api_key")
+            base_url = cfg.ai.custom_base_url.rstrip("/")
+            model = cfg.ai.custom_model.strip() or "local-model"
+
+        messages: List[dict] = [{"role": "system", "content": system_prompt}]
+        for msg in history:
+            role = "user" if msg.role == "user" else "assistant"
+            messages.append({"role": role, "content": msg.content})
+
+        if screenshot is not None:
+            if provider == "deepseek" and "vl" not in model.lower():
+                raise AIServiceError(
+                    f"目前的 DeepSeek 模型（{model}）不支援圖片視覺輸入；"
+                    "請切換為 Gemini（如 gemini-2.5-flash）或支援視覺的 OpenAI / 自訂多模態模型。"
+                )
+            messages.append(
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": user_text},
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": f"data:image/jpeg;base64,{screenshot.base64_str}"
+                            },
+                        },
+                    ],
+                }
+            )
+        else:
+            messages.append({"role": "user", "content": user_text})
+
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        payload = {
+            "model": model,
+            "messages": messages,
+            "temperature": cfg.ai.temperature,
+            "max_tokens": cfg.ai.max_tokens,
+        }
+
+        try:
+            async with httpx.AsyncClient(timeout=cfg.ai.timeout_seconds) as client:
+                resp = await client.post(
+                    f"{base_url}/chat/completions", headers=headers, json=payload
+                )
+        except httpx.TimeoutException:
+            raise AIServiceError(f"連線 {provider} 逾時，請檢查網路狀態或 API 位址。")
+        except httpx.HTTPError as exc:
+            raise AIServiceError(f"無法連線到 {provider} API：{type(exc).__name__}")
+
+        if resp.status_code != 200:
+            detail = _extract_http_error(resp)
+            raise AIServiceError(f"{provider} API 回傳錯誤 ({resp.status_code})：{detail}")
+
+        data = resp.json()
+        try:
+            text = data["choices"][0]["message"]["content"]
+            return (text or "").strip(), model
+        except Exception:
+            raise AIServiceError(f"{provider} 回傳格式異常，無法解析回覆。")
+
+
+def _extract_http_error(resp: httpx.Response) -> str:
+    try:
+        j = resp.json()
+        if isinstance(j, dict):
+            err = j.get("error")
+            if isinstance(err, dict):
+                return str(err.get("message") or err.get("status") or resp.reason_phrase)[:200]
+            if isinstance(err, str):
+                return err[:200]
+    except Exception:
+        pass
+    return (resp.text or resp.reason_phrase or "未知錯誤")[:200]

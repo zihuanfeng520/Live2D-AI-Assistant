@@ -1,0 +1,42 @@
+# Private user data, secrets & caches
+data/
+*.vault
+*.log
+.env
+.env.*
+settings.json
+memory.json
+memory_index.db
+
+# Machine-specific / hardcoded local paths
+local.properties
+mobile/local.properties
+mobile/build_apk.bat
+
+# Build outputs & compiled installers (publish binaries via GitHub Releases!)
+dist/
+build/
+**/build/
+.gradle/
+__pycache__/
+*.pyc
+*.spec
+*.exe
+*.apk
+*.aab
+*.msi
+*.zip
+*.7z
+
+# Large / third-party copyrighted model & voice weight assets (supply locally)
+*.pmx
+*.pmd
+*.vmd
+*.blend
+*.ckpt
+*.pth
+desktop/pmx/
+desktop/voice/
+desktop/idle_voices/
+desktop/action/
+mobile/app/src/main/assets/assets/

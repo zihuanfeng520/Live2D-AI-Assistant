@@ -1,0 +1,389 @@
+package com.hanser.assistant.net
+
+import com.google.gson.Gson
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
+import com.hanser.assistant.data.SecretVault
+import com.hanser.assistant.model.AppConfig
+import com.hanser.assistant.model.ChatMessage
+import com.hanser.assistant.model.StagedImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.util.concurrent.TimeUnit
+
+val VALID_EMOTIONS = setOf("neutral", "shy", "confident", "impatient", "thinking", "stretching", "surprised")
+private val EMOTION_RE = Regex("\\[emotion\\s*:\\s*([a-zA-Z_]+)]", RegexOption.IGNORE_CASE)
+private val REMEMBER_RE = Regex("\\[remember\\s*:\\s*([^\\]]+)]", RegexOption.IGNORE_CASE)
+private val DANCE_RE = Regex("\\[dance\\s*:\\s*([^\\]]+)]", RegexOption.IGNORE_CASE)
+
+data class ParsedAiOutput(
+    val text: String,
+    val emotion: String,
+    val rememberedFacts: List<String>,
+    val danceId: String?
+)
+
+data class AiReply(
+    val text: String,
+    val emotion: String,
+    val rememberedFacts: List<String>,
+    val danceId: String?,
+    val provider: String,
+    val model: String
+)
+
+class AiServiceError(message: String) : RuntimeException(message)
+
+fun parseAiResponse(raw: String): ParsedAiOutput {
+    var text = raw.trim()
+    var emotion = "neutral"
+    val emMatch = EMOTION_RE.find(text)
+    if (emMatch != null) {
+        val cand = emMatch.groupValues[1].trim().lowercase()
+        if (cand in VALID_EMOTIONS) emotion = cand
+        text = EMOTION_RE.replace(text, "")
+    }
+    val facts = REMEMBER_RE.findAll(text).map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.toList()
+    text = REMEMBER_RE.replace(text, "")
+    val danceId = DANCE_RE.find(text)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+    text = DANCE_RE.replace(text, "")
+
+    if (emotion == "neutral") {
+        emotion = when {
+            listOf("害羞", "臉紅", "討厭啦", "才沒有", "笨蛋", "哼！").any { it in text } -> "shy"
+            listOf("哼哼", "當然啦", "厲害吧", "交給我", "小菜一碟", "嘿嘿").any { it in text } -> "confident"
+            listOf("等好久", "都不理我", "拜託", "快點啦", "無聊").any { it in text } -> "impatient"
+            listOf("嗯...", "想想", "讓我想", "原來如此", "分析").any { it in text } -> "thinking"
+            listOf("伸個懶腰", "好睏", "休息一下", "打哈欠", "喝口水").any { it in text } -> "stretching"
+            listOf("哇！", "真的假的", "嚇一跳", "居然", "天啊", "咦？！").any { it in text } -> "surprised"
+            else -> "neutral"
+        }
+    }
+    val cleaned = text.replace(Regex("\\n{3,}"), "\n\n").trim()
+    return ParsedAiOutput(cleaned, emotion, facts, danceId)
+}
+
+class AiService(private val vault: SecretVault) {
+
+    private val gson = Gson()
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+
+    private fun client(timeoutSec: Double): OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(timeoutSec.toLong().coerceIn(10L, 180L), TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    suspend fun chat(
+        cfg: AppConfig,
+        systemPrompt: String,
+        history: List<ChatMessage>,
+        userText: String,
+        image: StagedImage? = null
+    ): AiReply = withContext(Dispatchers.IO) {
+        val sb = StringBuilder()
+        chatStream(cfg, systemPrompt, history, userText, image).collect { sb.append(it) }
+        val parsed = parseAiResponse(sb.toString())
+        val finalText = parsed.text.ifBlank { "嗯？我剛剛好像走神了一下下，可以再說一次嗎？" }
+        AiReply(
+            text = finalText,
+            emotion = parsed.emotion,
+            rememberedFacts = parsed.rememberedFacts,
+            danceId = parsed.danceId,
+            provider = cfg.ai.provider,
+            model = cfg.activeProviderSummary()["model"].orEmpty()
+        )
+    }
+
+    fun chatStream(
+        cfg: AppConfig,
+        systemPrompt: String,
+        history: List<ChatMessage>,
+        userText: String,
+        image: StagedImage? = null
+    ): Flow<String> = flow {
+        val provider = cfg.ai.provider
+        if (provider == "gemini") {
+            streamGemini(cfg, systemPrompt, history, userText, image) { emit(it) }
+        } else {
+            streamOpenAiCompat(cfg, provider, systemPrompt, history, userText, image) { emit(it) }
+        }
+    }.flowOn(Dispatchers.IO)
+
+    private suspend fun streamGemini(
+        cfg: AppConfig,
+        systemPrompt: String,
+        history: List<ChatMessage>,
+        userText: String,
+        image: StagedImage?,
+        onPiece: suspend (String) -> Unit
+    ) {
+        val apiKey = vault.get("gemini_api_key")
+        if (apiKey.isBlank()) throw AiServiceError("尚未設定 Gemini API Key，請先到「設定 → AI 與視覺」輸入金鑰。")
+
+        val model = cfg.ai.gemini_model.trim().ifBlank { "gemini-2.5-flash" }
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:streamGenerateContent?alt=sse"
+
+        val contents = JsonArray()
+        for (m in history) {
+            val obj = JsonObject()
+            obj.addProperty("role", if (m.role == "user") "user" else "model")
+            val parts = JsonArray()
+            parts.add(JsonObject().apply { addProperty("text", m.content) })
+            obj.add("parts", parts)
+            contents.add(obj)
+        }
+        val userParts = JsonArray().apply {
+            add(JsonObject().apply { addProperty("text", userText) })
+            if (image != null) {
+                add(JsonObject().apply {
+                    add("inline_data", JsonObject().apply {
+                        addProperty("mime_type", "image/jpeg")
+                        addProperty("data", image.base64)
+                    })
+                })
+            }
+        }
+        contents.add(JsonObject().apply {
+            addProperty("role", "user")
+            add("parts", userParts)
+        })
+
+        val payload = JsonObject().apply {
+            add("system_instruction", JsonObject().apply {
+                add("parts", JsonArray().apply {
+                    add(JsonObject().apply { addProperty("text", systemPrompt) })
+                })
+            })
+            add("contents", contents)
+            add("generationConfig", JsonObject().apply {
+                addProperty("temperature", cfg.ai.temperature)
+                addProperty("maxOutputTokens", cfg.ai.max_tokens)
+            })
+        }
+
+        val req = Request.Builder()
+            .url(url)
+            .addHeader("x-goog-api-key", apiKey)
+            .addHeader("Content-Type", "application/json")
+            .post(gson.toJson(payload).toRequestBody(jsonMedia))
+            .build()
+
+        client(cfg.ai.timeout_seconds).newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                val errBody = resp.body?.string().orEmpty().take(240)
+                throw AiServiceError("Gemini API 回傳錯誤 (${resp.code})：$errBody")
+            }
+            val body = resp.body ?: throw AiServiceError("Gemini 回傳空白內容")
+            BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8)).use { reader ->
+                var line = reader.readLine()
+                while (line != null) {
+                    if (line.startsWith("data:")) {
+                        val raw = line.substring(5).trim()
+                        if (raw.isNotEmpty() && raw != "[DONE]") {
+                            try {
+                                val obj = gson.fromJson(raw, JsonObject::class.java)
+                                val parts = obj.getAsJsonArray("candidates")
+                                    ?.get(0)?.asJsonObject
+                                    ?.getAsJsonObject("content")
+                                    ?.getAsJsonArray("parts")
+                                if (parts != null) {
+                                    val piece = StringBuilder()
+                                    for (el in parts) {
+                                        el.asJsonObject.get("text")?.asString?.let { piece.append(it) }
+                                    }
+                                    if (piece.isNotEmpty()) onPiece(piece.toString())
+                                }
+                            } catch (_: Exception) {}
+                        }
+                    }
+                    line = reader.readLine()
+                }
+            }
+        }
+    }
+
+    private suspend fun streamOpenAiCompat(
+        cfg: AppConfig,
+        provider: String,
+        systemPrompt: String,
+        history: List<ChatMessage>,
+        userText: String,
+        image: StagedImage?,
+        onPiece: suspend (String) -> Unit
+    ) {
+        val (apiKey, baseUrl, model) = when (provider) {
+            "deepseek" -> Triple(
+                vault.get("deepseek_api_key").ifBlank { throw AiServiceError("尚未設定 DeepSeek API Key，請先到設定輸入金鑰。") },
+                cfg.ai.deepseek_base_url.trimEnd('/'),
+                cfg.ai.deepseek_model.trim().ifBlank { "deepseek-chat" }
+            )
+            "openai" -> Triple(
+                vault.get("openai_api_key").ifBlank { throw AiServiceError("尚未設定 OpenAI API Key，請先到設定輸入金鑰。") },
+                cfg.ai.openai_base_url.trimEnd('/'),
+                cfg.ai.openai_model.trim().ifBlank { "gpt-4o-mini" }
+            )
+            else -> Triple(
+                vault.get("custom_api_key"),
+                cfg.ai.custom_base_url.trimEnd('/'),
+                cfg.ai.custom_model.trim().ifBlank { "local-model" }
+            )
+        }
+
+        if (image != null && provider == "deepseek" && !model.lowercase().contains("vl")) {
+            throw AiServiceError("目前的 DeepSeek 模型 ($model) 不支援圖片視覺，請切換為 Gemini 或支援視覺的 OpenAI / 自訂多模態模型。")
+        }
+
+        val messages = JsonArray().apply {
+            add(JsonObject().apply {
+                addProperty("role", "system")
+                addProperty("content", systemPrompt)
+            })
+            for (m in history) {
+                add(JsonObject().apply {
+                    addProperty("role", if (m.role == "user") "user" else "assistant")
+                    addProperty("content", m.content)
+                })
+            }
+            if (image != null) {
+                val arr = JsonArray().apply {
+                    add(JsonObject().apply {
+                        addProperty("type", "text")
+                        addProperty("text", userText)
+                    })
+                    add(JsonObject().apply {
+                        addProperty("type", "image_url")
+                        add("image_url", JsonObject().apply {
+                            addProperty("url", "data:image/jpeg;base64,${image.base64}")
+                        })
+                    })
+                }
+                add(JsonObject().apply {
+                    addProperty("role", "user")
+                    add("content", arr)
+                })
+            } else {
+                add(JsonObject().apply {
+                    addProperty("role", "user")
+                    addProperty("content", userText)
+                })
+            }
+        }
+
+        val payload = JsonObject().apply {
+            addProperty("model", model)
+            add("messages", messages)
+            addProperty("temperature", cfg.ai.temperature)
+            addProperty("max_tokens", cfg.ai.max_tokens)
+            addProperty("stream", true)
+        }
+
+        val reqBuilder = Request.Builder()
+            .url("$baseUrl/chat/completions")
+            .addHeader("Content-Type", "application/json")
+            .post(gson.toJson(payload).toRequestBody(jsonMedia))
+        if (apiKey.isNotBlank()) reqBuilder.addHeader("Authorization", "Bearer $apiKey")
+
+        client(cfg.ai.timeout_seconds).newCall(reqBuilder.build()).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                val errBody = resp.body?.string().orEmpty().take(240)
+                throw AiServiceError("$provider API 回傳錯誤 (${resp.code})：$errBody")
+            }
+            val body = resp.body ?: throw AiServiceError("$provider 回傳空白內容")
+            BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8)).use { reader ->
+                var line = reader.readLine()
+                while (line != null) {
+                    if (line.startsWith("data:")) {
+                        val raw = line.substring(5).trim()
+                        if (raw == "[DONE]") break
+                        if (raw.isNotEmpty()) {
+                            try {
+                                val obj = gson.fromJson(raw, JsonObject::class.java)
+                                val delta = obj.getAsJsonArray("choices")?.get(0)?.asJsonObject?.getAsJsonObject("delta")
+                                val piece = delta?.get("content")?.takeIf { !it.isJsonNull }?.asString
+                                if (!piece.isNullOrEmpty()) onPiece(piece)
+                            } catch (_: Exception) {}
+                        }
+                    }
+                    line = reader.readLine()
+                }
+            }
+        }
+    }
+
+    suspend fun summarizeMemory(cfg: AppConfig, messages: List<ChatMessage>): Pair<String, List<String>> {
+        if (messages.isEmpty()) return "" to emptyList()
+        val transcript = messages.joinToString("\n") { "${if (it.role == "user") "使用者" else "角色"}: ${it.content}" }
+        val prompt = """
+            請將以下對話整理成純 JSON（不要加 Markdown 程式碼區塊），格式：
+            {"summary": "2~3句繁體中文對話重點摘要", "facts": ["值得長期記住的使用者資訊或偏好"]}
+            
+            對話內容：
+            $transcript
+        """.trimIndent()
+        try {
+            val reply = chat(cfg, "你是精確的記憶整理助手，只回傳合法 JSON。", emptyList(), prompt)
+            val m = Regex("\\{[\\s\\S]*\\}").find(reply.text)
+            if (m != null) {
+                val obj = gson.fromJson(m.value, JsonObject::class.java)
+                val summary = obj.get("summary")?.asString?.trim().orEmpty()
+                val facts = obj.getAsJsonArray("facts")?.mapNotNull { it.asString?.trim()?.takeIf { s -> s.isNotEmpty() } } ?: emptyList()
+                if (summary.isNotEmpty()) return summary to facts
+            }
+        } catch (_: Exception) {}
+        val preview = messages.filter { it.role == "user" }.take(4).joinToString("；") { it.content.take(28) }
+        return "過去對話提及：$preview" to emptyList()
+    }
+
+    suspend fun generateDailyJournal(
+        cfg: AppConfig,
+        personaName: String,
+        userNickname: String,
+        speakingStyle: String,
+        messages: List<ChatMessage>,
+        recentFacts: List<String>
+    ): Triple<String, String, String> {
+        val transcript = messages.takeLast(24).joinToString("\n") {
+            "${if (it.role == "user") userNickname else personaName}: ${it.content}"
+        }
+        val factsStr = recentFacts.takeLast(8).joinToString("；").ifBlank { "無特別新增" }
+        val prompt = """
+            請以「$personaName」的第一人稱視角，用自己的口吻寫一篇今天陪伴「$userNickname」的簡短私密日記。
+            說話風格：$speakingStyle
+            請輸出純 JSON（不要加 Markdown 程式碼區塊）：
+            {"title": "10字內可愛標題", "mood": "neutral|shy|confident|impatient|thinking|stretching|surprised", "content": "80~160字繁體中文日記內容"}
+            
+            近期記憶：$factsStr
+            今日互動對話：
+            ${transcript.ifBlank { "今天靜靜待在手機桌面上陪著對方。" }}
+        """.trimIndent()
+        try {
+            val reply = chat(cfg, "你正在幫角色撰寫每日日記，只輸出合法 JSON。", emptyList(), prompt)
+            val m = Regex("\\{[\\s\\S]*\\}").find(reply.text)
+            if (m != null) {
+                val obj = gson.fromJson(m.value, JsonObject::class.java)
+                val title = obj.get("title")?.asString?.trim()?.take(30).orEmpty()
+                val mood = obj.get("mood")?.asString?.trim()?.lowercase()?.takeIf { it in VALID_EMOTIONS } ?: "confident"
+                val content = obj.get("content")?.asString?.trim().orEmpty()
+                if (content.isNotEmpty()) return Triple(title.ifBlank { "$personaName 的今日小記" }, mood, content)
+            }
+        } catch (_: Exception) {}
+        val userMsgs = messages.filter { it.role == "user" }.takeLast(3)
+        val content = if (userMsgs.isNotEmpty()) {
+            val snip = userMsgs.joinToString("、") { it.content.take(18) }
+            "今天在手機上陪著${userNickname}，我們聊到了「$snip」這些事。雖然時間過得很快，但能隨時待在螢幕裡陪著你真的超開心！"
+        } else {
+            "今天靜靜待在手機裡陪著${userNickname}度過忙碌的一天。明天也要記得多喝水、早點休息喔！"
+        }
+        return Triple("和${userNickname}在一起的一天", "confident", content)
+    }
+}

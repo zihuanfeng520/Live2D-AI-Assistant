@@ -1,0 +1,21 @@
+# Core Desktop & Web Backend
+fastapi>=0.115.0
+uvicorn>=0.30.0
+httpx>=0.27.0
+pydantic>=2.7.0
+python-multipart>=0.0.9
+Pillow>=10.0.0
+msgpack>=1.0.8
+websockets>=12.0
+
+# Desktop Overlay Window (Windows Transparent Always-on-Top + Click-Through + Global Hotkeys)
+PyQt6>=6.7.0
+PyQt6-WebEngine>=6.7.0
+
+# Voice Input (STT) - Remote Voice & Full Local Voice Editions
+SpeechRecognition>=3.10.0
+PyAudio>=0.2.14
+faster-whisper>=1.0.0
+
+# Packaging (.exe)
+pyinstaller>=6.0.0
