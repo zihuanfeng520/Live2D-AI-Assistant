@@ -1,11 +1,17 @@
-# 3D MMD AI Desktop & Mobile Character Assistant
+# 3D MMD AI Desktop, Mobile & Web Character Assistant
 
-跨平台 3D MMD 桌面與手機 AI 角色助理，支援 Windows 透明置頂穿透桌面版（`desktop/`）與 Android 原生雙模式懸浮桌寵版（`mobile/`）。
+跨平台 3D MMD 桌面、手機與純瀏覽器 AI 角色助理，支援 Windows 透明置頂穿透桌面版（`desktop/`）、Android 原生雙模式懸浮桌寵版（`mobile/`），以及免下載即開即用的純靜態網頁線上體驗版（`docs/`）。
+
+## 線上體驗版（免下載安裝 · GitHub Pages）
+- **立即預覽**：[https://zihuanfeng520.github.io/Live2D-AI-Assistant/](https://zihuanfeng520.github.io/Live2D-AI-Assistant/)
+- **特色**：100% 純靜態前端運行（零後端伺服器），使用者自填 API Key（Google Gemini / DeepSeek / OpenRouter / OpenAI）僅保留於本機瀏覽器；預設搭載零版權風險原創 3D 示範角色，並支援**直接拖放本機 `.pmx` 資料夾、`.zip` 模型包與 `.vmd` 舞蹈＋配樂**於瀏覽器記憶體即時渲染（絕不上傳）。
+- **語音**：內建瀏覽器免費語音輸入（Web Speech API）與免費語音朗讀，亦預留自訂 CORS TTS 代理網址欄位；若需 Fish Audio / 矽基流動 / MiniMax WebSocket 極速語音克隆或桌面透明穿透，請下載下方完整安裝包。
 
 ## 版本下載（Releases）
-- 編譯好的安裝包（Android `.apk` 等）統一發布於本倉庫的 **[Releases](https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases)** 頁面進行版本控管，不直接提交至原始碼樹。
+- 編譯好的安裝包（Windows 綠色版 `.zip`、Android `.apk` 等）統一發布於本倉庫的 **[Releases](https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases)** 頁面進行版本控管，不直接提交至原始碼樹。
 
 ## 專案結構
+- `docs/` — **純靜態網頁線上體驗版（GitHub Pages）**（純瀏覽器 Three.js True-2D 賽璐珞 MMD 渲染 + 內建原創 3D 示範角色 + 本機 `.pmx`/`.zip`/`.vmd` 拖放解析 + BYOK 串流對話與看圖 + 瀏覽器語音 + 本地記憶與每日日記）
 - `desktop/` — Windows 桌面版（Python FastAPI + PyQt6 WebEngine + Three.js MMD True-2D 賽璐珞渲染 + Win32 選擇性穿透 + 60Hz 虛化挖空 + SQLite FTS5 長期記憶與日記 + WebSocket 極速語音串流）
 - `mobile/` — Android 手機版（Kotlin 原生 + 內嵌 Ktor 本機橋接 + AndroidKeyStore 硬體加密 + SQLite FTS + 桌面懸浮 3D 桌寵 `SYSTEM_ALERT_WINDOW` + `MediaProjection` 螢幕陪看／相簿拍照視覺 + 硬體回音消除 VAD 免按鍵語音對話；支援 **Android 8.0 (minSdk 26) ～ Android 15/16+ (targetSdk 35)**）
 

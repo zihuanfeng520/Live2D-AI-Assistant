@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>3D MMD AI 角色助理 — 純瀏覽器線上體驗版</title>
+  <meta name="description" content="免下載安裝的純瀏覽器 3D MMD AI 角色互動體驗：自填 API Key 直連 Gemini / DeepSeek / OpenAI，支援本機拖放 .pmx / .zip 角色與 .vmd 舞蹈。" />
+  <link rel="stylesheet" href="./css/style.css" />
+</head>
+<body>
+  <div id="app-root">
+    <!-- 3D WebGL Stage -->
+    <canvas id="mmd-canvas"></canvas>
+
+    <!-- Hidden File Inputs (pure local memory loading, never uploaded) -->
+    <input id="input-model-files" type="file" accept=".zip,.pmx,.pmd,.vmd,.mp3,.wav,.ogg" multiple hidden />
+    <input id="input-model-folder" type="file" webkitdirectory directory multiple hidden />
+    <input id="input-vision-file" type="file" accept="image/*" hidden />
+    <input id="input-backup-file" type="file" accept="application/json,.json" hidden />
+
+    <!-- Top Floating Header -->
+    <header id="top-bar" class="top-bar">
+      <div class="top-bar-left">
+        <span id="status-dot" class="status-dot idle"></span>
+        <span id="status-label" class="status-label">待機中</span>
+        <span id="model-badge" class="pill-badge" title="目前載入於瀏覽器記憶體的 3D 模型">Lumi（示範角色）</span>
+        <span id="key-badge" class="pill-badge warning hidden" title="尚未填入 AI API Key">未填 API Key</span>
+      </div>
+      <div class="top-bar-actions">
+        <button id="btn-import-model" class="icon-btn accent-outline" title="載入本機 .pmx / .zip 模型或 .vmd 舞蹈（純本機讀取，不上傳）" aria-label="載入本機模型">
+          <span data-icon="folder-open" data-size="15"></span>
+          <span class="btn-label-desktop">載入 PMX</span>
+        </button>
+        <button id="btn-camera-preset" class="icon-btn" title="切換鏡頭構圖（全身 / 半身 / 特寫）" aria-label="切換鏡頭構圖">
+          <span data-icon="video" data-size="15"></span>
+        </button>
+        <button id="btn-screen-cap" class="icon-btn" title="擷取螢幕畫面給 AI 看（支援 Gemini / OpenAI / OpenRouter）" aria-label="擷取螢幕畫面">
+          <span data-icon="monitor" data-size="15"></span>
+        </button>
+        <button id="btn-mute-toggle" class="icon-btn" title="切換語音朗讀 / 純文字靜音" aria-label="語音切換">
+          <span data-icon="volume-2" data-size="15"></span>
+        </button>
+        <button id="btn-history" class="icon-btn" title="對話紀錄與角色日記" aria-label="對話紀錄">
+          <span data-icon="message-square" data-size="15"></span>
+        </button>
+        <button id="btn-settings" class="icon-btn" title="API Key、語音、人設與模型設定" aria-label="設定中心">
+          <span data-icon="settings" data-size="15"></span>
+        </button>
+        <a class="icon-btn release-link" href="https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases" target="_blank" rel="noopener noreferrer" title="下載完整 Windows 透明桌寵 / Android 手機版">
+          <span data-icon="download" data-size="15"></span>
+          <span class="btn-label-desktop">完整版</span>
+        </a>
+      </div>
+    </header>
+
+    <!-- Toast Stack -->
+    <div id="toast-container" class="toast-container"></div>
+
+    <!-- Active Dance Floating Banner -->
+    <div id="dance-banner" class="dance-banner hidden">
+      <span class="inline-icon-text"><span data-icon="music" data-size="14"></span><span id="dance-banner-title">正在播放動作...</span></span>
+      <button id="btn-stop-dance" type="button" class="btn-danger mini-btn">停止</button>
+    </div>
+
+    <!-- Drag & Drop Fullscreen Overlay -->
+    <div id="drop-overlay" class="drop-overlay hidden">
+      <div class="drop-overlay-card">
+        <span data-icon="upload" data-size="32"></span>
+        <strong>放開即可在本機瀏覽器中載入</strong>
+        <span>支援 <code>.pmx</code> 模型資料夾、<code>.zip</code> 模型包、<code>.vmd</code> 舞蹈＋配樂，或拖入圖片給 AI 看</span>
+        <small>所有檔案均僅於瀏覽器記憶體解析，絕不上傳任何伺服器</small>
+      </div>
+    </div>
+
+    <!-- Floating Quick Hint Pill (dismissible, shown when using starter avatar) -->
+    <div id="stage-hint" class="stage-hint">
+      <span data-icon="sparkles" data-size="14"></span>
+      <span>可直接短按角色摸頭互動，或將本機 <code>.pmx</code> 資料夾 / <code>.zip</code> 拖進畫面替換模型</span>
+      <button id="btn-close-hint" class="mini-close" aria-label="關閉提示"><span data-icon="x" data-size="12"></span></button>
+    </div>
+
+    <!-- Speech Subtitle Bubble -->
+    <div id="speech-bubble" class="speech-bubble hidden">
+      <div class="speech-bubble-header">
+        <span id="bubble-emotion" class="emotion-tag">一般</span>
+        <span id="bubble-source" class="source-tag"></span>
+        <button id="btn-close-bubble" class="mini-close" title="隱藏氣泡" aria-label="隱藏氣泡"><span data-icon="x" data-size="12"></span></button>
+      </div>
+      <div id="bubble-text" class="speech-bubble-text"></div>
+    </div>
+
+    <!-- Bottom Floating Chat Dock -->
+    <footer id="chat-dock" class="chat-dock">
+      <div id="vision-preview-bar" class="vision-preview-bar hidden">
+        <img id="vision-thumb" class="vision-thumb" alt="附帶圖片預覽" />
+        <div class="vision-preview-info">
+          <span class="inline-icon-text"><span data-icon="scan-eye" data-size="13"></span>本次訊息將附帶此圖片直傳至 <strong id="vision-provider-name">AI</strong>（不儲存於伺服器）</span>
+        </div>
+        <button id="btn-clear-vision" type="button" class="mini-icon-btn" title="取消附帶圖片" aria-label="取消圖片"><span data-icon="x" data-size="12"></span></button>
+      </div>
+      <div class="chat-input-row">
+        <button id="btn-attach-img" class="dock-btn" title="上傳圖片（或直接 Ctrl+V 貼上截圖）" aria-label="上傳圖片">
+          <span data-icon="image" data-size="16"></span>
+        </button>
+        <button id="btn-mic" class="dock-btn" title="瀏覽器免費語音輸入 (Web Speech API)" aria-label="語音輸入">
+          <span data-icon="mic" data-size="16"></span>
+        </button>
+        <textarea id="chat-input" rows="1" placeholder="輸入訊息開始對話…（Enter 傳送 / Ctrl+V 貼圖）"></textarea>
+        <button id="btn-send" class="send-btn" title="傳送訊息">
+          <span data-icon="send-horizontal" data-size="15"></span>
+          <span>傳送</span>
+        </button>
+      </div>
+    </footer>
+
+    <!-- History & Journal Drawer -->
+    <aside id="history-drawer" class="history-drawer">
+      <div class="drawer-header">
+        <div class="drawer-tabs">
+          <button class="drawer-tab active" data-drawer-tab="chat"><span data-icon="message-square" data-size="14"></span>對話紀錄</button>
+          <button class="drawer-tab" data-drawer-tab="journal"><span data-icon="book-open" data-size="14"></span>每日日記</button>
+        </div>
+        <button id="btn-close-history" class="icon-btn" aria-label="關閉抽屜"><span data-icon="x" data-size="14"></span></button>
+      </div>
+      <div id="drawer-chat-pane" class="drawer-pane">
+        <div class="drawer-toolbar">
+          <span class="muted-note">僅存於本機瀏覽器</span>
+          <button id="btn-clear-history" class="text-btn danger">清除對話</button>
+        </div>
+        <div id="history-list" class="history-list"></div>
+      </div>
+      <div id="drawer-journal-pane" class="drawer-pane hidden">
+        <div class="drawer-toolbar">
+          <span class="muted-note">以角色口吻記錄今日互動</span>
+          <button id="btn-write-journal" class="btn-primary mini-btn">撰寫今日日記</button>
+        </div>
+        <div id="journal-list" class="journal-list"></div>
+      </div>
+    </aside>
+
+    <!-- Settings Modal -->
+    <div id="settings-modal" class="modal-backdrop">
+      <div class="modal-card">
+        <div class="modal-header">
+          <div class="modal-title-group">
+            <h2 class="icon-heading"><span data-icon="settings" data-size="18"></span>線上體驗版設定中心</h2>
+            <p class="modal-subtitle">純靜態瀏覽器運行（BYOK）：你的 API Key 與模型檔案絕不會上傳至本站伺服器</p>
+          </div>
+          <button id="btn-close-settings" class="icon-btn" aria-label="關閉設定"><span data-icon="x" data-size="16"></span></button>
+        </div>
+
+        <nav class="settings-tabs">
+          <button class="tab-btn active" data-tab="ai"><span data-icon="key-round" data-size="14"></span>AI 連線</button>
+          <button class="tab-btn" data-tab="voice"><span data-icon="volume-2" data-size="14"></span>語音朗讀</button>
+          <button class="tab-btn" data-tab="stage"><span data-icon="layers" data-size="14"></span>3D 模型與人設</button>
+          <button class="tab-btn" data-tab="memory"><span data-icon="brain" data-size="14"></span>記憶與備份</button>
+          <button class="tab-btn" data-tab="about"><span data-icon="laptop" data-size="14"></span>完整版下載</button>
+        </nav>
+
+        <div class="modal-body">
+          <!-- Tab 1: AI Connection -->
+          <section class="tab-pane active" data-pane="ai">
+            <div class="info-banner">
+              <span data-icon="shield-check" data-size="16"></span>
+              <div>
+                <strong>隱私保障（純前端直連）</strong>
+                <p>本站部署於靜態 GitHub Pages，沒有任何後端伺服器。你填入的 API Key 僅會從你的瀏覽器直接發送給所選的 AI 服務商。</p>
+              </div>
+            </div>
+
+            <div class="form-grid">
+              <label class="field">
+                <span>AI 服務商</span>
+                <select id="set-provider"></select>
+              </label>
+              <label class="field">
+                <span>模型名稱</span>
+                <input id="set-model" type="text" list="model-suggestions" placeholder="例如 gemini-2.5-flash" />
+                <datalist id="model-suggestions"></datalist>
+              </label>
+            </div>
+
+            <label id="custom-baseurl-wrap" class="field hidden">
+              <span>自訂 OpenAI 相容 Base URL（需支援瀏覽器 CORS）</span>
+              <input id="set-custom-url" type="url" placeholder="https://api.siliconflow.cn/v1" />
+            </label>
+
+            <label class="field">
+              <span class="field-label-row">
+                <span>你的 API Key</span>
+                <a id="provider-key-link" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" class="inline-link">前往申請金鑰 <span data-icon="external-link" data-size="12"></span></a>
+              </span>
+              <input id="set-api-key" type="password" autocomplete="off" placeholder="貼上你的 API Key..." />
+              <small id="provider-cors-note" class="field-hint"></small>
+            </label>
+
+            <div class="toggle-row">
+              <label class="checkbox-label">
+                <input id="set-remember-key" type="checkbox" />
+                <span>在本機瀏覽器記住 API Key（不勾選則僅存於本次分頁，關閉分頁自動清空，公用電腦請勿勾選）</span>
+              </label>
+            </div>
+
+            <div class="action-row">
+              <button id="btn-save-ai" type="button" class="btn-primary">儲存 AI 設定</button>
+              <button id="btn-clear-keys" type="button" class="btn-danger-outline">立即清除所有金鑰</button>
+            </div>
+          </section>
+
+          <!-- Tab 2: Voice Settings -->
+          <section class="tab-pane" data-pane="voice">
+            <div class="info-banner">
+              <span data-icon="volume-2" data-size="16"></span>
+              <div>
+                <strong>純靜態網頁語音方案</strong>
+                <p>因雲端克隆語音（Fish Audio / MiniMax / 矽基流動）受瀏覽器 CORS 跨域限制，線上版預設提供「純文字」與「瀏覽器內建免費語音」；若你有自架 CORS 代理網址也可於下方選用。</p>
+              </div>
+            </div>
+
+            <div class="form-grid">
+              <label class="field">
+                <span>朗讀模式</span>
+                <select id="set-voice-mode">
+                  <option value="browser">瀏覽器內建免費語音朗讀（零設定）</option>
+                  <option value="mute">純文字靜音模式（僅字幕與表情動作）</option>
+                  <option value="proxy">進階：自訂 CORS 代理 TTS 端點</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>語音輸入辨識語言 (STT)</span>
+                <select id="set-stt-lang">
+                  <option value="zh-TW">繁體中文 (zh-TW)</option>
+                  <option value="zh-CN">簡體中文 (zh-CN)</option>
+                  <option value="ja-JP">日本語 (ja-JP)</option>
+                  <option value="en-US">English (en-US)</option>
+                </select>
+              </label>
+            </div>
+
+            <div id="browser-tts-box" class="sub-card">
+              <label class="field">
+                <span>瀏覽器朗讀音色</span>
+                <select id="set-browser-voice"></select>
+              </label>
+              <div class="form-grid">
+                <label class="field">
+                  <span>語速：<strong id="val-voice-rate">1.05</strong></span>
+                  <input id="set-voice-rate" type="range" min="0.7" max="1.5" step="0.05" value="1.05" />
+                </label>
+                <label class="field">
+                  <span>音調：<strong id="val-voice-pitch">1.08</strong></span>
+                  <input id="set-voice-pitch" type="range" min="0.7" max="1.5" step="0.05" value="1.08" />
+                </label>
+              </div>
+              <button id="btn-test-voice" type="button" class="btn-secondary">試聽目前語音</button>
+            </div>
+
+            <div id="proxy-tts-box" class="sub-card hidden">
+              <label class="field">
+                <span>自訂 CORS TTS 代理網址（POST JSON `{ text, voice_id }` 回傳音訊）</span>
+                <input id="set-proxy-url" type="url" placeholder="https://your-worker.workers.dev/tts" />
+              </label>
+              <div class="form-grid">
+                <label class="field">
+                  <span>代理金鑰（選填，Bearer Token）</span>
+                  <input id="set-proxy-key" type="password" autocomplete="off" placeholder="留空或輸入授權權杖" />
+                </label>
+                <label class="field">
+                  <span>Voice / Reference ID（選填）</span>
+                  <input id="set-proxy-voice" type="text" placeholder="例如 Fish / MiniMax 音色 ID" />
+                </label>
+              </div>
+            </div>
+
+            <div class="action-row">
+              <button id="btn-save-voice" type="button" class="btn-primary">儲存語音設定</button>
+            </div>
+          </section>
+
+          <!-- Tab 3: 3D Model & Persona -->
+          <section class="tab-pane" data-pane="stage">
+            <div class="sub-card">
+              <h3 class="card-heading"><span data-icon="layers" data-size="15"></span>本機 3D MMD 模型載入（零版權風險・純本機解析）</h3>
+              <p class="muted-note">選取你電腦上的 <code>.pmx</code> 模型資料夾或 <code>.zip</code> 壓縮包，即可在瀏覽器中立即開啟 True-2D 賽璐珞動漫著色與表情動作，亦可再載入 <code>.vmd</code> 舞蹈＋配樂。</p>
+              <div class="action-row wrap">
+                <button id="btn-pick-folder" type="button" class="btn-primary"><span data-icon="folder-open" data-size="14"></span>選擇 PMX 模型資料夾</button>
+                <button id="btn-pick-zip" type="button" class="btn-secondary"><span data-icon="upload" data-size="14"></span>選擇 .zip / .vmd 檔案</button>
+                <button id="btn-reset-starter" type="button" class="btn-secondary"><span data-icon="rotate-ccw" data-size="14"></span>切回內建示範角色</button>
+              </div>
+              <div class="toggle-group">
+                <label class="checkbox-label"><input id="set-outline" type="checkbox" checked /><span>動漫墨色描邊外框 (PMX)</span></label>
+                <label class="checkbox-label"><input id="set-blink" type="checkbox" checked /><span>自動眨眼</span></label>
+                <label class="checkbox-label"><input id="set-cursor" type="checkbox" checked /><span>視線跟隨游標</span></label>
+                <label class="checkbox-label"><input id="set-micro" type="checkbox" checked /><span>自然呼吸與微動作</span></label>
+              </div>
+              <div class="emotion-preview-row">
+                <span class="muted-note">即時預覽表情：</span>
+                <button type="button" class="chip-btn" data-emo="neutral">一般</button>
+                <button type="button" class="chip-btn" data-emo="happy">開心</button>
+                <button type="button" class="chip-btn" data-emo="shy">害羞</button>
+                <button type="button" class="chip-btn" data-emo="confident">自信</button>
+                <button type="button" class="chip-btn" data-emo="thinking">思考</button>
+                <button type="button" class="chip-btn" data-emo="surprised">驚訝</button>
+                <button type="button" class="chip-btn" data-emo="impatient">傲嬌</button>
+              </div>
+            </div>
+
+            <div class="sub-card">
+              <h3 class="card-heading"><span data-icon="user-round" data-size="15"></span>角色性格與系統提示詞</h3>
+              <div class="form-grid">
+                <label class="field">
+                  <span>性格範本</span>
+                  <select id="set-persona-preset">
+                    <option value="lively">活潑毒舌傲嬌系（預設）</option>
+                    <option value="gentle">溫柔治癒陪伴系</option>
+                    <option value="hacker">冷靜酷萌駭客系</option>
+                    <option value="custom">自訂人設</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>角色稱呼</span>
+                  <input id="set-char-name" type="text" placeholder="Lumi" />
+                </label>
+              </div>
+              <label class="field">
+                <span>系統提示詞 (System Prompt)</span>
+                <textarea id="set-system-prompt" rows="4"></textarea>
+              </label>
+              <button id="btn-save-stage" type="button" class="btn-primary">套用外觀與人設</button>
+            </div>
+          </section>
+
+          <!-- Tab 4: Memory & Backup -->
+          <section class="tab-pane" data-pane="memory">
+            <div class="sub-card">
+              <h3 class="card-heading"><span data-icon="brain" data-size="15"></span>本機長期記憶（CJK 關鍵字自動檢索）</h3>
+              <div class="inline-form">
+                <input id="input-new-memory" type="text" placeholder="輸入想讓角色記住的事（例如：我喜歡玩崩壞：星穹鐵道）" />
+                <button id="btn-add-memory" type="button" class="btn-primary">新增記憶</button>
+              </div>
+              <div id="memory-list" class="memory-list"></div>
+            </div>
+
+            <div class="sub-card">
+              <h3 class="card-heading"><span data-icon="download" data-size="15"></span>資料匯出與還原（不含 API Key）</h3>
+              <p class="muted-note">對話、人設、長期記憶與角色日記皆存於你本機瀏覽器的 localStorage，可隨時匯出 JSON 備份。</p>
+              <div class="action-row">
+                <button id="btn-export-backup" type="button" class="btn-secondary"><span data-icon="download" data-size="14"></span>匯出 JSON 備份</button>
+                <button id="btn-import-backup" type="button" class="btn-secondary"><span data-icon="upload" data-size="14"></span>匯入備份檔</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Tab 5: Full Desktop & Mobile Downloads -->
+          <section class="tab-pane" data-pane="about">
+            <div class="compare-grid">
+              <div class="compare-card">
+                <div class="compare-title"><span data-icon="globe" data-size="16"></span>目前：純靜態線上預覽版</div>
+                <ul>
+                  <li>免安裝，電腦與手機瀏覽器即開即用</li>
+                  <li>支援本機拖放 .pmx / .zip 模型與 .vmd 舞蹈</li>
+                  <li>自填 API Key 直連 Gemini / DeepSeek / OpenRouter</li>
+                  <li>瀏覽器免費語音輸入與內建語音朗讀</li>
+                </ul>
+              </div>
+              <div class="compare-card highlight">
+                <div class="compare-title"><span data-icon="laptop" data-size="16"></span>完整版：Windows 桌面版 / Android 手機版</div>
+                <ul>
+                  <li>Windows 透明無邊框桌面穿透 (F1) ＋ 滑鼠虛化挖空</li>
+                  <li>Android 桌面懸浮 3D 桌寵小窗 ＋ 硬體回音消除語音通話</li>
+                  <li>Fish Audio / 矽基流動 / MiniMax WebSocket 極速語音克隆</li>
+                  <li>多角色卡一體切換、SQLite FTS5 記憶、陪看主動螢幕反應</li>
+                </ul>
+                <a class="btn-primary link-btn" href="https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases" target="_blank" rel="noopener noreferrer">
+                  <span data-icon="download" data-size="14"></span>前往 GitHub Releases 下載安裝包
+                </a>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+
+    <!-- First-Visit 3-Step Onboarding Modal -->
+    <div id="onboarding-modal" class="modal-backdrop">
+      <div class="modal-card onboarding-card">
+        <div class="modal-header">
+          <div class="modal-title-group">
+            <h2 class="icon-heading"><span data-icon="sparkles" data-size="18"></span>歡迎使用 3D MMD AI 線上體驗版</h2>
+            <p class="modal-subtitle">免安裝、零伺服器；30 秒完成設定，或先略過直接體驗 3D 舞台</p>
+          </div>
+          <button id="btn-skip-onboarding" class="text-btn">先逛逛舞台</button>
+        </div>
+        <div class="onboarding-steps">
+          <div class="ob-step">
+            <div class="ob-badge">1</div>
+            <div class="ob-content">
+              <strong>填入你自己的 AI API Key（推薦 Google Gemini 免費額度）</strong>
+              <div class="form-grid compact">
+                <select id="ob-provider"></select>
+                <input id="ob-api-key" type="password" autocomplete="off" placeholder="貼上 API Key（可留空稍後再填）" />
+              </div>
+              <small class="muted-note">金鑰僅留在你的瀏覽器記憶體，關閉分頁即清空，絕不上傳本站。</small>
+            </div>
+          </div>
+          <div class="ob-step">
+            <div class="ob-badge">2</div>
+            <div class="ob-content">
+              <strong>選擇語音朗讀方式</strong>
+              <div class="radio-pills">
+                <label class="radio-pill"><input type="radio" name="ob-voice" value="browser" checked /><span>瀏覽器內建免費語音</span></label>
+                <label class="radio-pill"><input type="radio" name="ob-voice" value="mute" /><span>純文字靜音模式</span></label>
+              </div>
+            </div>
+          </div>
+          <div class="ob-step">
+            <div class="ob-badge">3</div>
+            <div class="ob-content">
+              <strong>3D 角色模型（零版權風險設計）</strong>
+              <p class="muted-note">預設搭載原創示範角色 Lumi；隨時可將自己電腦的 <code>.pmx</code> 資料夾或 <code>.zip</code> 拖進視窗，於本機記憶體即時渲染！</p>
+            </div>
+          </div>
+        </div>
+        <div class="onboarding-footer">
+          <a class="inline-link" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">免費申請 Gemini Key <span data-icon="external-link" data-size="12"></span></a>
+          <button id="btn-finish-onboarding" type="button" class="btn-primary">開始體驗</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

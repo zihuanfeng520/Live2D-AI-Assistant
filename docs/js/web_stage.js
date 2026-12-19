@@ -1,0 +1,657 @@
+import * as THREE from "../vendor/three/build/three.module.js";
+import { OrbitControls } from "../vendor/three/examples/jsm/controls/OrbitControls.js";
+import { MMDLoader } from "../vendor/three/examples/jsm/loaders/MMDLoader.js";
+import { MMDAnimationHelper } from "../vendor/three/examples/jsm/animation/MMDAnimationHelper.js";
+import { OutlineEffect } from "../vendor/three/examples/jsm/effects/OutlineEffect.js";
+import { ANIME_OUTLINE_COLOR, applyTrue2DAnimeMaterials } from "./anime_shader.js";
+import { StarterAvatar } from "./starter_avatar.js";
+import { extractZipEntries } from "./zip_reader.js";
+
+const EMOTION_MORPH_PRESETS = {
+  neutral: {},
+  happy: { "笑い": 0.6, "にやり": 0.35, "happy": 0.65, "ω": 0.25 },
+  shy: { "笑い": 0.35, "困る": 0.45, "ω": 0.3, "下瞼上げ": 0.4 },
+  confident: { "にやり": 0.65, "笑い": 0.45, "ウィンク": 0.25, "happy": 0.5 },
+  impatient: { "じと目": 0.78, "怒り": 0.45, "怒り目": 0.45, "口角下げ": 0.5 },
+  thinking: { "困る": 0.35, "じと目": 0.25, "curious": 0.55, "上": 0.2 },
+  stretching: { "なごみ": 0.55, "笑い": 0.4, "ω": 0.25 },
+  surprised: { "びっくり": 0.78, "びっくり1": 0.7, "瞳小": 0.25, "お": 0.35 },
+};
+
+const MOUTH_MORPH_CANDIDATES = ["あ", "あ2", "あ２", "い", "う", "え", "お", "ワ", "□"];
+const BLINK_MORPH_CANDIDATES = ["まばたき", "ウィンク２", "blink"];
+
+export const CAMERA_PRESETS = {
+  full:    { id: "full",    label: "全身", pos: [0, 10.2, 34.5], target: [0, 9.4, 0],  fov: 35 },
+  half:    { id: "half",    label: "半身", pos: [0, 12.6, 20.5], target: [0, 12.0, 0], fov: 32 },
+  closeup: { id: "closeup", label: "特寫", pos: [0, 14.4, 12.8], target: [0, 14.0, 0], fov: 28 },
+};
+
+function guessMime(filename) {
+  const lower = filename.toLowerCase();
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+  if (lower.endsWith(".webp")) return "image/webp";
+  if (lower.endsWith(".bmp")) return "image/bmp";
+  if (lower.endsWith(".gif")) return "image/gif";
+  if (lower.endsWith(".mp3")) return "audio/mpeg";
+  if (lower.endsWith(".wav")) return "audio/wav";
+  if (lower.endsWith(".ogg")) return "audio/ogg";
+  return "application/octet-stream";
+}
+
+function normalizePathKey(p) {
+  return String(p || "")
+    .replace(/\\/g, "/")
+    .replace(/^\.?\//, "")
+    .replace(/\/+/g, "/")
+    .trim()
+    .toLowerCase();
+}
+
+export class WebMMDStage {
+  constructor(canvas, voiceEngine) {
+    this.canvas = canvas;
+    this.voiceEngine = voiceEngine;
+
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(35, 1, 0.4, 500);
+    this.camera.position.set(0, 10.2, 34.5);
+
+    this.renderer = new THREE.WebGLRenderer({
+      canvas: this.canvas,
+      antialias: true,
+      alpha: true,
+      preserveDrawingBuffer: true,
+      powerPreference: "high-performance",
+    });
+    this.renderer.setClearColor(0x000000, 0);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.NoToneMapping;
+
+    this.outlineEffect = new OutlineEffect(this.renderer, {
+      defaultThickness: 0.0012,
+      defaultColor: ANIME_OUTLINE_COLOR.slice(),
+      defaultAlpha: 1.0,
+    });
+
+    this.controls = new OrbitControls(this.camera, this.canvas);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.08;
+    this.controls.target.set(0, 9.4, 0);
+    this.controls.minDistance = 7;
+    this.controls.maxDistance = 75;
+    this.controls.maxPolarAngle = Math.PI * 0.9;
+    this.controls.update();
+
+    this.enableOutline = true;
+    this.autoBlink = true;
+    this.lookAtCursor = true;
+    this.microMotionEnabled = true;
+    this.lipSyncGain = 2.6;
+
+    // Mode: 'starter' or 'pmx'
+    this.mode = "starter";
+    this.activeModelName = "Lumi（內建開源示範角色）";
+    this.starter = new StarterAvatar();
+    this.scene.add(this.starter.root);
+
+    // PMX runtime state
+    this.mesh = null;
+    this.helper = null;
+    this.mixer = null;
+    this._danceAction = null;
+    this._danceAudio = null;
+    this._blobUrls = [];
+    this._virtualFiles = new Map(); // normalizedPath -> blobUrl
+    this._basenameFiles = new Map(); // lowercase basename -> blobUrl
+    this._pmxDirPrefix = "";
+
+    this.mouthIndices = {};
+    this.blinkIndex = -1;
+    this.headBone = null;
+    this.neckBone = null;
+    this.upperBodyBone = null;
+    this.emotionWeights = new Map();
+    this.currentEmotion = "neutral";
+
+    // Pointer gaze & micro motion
+    this._lookYaw = 0;
+    this._lookPitch = 0;
+    this._targetYaw = 0;
+    this._targetPitch = 0;
+    this._lastCursorMs = 0;
+    this._idleGazeTimer = 3.2;
+    this._idleYaw = 0;
+    this._idlePitch = 0;
+    this._breathTime = 0;
+    this._blinkTimer = 3.0;
+    this._blinkPhase = 0;
+    this._camAnim = null;
+    this._lookEuler = new THREE.Euler(0, 0, 0, "YXZ");
+    this._lookQuat = new THREE.Quaternion();
+    this._raycaster = new THREE.Raycaster();
+    this._rayNdc = new THREE.Vector2();
+
+    this._setupLoader();
+    this._clock = new THREE.Clock();
+    this._onResize = () => this.resize();
+    window.addEventListener("resize", this._onResize);
+    this.resize();
+    this._animate();
+  }
+
+  _setupLoader() {
+    this.loadingManager = new THREE.LoadingManager();
+    this.loadingManager.setURLModifier((url) => {
+      if (!url) return url;
+      if (url.startsWith("blob:") || url.startsWith("data:")) return url;
+
+      let cleaned = url;
+      try {
+        cleaned = decodeURIComponent(url);
+      } catch {}
+
+      // Strip synthetic origin/prefix used by MMDLoader relative resolution
+      cleaned = cleaned
+        .replace(/^https?:\/\/[^/]+\//i, "")
+        .replace(/^virtual:\/\/[^/]+\//i, "")
+        .replace(/\\/g, "/");
+
+      const directKey = normalizePathKey(cleaned);
+      if (this._virtualFiles.has(directKey)) {
+        return this._virtualFiles.get(directKey);
+      }
+      if (this._pmxDirPrefix) {
+        const joined = normalizePathKey(`${this._pmxDirPrefix}/${cleaned}`);
+        if (this._virtualFiles.has(joined)) {
+          return this._virtualFiles.get(joined);
+        }
+      }
+
+      // Suffix match for nested relative folders like tex/face.png
+      const stripped = directKey.replace(/^(\.\.\/)+/, "");
+      for (const [k, v] of this._virtualFiles.entries()) {
+        if (k.endsWith("/" + stripped) || k === stripped) {
+          return v;
+        }
+      }
+
+      // Fallback: match by basename (handles mismatched subfolder or encoding quirks)
+      const base = stripped.split("/").pop();
+      if (base && this._basenameFiles.has(base)) {
+        return this._basenameFiles.get(base);
+      }
+      return url;
+    });
+    this.mmdLoader = new MMDLoader(this.loadingManager);
+  }
+
+  resize() {
+    const w = Math.max(1, this.canvas.clientWidth || window.innerWidth);
+    const h = Math.max(1, this.canvas.clientHeight || window.innerHeight);
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+  }
+
+  updatePointer(clientX, clientY) {
+    const rect = this.canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const ny = -(((clientY - rect.top) / rect.height) * 2 - 1);
+    this._targetYaw = THREE.MathUtils.clamp(nx * 0.42, -0.45, 0.45);
+    this._targetPitch = THREE.MathUtils.clamp(-ny * 0.28, -0.32, 0.32);
+    this._lastCursorMs = performance.now();
+  }
+
+  hitTest(clientX, clientY) {
+    const rect = this.canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    this._rayNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this._rayNdc.y = -(((clientY - rect.top) / rect.height) * 2 - 1);
+    this._raycaster.setFromCamera(this._rayNdc, this.camera);
+
+    const targets = this.mode === "pmx" && this.mesh ? [this.mesh] : [this.starter.root];
+    const hits = this._raycaster.intersectObjects(targets, true);
+    if (!hits.length) return null;
+
+    const hit = hits[0];
+    if (this.mode === "starter") {
+      const z = hit.object?.userData?.zone || (hit.point.y > 9.5 ? "head" : "body");
+      this.starter.triggerReaction(z);
+      return z;
+    }
+    const headY = this._estimatedHeight ? this._estimatedHeight * 0.78 : 13.5;
+    return hit.point.y >= headY ? "head" : "body";
+  }
+
+  setEmotion(emotion) {
+    const next = EMOTION_MORPH_PRESETS[emotion] ? emotion : "neutral";
+    this.currentEmotion = next;
+    this.starter.setEmotion(next);
+  }
+
+  applyCameraPreset(presetId) {
+    const preset = CAMERA_PRESETS[presetId] || CAMERA_PRESETS.full;
+    this._camAnim = {
+      startMs: performance.now(),
+      durationMs: 460,
+      fromPos: this.camera.position.clone(),
+      toPos: new THREE.Vector3(...preset.pos),
+      fromTarget: this.controls.target.clone(),
+      toTarget: new THREE.Vector3(...preset.target),
+      fromFov: this.camera.fov,
+      toFov: preset.fov,
+    };
+    return preset;
+  }
+
+  resetToStarter() {
+    this.stopDance();
+    this._disposePMX();
+    this.mode = "starter";
+    this.activeModelName = "Lumi（內建開源示範角色）";
+    this.starter.root.visible = true;
+    this.applyCameraPreset("full");
+  }
+
+  _disposePMX() {
+    if (this.helper && this.mesh) {
+      try { this.helper.remove(this.mesh); } catch {}
+    }
+    if (this.mesh) {
+      this.scene.remove(this.mesh);
+      this.mesh.geometry?.dispose();
+      const mats = Array.isArray(this.mesh.material) ? this.mesh.material : [this.mesh.material];
+      for (const m of mats) {
+        if (!m) continue;
+        if (m.map) m.map.dispose?.();
+        m.dispose?.();
+      }
+      this.mesh = null;
+    }
+    this.helper = null;
+    this.mixer = null;
+    this.headBone = null;
+    this.neckBone = null;
+    this.upperBodyBone = null;
+    this.mouthIndices = {};
+    this.blinkIndex = -1;
+    this.emotionWeights.clear();
+    for (const u of this._blobUrls) {
+      try { URL.revokeObjectURL(u); } catch {}
+    }
+    this._blobUrls = [];
+    this._virtualFiles.clear();
+    this._basenameFiles.clear();
+    this._pmxDirPrefix = "";
+  }
+
+  /**
+   * Load local PMX/PMD model from dropped files, folder picker, or .zip archive.
+   * All parsing happens 100% in browser memory; nothing is ever uploaded.
+   * @param {FileList|Array<File>} fileList
+   * @returns {Promise<{type: 'model'|'dance', name: string, info: string}>}
+   */
+  async loadLocalFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) throw new Error("未選擇任何檔案");
+
+    const entries = [];
+    let audioFile = null;
+    let vmdEntry = null;
+
+    for (const file of files) {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith(".zip")) {
+        const buf = await file.arrayBuffer();
+        const extracted = await extractZipEntries(buf);
+        for (const item of extracted) {
+          entries.push({
+            path: item.path,
+            name: item.name,
+            blob: new Blob([item.data], { type: guessMime(item.name) }),
+          });
+        }
+      } else {
+        const rel = file.webkitRelativePath || file.name;
+        entries.push({
+          path: rel.replace(/\\/g, "/"),
+          name: file.name,
+          blob: file,
+        });
+      }
+    }
+
+    const pmxEntries = entries.filter((e) => {
+      const l = e.name.toLowerCase();
+      return l.endsWith(".pmx") || l.endsWith(".pmd");
+    });
+
+    const vmdEntries = entries.filter((e) => e.name.toLowerCase().endsWith(".vmd"));
+    const audioEntries = entries.filter((e) => /\.(mp3|wav|ogg|m4a)$/i.test(e.name));
+    if (vmdEntries.length) vmdEntry = vmdEntries[0];
+    if (audioEntries.length) audioFile = audioEntries[0];
+
+    // If user dropped a PMX/PMD package -> load new 3D model
+    if (pmxEntries.length) {
+      // Pick the largest PMX if multiple exist (avoids tiny prop PMX files)
+      pmxEntries.sort((a, b) => (b.blob.size || 0) - (a.blob.size || 0));
+      const mainPmx = pmxEntries[0];
+      await this._loadPMXFromEntries(mainPmx, entries);
+      let extra = "";
+      if (vmdEntry) {
+        await this._playVmdBlob(vmdEntry.blob, vmdEntry.name, audioFile ? audioFile.blob : null);
+        extra = `（並開始播放 ${vmdEntry.name}）`;
+      }
+      return {
+        type: "model",
+        name: mainPmx.name.replace(/\.(pmx|pmd)$/i, ""),
+        info: `已於本機記憶體載入模型 ${mainPmx.name}${extra}`,
+      };
+    }
+
+    // Otherwise if user dropped VMD dance (optionally with MP3/WAV)
+    if (vmdEntry) {
+      if (this.mode !== "pmx" || !this.mesh) {
+        // Starter avatar can still dance rhythmically to the music!
+        if (audioFile) {
+          await this._playAudioOnlyDance(audioFile.blob, vmdEntry.name);
+          return {
+            type: "dance",
+            name: vmdEntry.name,
+            info: `已隨配樂起舞！（載入 .pmx 模型後即可套用 ${vmdEntry.name} 骨架舞步）`,
+          };
+        }
+        throw new Error("請先拖入一個 .pmx 模型或 .zip 模型包，才能套用 .vmd 骨骼動作檔");
+      }
+      await this._playVmdBlob(vmdEntry.blob, vmdEntry.name, audioFile ? audioFile.blob : null);
+      return {
+        type: "dance",
+        name: vmdEntry.name,
+        info: audioFile ? `正在播放舞蹈 ${vmdEntry.name} ＋ 配樂` : `正在播放動作 ${vmdEntry.name}`,
+      };
+    }
+
+    if (audioFile) {
+      await this._playAudioOnlyDance(audioFile.blob, audioFile.name);
+      return {
+        type: "dance",
+        name: audioFile.name,
+        info: `正在播放音樂 ${audioFile.name}`,
+      };
+    }
+
+    throw new Error("找不到 .pmx / .pmd 模型檔或 .vmd 動作檔");
+  }
+
+  async _loadPMXFromEntries(mainPmx, entries) {
+    this.stopDance();
+    this._disposePMX();
+
+    for (const e of entries) {
+      const blobUrl = URL.createObjectURL(e.blob);
+      this._blobUrls.push(blobUrl);
+      const norm = normalizePathKey(e.path);
+      this._virtualFiles.set(norm, blobUrl);
+      const base = norm.split("/").pop();
+      if (base && !this._basenameFiles.has(base)) {
+        this._basenameFiles.set(base, blobUrl);
+      }
+    }
+
+    const pmxNorm = normalizePathKey(mainPmx.path);
+    const lastSlash = pmxNorm.lastIndexOf("/");
+    this._pmxDirPrefix = lastSlash >= 0 ? pmxNorm.slice(0, lastSlash) : "";
+    const pmxBlobUrl = this._virtualFiles.get(pmxNorm);
+
+    // Hint resourcePath so MMDLoader passes virtual relative texture paths to setURLModifier
+    const resourcePrefix = this._pmxDirPrefix ? `virtual://local/${this._pmxDirPrefix}/` : "virtual://local/";
+    this.mmdLoader.setResourcePath(resourcePrefix);
+
+    const mesh = await new Promise((resolve, reject) => {
+      mainPmx.blob.arrayBuffer().then((buf) => {
+        try {
+          const parser = this.mmdLoader._getParser();
+          const builder = this.mmdLoader.meshBuilder.setCrossOrigin(this.mmdLoader.crossOrigin);
+          const isPmd = mainPmx.name.toLowerCase().endsWith(".pmd");
+          const data = isPmd
+            ? parser.parsePmd(buf, true)
+            : parser.parsePmx(buf, true);
+          const built = builder.build(data, resourcePrefix, undefined, (err) => {
+            console.warn("Texture load warning:", err);
+          });
+          resolve(built);
+        } catch (err) {
+          reject(err);
+        }
+      }).catch(reject);
+    });
+
+    // Normalize scale & ground position so arbitrary PMX models frame cleanly
+    const box = new THREE.Box3().setFromObject(mesh);
+    const size = new THREE.Vector3();
+    const center = new THREE.Vector3();
+    box.getSize(size);
+    box.getCenter(center);
+
+    const targetHeight = 18.0;
+    const scale = size.y > 0.01 ? targetHeight / size.y : 1.0;
+    mesh.scale.setScalar(scale);
+    mesh.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
+    this._estimatedHeight = targetHeight;
+
+    applyTrue2DAnimeMaterials(mesh);
+
+    this.mesh = mesh;
+    this.starter.root.visible = false;
+    this.mode = "pmx";
+    this.activeModelName = mainPmx.name.replace(/\.(pmx|pmd)$/i, "");
+    this.scene.add(mesh);
+
+    this.helper = new MMDAnimationHelper({ afterglow: 2.0, resetPhysicsOnLoop: true });
+    this.helper.add(mesh, { physics: false });
+    this._bindRigHandles(mesh);
+    this.applyCameraPreset("full");
+  }
+
+  _bindRigHandles(mesh) {
+    this.mouthIndices = {};
+    this.blinkIndex = -1;
+    const dict = mesh.morphTargetDictionary || {};
+    for (const key of MOUTH_MORPH_CANDIDATES) {
+      if (dict[key] !== undefined) this.mouthIndices[key] = dict[key];
+    }
+    for (const key of BLINK_MORPH_CANDIDATES) {
+      if (dict[key] !== undefined) {
+        this.blinkIndex = dict[key];
+        break;
+      }
+    }
+
+    const bones = mesh.skeleton?.bones || [];
+    this.headBone = bones.find((b) => b.name === "頭" || b.name === "头" || b.name.toLowerCase() === "head") || null;
+    this.neckBone = bones.find((b) => b.name === "首" || b.name === "脖" || b.name.toLowerCase() === "neck") || null;
+    this.upperBodyBone = bones.find((b) => b.name === "上半身2" || b.name === "上半身") || null;
+  }
+
+  async _playVmdBlob(vmdBlob, name, audioBlob = null) {
+    this.stopDance();
+    if (!this.mesh) return;
+
+    const vmdBuf = await vmdBlob.arrayBuffer();
+    const parser = this.mmdLoader._getParser();
+    const vmdData = parser.parseVmd(vmdBuf, true);
+    const clip = this.mmdLoader.animationBuilder.build(vmdData, this.mesh);
+
+    this.mixer = new THREE.AnimationMixer(this.mesh);
+    const action = this.mixer.clipAction(clip);
+    action.reset();
+    action.setLoop(THREE.LoopRepeat, Infinity);
+    action.play();
+    this._danceAction = action;
+
+    if (audioBlob) {
+      const url = URL.createObjectURL(audioBlob);
+      this._blobUrls.push(url);
+      this._danceAudio = new Audio(url);
+      this._danceAudio.loop = true;
+      this._danceAudio.play().catch(() => {});
+    }
+    return name;
+  }
+
+  async _playAudioOnlyDance(audioBlob, name) {
+    this.stopDance();
+    this.starter.setDancing(true);
+    const url = URL.createObjectURL(audioBlob);
+    this._blobUrls.push(url);
+    this._danceAudio = new Audio(url);
+    this._danceAudio.loop = true;
+    this._danceAudio.play().catch(() => {});
+    return name;
+  }
+
+  stopDance() {
+    this.starter.setDancing(false);
+    if (this._danceAction) {
+      try { this._danceAction.stop(); } catch {}
+      this._danceAction = null;
+    }
+    if (this.mixer) {
+      try { this.mixer.stopAllAction(); } catch {}
+      this.mixer = null;
+    }
+    if (this._danceAudio) {
+      try {
+        this._danceAudio.pause();
+        this._danceAudio.currentTime = 0;
+      } catch {}
+      this._danceAudio = null;
+    }
+  }
+
+  _updateCameraAnim(nowMs) {
+    if (!this._camAnim) return;
+    const t = Math.min(1, (nowMs - this._camAnim.startMs) / this._camAnim.durationMs);
+    const ease = 1 - Math.pow(1 - t, 3);
+    this.camera.position.lerpVectors(this._camAnim.fromPos, this._camAnim.toPos, ease);
+    this.controls.target.lerpVectors(this._camAnim.fromTarget, this._camAnim.toTarget, ease);
+    this.camera.fov = THREE.MathUtils.lerp(this._camAnim.fromFov, this._camAnim.toFov, ease);
+    this.camera.updateProjectionMatrix();
+    if (t >= 1) this._camAnim = null;
+  }
+
+  _updateBlink(dt) {
+    if (!this.autoBlink) return 0;
+    this._blinkTimer -= dt;
+    if (this._blinkTimer <= 0) {
+      this._blinkPhase += dt * 7.5;
+      if (this._blinkPhase >= Math.PI) {
+        this._blinkPhase = 0;
+        this._blinkTimer = 2.6 + Math.random() * 3.6;
+        return 0;
+      }
+      return Math.sin(this._blinkPhase);
+    }
+    return 0;
+  }
+
+  _updatePMXMorphsAndMicroMotion(dt, blinkVal, mouthLevel, isSpeaking) {
+    if (!this.mesh) return;
+    const influences = this.mesh.morphTargetInfluences;
+    const dict = this.mesh.morphTargetDictionary;
+
+    if (influences && dict) {
+      const targetPreset = EMOTION_MORPH_PRESETS[this.currentEmotion] || {};
+      const allKeys = new Set([...this.emotionWeights.keys(), ...Object.keys(targetPreset)]);
+      for (const k of allKeys) {
+        const idx = dict[k];
+        if (idx === undefined) continue;
+        const cur = this.emotionWeights.get(k) || 0;
+        const tgt = targetPreset[k] || 0;
+        const next = THREE.MathUtils.lerp(cur, tgt, Math.min(1, dt * 6.5));
+        this.emotionWeights.set(k, next);
+        influences[idx] = next;
+      }
+
+      if (this.blinkIndex >= 0) {
+        influences[this.blinkIndex] = Math.max(influences[this.blinkIndex] || 0, blinkVal);
+      }
+
+      const openVal = THREE.MathUtils.clamp(mouthLevel * this.lipSyncGain, 0, 1);
+      const primaryMouth = this.mouthIndices["あ"] ?? Object.values(this.mouthIndices)[0];
+      if (primaryMouth !== undefined) {
+        influences[primaryMouth] = openVal;
+      }
+    }
+
+    // Apply natural breathing + gaze when not dancing
+    if (!this._danceAction && this.microMotionEnabled) {
+      if (this.upperBodyBone) {
+        this.upperBodyBone.rotation.x = Math.sin(this._breathTime * 1.9) * 0.022;
+      }
+      const speakNod = isSpeaking ? Math.sin(this._breathTime * 8.2) * 0.032 : 0;
+      const targetBone = this.headBone || this.neckBone;
+      if (targetBone) {
+        this._lookEuler.set(this._lookPitch * 0.55 + speakNod, this._lookYaw * 0.65, Math.sin(this._breathTime * 1.1) * 0.02);
+        this._lookQuat.setFromEuler(this._lookEuler);
+        targetBone.quaternion.slerp(this._lookQuat, Math.min(1, dt * 7));
+      }
+    }
+  }
+
+  _animate() {
+    requestAnimationFrame(() => this._animate());
+    const dt = Math.min(0.05, this._clock.getDelta());
+    const nowMs = performance.now();
+    this._breathTime += dt;
+
+    this._updateCameraAnim(nowMs);
+    this.controls.update();
+
+    // Cursor gaze vs autonomous idle gaze shift
+    const cursorFresh = this.lookAtCursor && (nowMs - this._lastCursorMs < 4000);
+    if (!cursorFresh) {
+      this._idleGazeTimer -= dt;
+      if (this._idleGazeTimer <= 0) {
+        this._idleGazeTimer = 2.8 + Math.random() * 3.8;
+        this._idleYaw = (Math.random() - 0.5) * 0.28;
+        this._idlePitch = (Math.random() - 0.5) * 0.14;
+      }
+    }
+    const goalYaw = cursorFresh ? this._targetYaw : this._idleYaw;
+    const goalPitch = cursorFresh ? this._targetPitch : this._idlePitch;
+    this._lookYaw = THREE.MathUtils.lerp(this._lookYaw, goalYaw, Math.min(1, dt * 6));
+    this._lookPitch = THREE.MathUtils.lerp(this._lookPitch, goalPitch, Math.min(1, dt * 6));
+
+    const blinkVal = this._updateBlink(dt);
+    const mouthLevel = this.voiceEngine ? this.voiceEngine.getMouthLevel() : 0;
+    const isSpeaking = this.voiceEngine ? this.voiceEngine.isSpeaking() : false;
+
+    if (this.mode === "pmx" && this.mesh) {
+      if (this.mixer) {
+        this.mixer.update(dt);
+      } else if (this.helper) {
+        this.helper.update(dt);
+      }
+      this._updatePMXMorphsAndMicroMotion(dt, blinkVal, mouthLevel, isSpeaking);
+    } else {
+      this.starter.update(dt, {
+        yaw: this._lookYaw,
+        pitch: this._lookPitch,
+        mouthOpen: THREE.MathUtils.clamp(mouthLevel * 1.35, 0, 1),
+        blink: blinkVal,
+        isSpeaking,
+      });
+    }
+
+    if (this.mode === "pmx" && this.enableOutline) {
+      this.outlineEffect.render(this.scene, this.camera);
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
+  }
+}

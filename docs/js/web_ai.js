@@ -1,0 +1,260 @@
+import { AI_PROVIDERS } from "./web_storage.js";
+
+/**
+ * Pure-browser BYOK (Bring Your Own Key) Streaming AI Engine.
+ * Calls Gemini / DeepSeek / OpenRouter / OpenAI / Custom OpenAI-compatible APIs directly
+ * from the user's browser with zero middleman server.
+ */
+
+const EMOTION_RE = /\[emotion:\s*([a-z_]+)\]/i;
+
+export function parseEmotionPrefix(text) {
+  const match = String(text || "").match(EMOTION_RE);
+  const emotion = match ? match[1].toLowerCase() : null;
+  const cleanText = String(text || "").replace(/\[emotion:\s*[a-z_]+\]\s*/gi, "");
+  return { emotion, cleanText };
+}
+
+function buildSystemInstruction(storage, userText) {
+  const base = storage.config.systemPrompt || "";
+  const relevant = storage.retrieveMemories(userText, 6);
+  const parts = [base];
+  if (relevant.length) {
+    parts.push(
+      "\n【與本次話題相關的長期記憶】\n" +
+        relevant.map((m) => `- ${m.text}`).join("\n")
+    );
+  }
+  if (storage.journals.length) {
+    const latest = storage.journals[0];
+    parts.push(`\n【最近一次角色日記 (${latest.date})】\n${latest.text}`);
+  }
+  return parts.join("\n");
+}
+
+async function streamGemini({ apiKey, model, systemPrompt, history, userText, imageBase64, onChunk, signal }) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`;
+
+  const contents = [];
+  for (const h of history.slice(-14)) {
+    contents.push({
+      role: h.role === "assistant" ? "model" : "user",
+      parts: [{ text: h.content }],
+    });
+  }
+
+  const userParts = [{ text: userText || "請描述並回應這張圖片的內容。" }];
+  if (imageBase64) {
+    const cleanB64 = imageBase64.replace(/^data:image\/[a-z+]+;base64,/i, "");
+    userParts.push({
+      inline_data: {
+        mime_type: "image/jpeg",
+        data: cleanB64,
+      },
+    });
+  }
+  contents.push({ role: "user", parts: userParts });
+
+  const body = {
+    system_instruction: { parts: [{ text: systemPrompt }] },
+    contents,
+    generationConfig: {
+      temperature: 0.85,
+      maxOutputTokens: 512,
+    },
+  };
+
+  const resp = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => "");
+    throw new Error(`Gemini API 錯誤 (${resp.status})：${errText.slice(0, 220)}`);
+  }
+
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buf = "";
+  let fullRaw = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    const lines = buf.split(/\r?\n/);
+    buf = lines.pop() || "";
+
+    for (const line of lines) {
+      if (!line.startsWith("data:")) continue;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === "[DONE]") continue;
+      try {
+        const json = JSON.parse(payload);
+        const piece = json?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+        if (piece) {
+          fullRaw += piece;
+          onChunk(fullRaw);
+        }
+      } catch {}
+    }
+  }
+  return fullRaw;
+}
+
+async function streamOpenAICompat({ baseUrl, apiKey, model, systemPrompt, history, userText, imageBase64, supportsVision, onChunk, signal }) {
+  const endpoint = baseUrl.replace(/\/+$/, "") + "/chat/completions";
+  const messages = [{ role: "system", content: systemPrompt }];
+
+  for (const h of history.slice(-14)) {
+    messages.push({ role: h.role === "assistant" ? "assistant" : "user", content: h.content });
+  }
+
+  if (imageBase64 && supportsVision) {
+    const dataUrl = imageBase64.startsWith("data:") ? imageBase64 : `data:image/jpeg;base64,${imageBase64}`;
+    messages.push({
+      role: "user",
+      content: [
+        { type: "text", text: userText || "請描述並回應這張畫面。" },
+        { type: "image_url", image_url: { url: dataUrl } },
+      ],
+    });
+  } else {
+    messages.push({ role: "user", content: userText });
+  }
+
+  const headers = {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${apiKey}`,
+  };
+  if (endpoint.includes("openrouter.ai")) {
+    headers["HTTP-Referer"] = window.location.href;
+    headers["X-Title"] = "3D MMD AI Web Preview";
+  }
+
+  const resp = await fetch(endpoint, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      model,
+      messages,
+      temperature: 0.85,
+      max_tokens: 512,
+      stream: true,
+    }),
+    signal,
+  });
+
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => "");
+    throw new Error(`AI API 錯誤 (${resp.status})：${errText.slice(0, 220)}`);
+  }
+
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buf = "";
+  let fullRaw = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    const lines = buf.split(/\r?\n/);
+    buf = lines.pop() || "";
+
+    for (const line of lines) {
+      if (!line.startsWith("data:")) continue;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === "[DONE]") continue;
+      try {
+        const json = JSON.parse(payload);
+        const delta = json?.choices?.[0]?.delta?.content || "";
+        if (delta) {
+          fullRaw += delta;
+          onChunk(fullRaw);
+        }
+      } catch {}
+    }
+  }
+  return fullRaw;
+}
+
+export async function sendChatMessage({ storage, userText, imageBase64 = null, onDelta, signal }) {
+  const cfg = storage.config;
+  const apiKey = storage.getApiKey("ai");
+  if (!apiKey) {
+    throw new Error("尚未填入 AI API Key，請先點右上角「設定」填入你自己的金鑰。");
+  }
+
+  const providerMeta = AI_PROVIDERS[cfg.provider] || AI_PROVIDERS.gemini;
+  const model = (cfg.model || providerMeta.defaultModel || "").trim();
+  if (!model) throw new Error("尚未指定模型名稱");
+
+  const systemPrompt = buildSystemInstruction(storage, userText);
+  let lastEmotion = "neutral";
+
+  const handleRawUpdate = (raw) => {
+    const { emotion, cleanText } = parseEmotionPrefix(raw);
+    if (emotion) lastEmotion = emotion;
+    if (typeof onDelta === "function") {
+      onDelta({ emotion: lastEmotion, text: cleanText });
+    }
+  };
+
+  let rawResult = "";
+  if (cfg.provider === "gemini") {
+    rawResult = await streamGemini({
+      apiKey,
+      model,
+      systemPrompt,
+      history: storage.history,
+      userText,
+      imageBase64,
+      onChunk: handleRawUpdate,
+      signal,
+    });
+  } else {
+    const baseUrl = cfg.provider === "custom" ? cfg.customBaseUrl : providerMeta.baseUrl;
+    rawResult = await streamOpenAICompat({
+      baseUrl,
+      apiKey,
+      model,
+      systemPrompt,
+      history: storage.history,
+      userText,
+      imageBase64,
+      supportsVision: providerMeta.supportsVision,
+      onChunk: handleRawUpdate,
+      signal,
+    });
+  }
+
+  const { emotion, cleanText } = parseEmotionPrefix(rawResult);
+  return {
+    emotion: emotion || lastEmotion || "neutral",
+    text: cleanText.trim() || "（沒有收到回覆內容）",
+  };
+}
+
+export async function generateDailyJournal(storage) {
+  const recent = storage.history.slice(-16);
+  if (!recent.length) {
+    throw new Error("今天還沒有對話紀錄，先跟我聊幾句再寫日記吧！");
+  }
+  const transcript = recent
+    .map((m) => `${m.role === "user" ? "用戶" : storage.config.charName}: ${m.content}`)
+    .join("\n");
+
+  const prompt =
+    `請以角色「${storage.config.charName}」的第一人稱口吻，根據以下今天的互動紀錄，寫一篇約 80～140 字的溫暖簡短每日日記（不要加情緒標籤，也不要標題）：\n\n${transcript}`;
+
+  const res = await sendChatMessage({
+    storage,
+    userText: prompt,
+    onDelta: null,
+  });
+  return storage.addJournal(res.text);
+}
