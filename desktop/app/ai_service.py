@@ -246,11 +246,6 @@ class AIService:
             messages.append({"role": role, "content": msg.content})
 
         if screenshot is not None:
-            if provider == "deepseek" and "vl" not in model.lower():
-                raise AIServiceError(
-                    f"目前的 DeepSeek 模型（{model}）不支援圖片視覺輸入；"
-                    "請切換為 Gemini（如 gemini-2.5-flash）或支援視覺的 OpenAI / 自訂多模態模型。"
-                )
             messages.append(
                 {
                     "role": "user",
@@ -258,7 +253,10 @@ class AIService:
                         {"type": "text", "text": user_text},
                         {
                             "type": "image_url",
-                            "image_url": {"url": f"data:image/jpeg;base64,{screenshot.base64_str}"},
+                            "image_url": {
+                                "url": f"data:image/jpeg;base64,{screenshot.base64_str}",
+                                "detail": "auto",
+                            },
                         },
                     ],
                 }
@@ -270,11 +268,16 @@ class AIService:
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
 
+        effective_max_tokens = cfg.ai.max_tokens
+        if provider == "deepseek" and any(k in model.lower() for k in ("flash", "pro", "reasoner")):
+            # DeepSeek V4/Flash/Reasoner emit reasoning_content before final answer; ensure sufficient budget
+            effective_max_tokens = max(effective_max_tokens, 2048)
+
         payload = {
             "model": model,
             "messages": messages,
             "temperature": cfg.ai.temperature,
-            "max_tokens": cfg.ai.max_tokens,
+            "max_tokens": effective_max_tokens,
             "stream": True,
         }
 
@@ -497,11 +500,6 @@ class AIService:
             messages.append({"role": role, "content": msg.content})
 
         if screenshot is not None:
-            if provider == "deepseek" and "vl" not in model.lower():
-                raise AIServiceError(
-                    f"目前的 DeepSeek 模型（{model}）不支援圖片視覺輸入；"
-                    "請切換為 Gemini（如 gemini-2.5-flash）或支援視覺的 OpenAI / 自訂多模態模型。"
-                )
             messages.append(
                 {
                     "role": "user",
@@ -510,7 +508,8 @@ class AIService:
                         {
                             "type": "image_url",
                             "image_url": {
-                                "url": f"data:image/jpeg;base64,{screenshot.base64_str}"
+                                "url": f"data:image/jpeg;base64,{screenshot.base64_str}",
+                                "detail": "auto",
                             },
                         },
                     ],
@@ -523,11 +522,15 @@ class AIService:
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
 
+        effective_max_tokens = cfg.ai.max_tokens
+        if provider == "deepseek" and any(k in model.lower() for k in ("flash", "pro", "reasoner")):
+            effective_max_tokens = max(effective_max_tokens, 2048)
+
         payload = {
             "model": model,
             "messages": messages,
             "temperature": cfg.ai.temperature,
-            "max_tokens": cfg.ai.max_tokens,
+            "max_tokens": effective_max_tokens,
         }
 
         try:

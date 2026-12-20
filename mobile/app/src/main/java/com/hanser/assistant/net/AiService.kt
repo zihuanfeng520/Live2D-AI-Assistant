@@ -239,10 +239,6 @@ class AiService(private val vault: SecretVault) {
             )
         }
 
-        if (image != null && provider == "deepseek" && !model.lowercase().contains("vl")) {
-            throw AiServiceError("目前的 DeepSeek 模型 ($model) 不支援圖片視覺，請切換為 Gemini 或支援視覺的 OpenAI / 自訂多模態模型。")
-        }
-
         val messages = JsonArray().apply {
             add(JsonObject().apply {
                 addProperty("role", "system")
@@ -264,6 +260,7 @@ class AiService(private val vault: SecretVault) {
                         addProperty("type", "image_url")
                         add("image_url", JsonObject().apply {
                             addProperty("url", "data:image/jpeg;base64,${image.base64}")
+                            addProperty("detail", "auto")
                         })
                     })
                 }
@@ -279,11 +276,20 @@ class AiService(private val vault: SecretVault) {
             }
         }
 
+        val lowerModel = model.lowercase()
+        val effectiveMaxTokens = if (provider == "deepseek" &&
+            (lowerModel.contains("flash") || lowerModel.contains("pro") || lowerModel.contains("reasoner"))
+        ) {
+            maxOf(cfg.ai.max_tokens, 2048)
+        } else {
+            cfg.ai.max_tokens
+        }
+
         val payload = JsonObject().apply {
             addProperty("model", model)
             add("messages", messages)
             addProperty("temperature", cfg.ai.temperature)
-            addProperty("max_tokens", cfg.ai.max_tokens)
+            addProperty("max_tokens", effectiveMaxTokens)
             addProperty("stream", true)
         }
 

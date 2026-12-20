@@ -273,7 +273,7 @@ export class SettingsUI {
           <div class="provider-box-head">
             <div class="icon-heading">
               ${icon("bot", 14)}<strong>DeepSeek 設定</strong>
-              <span class="pill-badge accent">大陸直連・高性價比</span>
+              <span class="pill-badge accent">大陸直連・支援截圖視覺</span>
             </div>
             <div class="provider-links">
               <button type="button" class="btn-link" data-open-url="https://platform.deepseek.com/api_keys">${icon("external-link", 12)}前往 DeepSeek 平台</button>
@@ -281,8 +281,8 @@ export class SettingsUI {
           </div>
           <div class="form-grid">
             <div class="field">
-              <label>模型名稱</label>
-              <input type="text" value="${_esc(c.ai.deepseek_model)}" data-bind="ai.deepseek_model" />
+              <label>模型名稱（支援多模態看圖：deepseek-chat / deepseek-flash）</label>
+              <input type="text" value="${_esc(c.ai.deepseek_model)}" placeholder="deepseek-chat" data-bind="ai.deepseek_model" />
             </div>
             <div class="field">
               <label>DeepSeek API Key ${this._secBadge("deepseek_api_key")}</label>

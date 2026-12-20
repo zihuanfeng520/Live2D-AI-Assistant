@@ -43,14 +43,14 @@ export const AI_PROVIDERS = {
   },
   deepseek: {
     id: "deepseek",
-    label: "DeepSeek（高性價比中文對話）",
+    label: "DeepSeek（高性價比中文對話・支援看圖）",
     defaultModel: "deepseek-chat",
-    models: ["deepseek-chat", "deepseek-reasoner"],
+    models: ["deepseek-chat", "deepseek-flash", "deepseek-v4-pro", "deepseek-reasoner"],
     baseUrl: "https://api.deepseek.com/v1",
     keyPlaceholder: "sk-...",
     keyUrl: "https://platform.deepseek.com/api_keys",
-    supportsVision: false,
-    corsNote: "支援瀏覽器直連串流（純文字）",
+    supportsVision: true,
+    corsNote: "支援瀏覽器直連串流與多模態視覺看圖",
   },
   openrouter: {
     id: "openrouter",

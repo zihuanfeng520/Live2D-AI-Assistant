@@ -119,7 +119,7 @@ async function streamOpenAICompat({ baseUrl, apiKey, model, systemPrompt, histor
       role: "user",
       content: [
         { type: "text", text: userText || "請描述並回應這張畫面。" },
-        { type: "image_url", image_url: { url: dataUrl } },
+        { type: "image_url", image_url: { url: dataUrl, detail: "auto" } },
       ],
     });
   } else {
@@ -135,6 +135,7 @@ async function streamOpenAICompat({ baseUrl, apiKey, model, systemPrompt, histor
     headers["X-Title"] = "3D MMD AI Web Preview";
   }
 
+  const isReasoningModel = /flash|pro|reasoner/i.test(model) && endpoint.includes("deepseek.com");
   const resp = await fetch(endpoint, {
     method: "POST",
     headers,
@@ -142,7 +143,7 @@ async function streamOpenAICompat({ baseUrl, apiKey, model, systemPrompt, histor
       model,
       messages,
       temperature: 0.85,
-      max_tokens: 512,
+      max_tokens: isReasoningModel ? 2048 : 512,
       stream: true,
     }),
     signal,
