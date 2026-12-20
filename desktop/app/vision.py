@@ -4,10 +4,13 @@ from __future__ import annotations
 import base64
 import io
 import logging
+import time
 from dataclasses import dataclass
-from typing import Tuple
+from typing import Optional, Tuple
 
 from PIL import Image, ImageGrab
+
+from app.win32_helper import get_assistant_hwnd, set_window_exclude_from_capture
 
 logger = logging.getLogger(__name__)
 
@@ -76,13 +79,24 @@ def compute_signature_diff(sig_a: Optional[bytes], sig_b: Optional[bytes]) -> fl
 
 def capture_desktop_screenshot(max_width: int = 1280, jpeg_quality: int = 80) -> ScreenshotPayload:
     """
-    Captures the current Windows desktop into memory, downscales if wider than max_width,
+    Captures the current Windows desktop into memory while excluding the assistant's own
+    window via Win32 WDA_EXCLUDEFROMCAPTURE (zero flicker), downscales if wider than max_width,
     and compresses to JPEG. Never saves the image to disk or logs its pixel content.
     """
+    hwnd = get_assistant_hwnd()
+    excluded = False
     try:
+        if hwnd:
+            excluded = set_window_exclude_from_capture(hwnd, True)
+            if excluded:
+                # Allow 1–2 DWM composition frames (~40ms) so the assistant window is excluded cleanly
+                time.sleep(0.045)
         img = ImageGrab.grab(all_screens=False)
     except OSError as exc:
         raise RuntimeError(
             f"無法擷取目前桌面畫面（可能處於鎖定畫面或權限隔離狀態）：{exc}"
         ) from exc
+    finally:
+        if excluded and hwnd:
+            set_window_exclude_from_capture(hwnd, False)
     return encode_image_for_vision(img, max_width=max_width, jpeg_quality=jpeg_quality)

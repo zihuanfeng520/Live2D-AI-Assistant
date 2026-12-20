@@ -13,8 +13,21 @@ android {
         // targetSdk 35 (Android 15) ensures Android 14/15/16+ installs cleanly with zero legacy-target block.
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "2.0.2-mobile"
+        versionCode = 4
+        versionName = "2.0.3-mobile"
+    }
+
+    flavorDimensions += "edition"
+    productFlavors {
+        // GitHub public distribution: zero copyrighted PMX/voice assets, built-in original 3D Starter Avatar, zero API keys
+        create("publicClean") {
+            dimension = "edition"
+        }
+        // Local personal build (src/privateFull/ is gitignored): full 5 PMX skins + personal seeded config
+        create("privateFull") {
+            dimension = "edition"
+            versionNameSuffix = "-private"
+        }
     }
 
     buildTypes {

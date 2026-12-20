@@ -543,6 +543,10 @@ class HanserApp {
       if (!clean) return;
       this.sendChat(clean, false, false, null);
     };
+    window.sendOverlayVisionChat = (prompt) => {
+      const clean = String(prompt || "").trim() || this.config?.vision?.default_f2_prompt || "看看這張畫面跟我聊聊！";
+      this.sendChat(clean, true, true, null);
+    };
     chatInput.addEventListener("input", () => {
       chatInput.style.height = "auto";
       const nextH = Math.min(92, chatInput.scrollHeight);

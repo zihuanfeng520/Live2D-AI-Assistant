@@ -37,6 +37,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -68,6 +69,7 @@ class ScreenCaptureService : Service() {
     private var readerThread: HandlerThread? = null
     private var readerHandler: Handler? = null
     private val latestFrameRef = AtomicReference<Bitmap?>(null)
+    private val frameSeq = AtomicLong(0L)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var watchJob: Job? = null
@@ -148,6 +150,7 @@ class ScreenCaptureService : Service() {
                 val cropped = Bitmap.createBitmap(rawBmp, 0, 0, capW, capH)
                 rawBmp.recycle()
                 latestFrameRef.getAndSet(cropped)?.recycle()
+                frameSeq.incrementAndGet()
             } catch (_: Exception) {
             } finally {
                 img.close()
@@ -176,13 +179,53 @@ class ScreenCaptureService : Service() {
         startWatchLoop()
     }
 
-    fun captureCurrentScreen(maxWidth: Int = 1080, jpegQuality: Int = 78): StagedImage? {
-        val bmp = latestFrameRef.get() ?: return null
-        val copy = try { bmp.copy(Bitmap.Config.ARGB_8888, false) } catch (_: Exception) { return null }
-        return try {
-            ImageUtils.bitmapToStagedImage(copy, maxWidth, jpegQuality)
+    /**
+     * Captures the current screen while excluding our assistant windows:
+     * - If the floating overlay pet is running, temporarily hides both pet & control bar for ~80ms
+     *   until SurfaceFlinger emits a clean frame without the overlay (zero black box!).
+     * - If called while MainActivity is in foreground (excludeMainActivity=true), briefly backgrounds
+     *   MainActivity so MediaProjection captures the underlying app/desktop instead of our own UI.
+     */
+    fun captureCurrentScreen(
+        maxWidth: Int = 1080,
+        jpegQuality: Int = 78,
+        excludeMainActivity: Boolean = true
+    ): StagedImage? {
+        val hidOverlay = OverlayPetService.isRunning
+        val hidMain = excludeMainActivity && MainActivity.isForeground && MainActivity.activeInstance != null
+        try {
+            if (hidOverlay) {
+                OverlayPetService.setTemporarilyHiddenForCapture(true)
+            }
+            if (hidMain) {
+                MainActivity.activeInstance?.moveToBackgroundForCapture()
+            }
+            if (hidOverlay || hidMain) {
+                val beforeSeq = frameSeq.get()
+                val minWaitMs = if (hidMain) 360L else 75L
+                val maxWaitMs = if (hidMain) 560L else 170L
+                val startMs = System.currentTimeMillis()
+                while (true) {
+                    val elapsed = System.currentTimeMillis() - startMs
+                    if (elapsed >= minWaitMs && frameSeq.get() > beforeSeq) break
+                    if (elapsed >= maxWaitMs) break
+                    try { Thread.sleep(15) } catch (_: Exception) { break }
+                }
+            }
+            val bmp = latestFrameRef.get() ?: return null
+            val copy = try { bmp.copy(Bitmap.Config.ARGB_8888, false) } catch (_: Exception) { return null }
+            return try {
+                ImageUtils.bitmapToStagedImage(copy, maxWidth, jpegQuality)
+            } finally {
+                copy.recycle()
+            }
         } finally {
-            copy.recycle()
+            if (hidOverlay) {
+                OverlayPetService.setTemporarilyHiddenForCapture(false)
+            }
+            if (hidMain) {
+                MainActivity.activeInstance?.bringBackAfterCapture()
+            }
         }
     }
 
@@ -214,6 +257,10 @@ class ScreenCaptureService : Service() {
                     lastSig = null
                     continue
                 }
+                if (MainActivity.isForeground) {
+                    lastStatus = "位於助理主畫面，暫停陪看截圖"
+                    continue
+                }
                 val now = System.currentTimeMillis()
                 if (now - lastReactMs < cfg.vision.watch_cooldown_seconds * 1000L) {
                     lastStatus = "陪看冷卻中"
@@ -229,7 +276,11 @@ class ScreenCaptureService : Service() {
         val app = HanserMobileApp.get()
         val cfg = app.configStore.config
         if (projection == null) return@withContext mapOf("reacted" to false, "reason" to "no_projection", "detail" to "請先授權螢幕擷取權限")
-        val shot = captureCurrentScreen(minOf(cfg.vision.max_width, 960), minOf(cfg.vision.jpeg_quality, 72))
+        val shot = captureCurrentScreen(
+            minOf(cfg.vision.max_width, 960),
+            minOf(cfg.vision.jpeg_quality, 72),
+            excludeMainActivity = force
+        )
             ?: return@withContext mapOf("reacted" to false, "reason" to "no_frame", "detail" to "尚未收到螢幕畫面")
 
         val sig = ImageUtils.computeGrayscaleSignature(shot.jpegBytes)

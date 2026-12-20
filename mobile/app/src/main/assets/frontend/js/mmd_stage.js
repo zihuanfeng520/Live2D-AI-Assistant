@@ -4,6 +4,7 @@ import { MMDLoader } from "/vendor/three/examples/jsm/loaders/MMDLoader.js";
 import { MMDAnimationHelper } from "/vendor/three/examples/jsm/animation/MMDAnimationHelper.js";
 import { OutlineEffect } from "/vendor/three/examples/jsm/effects/OutlineEffect.js";
 import { ANIME_OUTLINE_COLOR, applyTrue2DAnimeMaterials } from "/js/anime_shader.js";
+import { StarterAvatar } from "/js/starter_avatar.js";
 
 /**
  * Fullscreen composite shader for the MSAA linear-HDR offscreen buffer.
@@ -158,6 +159,8 @@ export class MMDStage {
 
     // Character & animation state
     this.mesh = null;
+    this.starterAvatar = null;
+    this.isStarterMode = false;
     this.helper = null;
     this.mixer = null;
     this.actions = new Map();
@@ -333,13 +336,21 @@ export class MMDStage {
    * the user clicked the character's head ('head'), body ('body'), or empty space (null).
    */
   hitTestCharacter(clientX, clientY) {
-    if (!this.mesh) return null;
+    if (!this.mesh && !this.isStarterMode) return null;
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
 
     this._rayNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     this._rayNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(this._rayNdc, this.camera);
+
+    if (this.isStarterMode && this.starterAvatar) {
+      const hits = this.raycaster.intersectObject(this.starterAvatar.root, true);
+      if (!hits || hits.length === 0) return null;
+      const zone = hits[0].object?.userData?.zone || (hits[0].point.y >= 9.5 ? "head" : "body");
+      this.starterAvatar.triggerReaction(zone);
+      return zone;
+    }
 
     const hits = this.raycaster.intersectObject(this.mesh, false);
     if (!hits || hits.length === 0) return null;
@@ -486,6 +497,34 @@ export class MMDStage {
   async loadModel(pmxUrl, vmdCatalog = [], onProgress = null, modelId = "") {
     const token = ++this._loadingToken;
     this.vmdCatalog = vmdCatalog;
+
+    // Built-in copyright-free 3D original Starter Avatar ("Lumi") for public distribution
+    if (!pmxUrl || pmxUrl === "builtin://starter_lumi" || modelId === "starter_lumi") {
+      if (this.mesh) {
+        this.scene.remove(this.mesh);
+        this._disposeMesh(this.mesh);
+        this.mesh = null;
+        this.helper = null;
+        this.mixer = null;
+        this._activeOneShot = null;
+        this._danceState = null;
+        this.actions.clear();
+        this.danceActions.clear();
+      }
+      if (!this.starterAvatar) {
+        this.starterAvatar = new StarterAvatar();
+        this.scene.add(this.starterAvatar.root);
+      }
+      this.starterAvatar.root.visible = true;
+      this.isStarterMode = true;
+      if (typeof onProgress === "function") onProgress(100);
+      return;
+    }
+
+    if (this.starterAvatar) {
+      this.starterAvatar.root.visible = false;
+    }
+    this.isStarterMode = false;
 
     const mesh = await new Promise((resolve, reject) => {
       this.mmdLoader.load(
@@ -783,6 +822,13 @@ export class MMDStage {
       ? emotionId
       : "neutral";
     this.currentEmotion = valid;
+    if (this.isStarterMode && this.starterAvatar) {
+      this.starterAvatar.setEmotion(valid);
+      if (typeof options.onComplete === "function") {
+        setTimeout(() => options.onComplete(), 900);
+      }
+      return;
+    }
     const motionMap = {
       neutral: "idle",
       shy: "shy",
@@ -1029,7 +1075,49 @@ export class MMDStage {
     this._updateCameraTransition();
     this.controls.update();
 
-    if (this.helper && this.mesh) {
+    if (this.isStarterMode && this.starterAvatar) {
+      // Update auto-blink, gaze, and real-time voice lip-sync on the original 3D Starter Avatar
+      let blinkVal = 0;
+      if (this.autoBlink) {
+        this._blinkTimer -= delta;
+        if (this._blinkTimer <= 0 && this._blinkPhase <= 0) this._blinkPhase = 0.001;
+        if (this._blinkPhase > 0) {
+          this._blinkPhase += delta * 6.2;
+          blinkVal = Math.sin(Math.min(1, this._blinkPhase) * Math.PI);
+          if (this._blinkPhase >= 1) {
+            this._blinkPhase = 0;
+            this._blinkTimer = 2.6 + Math.random() * 3.4;
+          }
+        }
+      }
+      const rect = this.canvas.getBoundingClientRect();
+      let targetYaw = 0;
+      let targetPitch = 0;
+      const cursorRecent = performance.now() - this._lastCursorMoveMs < 4500;
+      if (this.lookAtCursor && cursorRecent && rect.width > 0 && rect.height > 0 && this.cursorCssX > -1000) {
+        targetYaw = Math.max(-1, Math.min(1, ((this.cursorCssX - rect.left) / rect.width) * 2 - 1)) * 0.35;
+        targetPitch = Math.max(-1, Math.min(1, ((this.cursorCssY - rect.top) / rect.height) * 2 - 1)) * 0.22;
+      } else {
+        this._idleGazeTimer -= delta;
+        if (this._idleGazeTimer <= 0) {
+          this._idleGazeTimer = 3.2 + Math.random() * 3.8;
+          this._idleGazeYaw = (Math.random() - 0.5) * 0.24;
+          this._idleGazePitch = (Math.random() - 0.5) * 0.12;
+        }
+        targetYaw = this._idleGazeYaw;
+        targetPitch = this._idleGazePitch;
+      }
+      this._lookYaw += (targetYaw - this._lookYaw) * Math.min(1, delta * 5);
+      this._lookPitch += (targetPitch - this._lookPitch) * Math.min(1, delta * 5);
+      const mouthLevel = this.audioEngine ? this.audioEngine.getMouthOpenLevel(this.lipSyncGain) : 0;
+      this.starterAvatar.update(delta, {
+        yaw: this._lookYaw,
+        pitch: this._lookPitch,
+        mouthOpen: Math.min(1, mouthLevel * 1.1),
+        blink: blinkVal,
+        isSpeaking: Boolean(this.audioEngine && this.audioEngine.isPlaying),
+      });
+    } else if (this.helper && this.mesh) {
       this.helper.update(delta);
       this._applyProceduralMicroMotion(delta);
       this._applyCursorHeadLook(delta);
@@ -1054,7 +1142,7 @@ export class MMDStage {
       this.postMaterial.uniforms.uFeather.value = this.ghostFeather * dpr;
       this.renderer.setRenderTarget(this.renderTarget);
       this.renderer.clear(true, true, true);
-      if (this.enableOutline) {
+      if (this.enableOutline && !this.isStarterMode) {
         this.outlineEffect.render(this.scene, this.camera);
       } else {
         this.renderer.render(this.scene, this.camera);
@@ -1065,7 +1153,7 @@ export class MMDStage {
     } else {
       this.renderer.setRenderTarget(null);
       this.renderer.clear(true, true, true);
-      if (this.enableOutline) {
+      if (this.enableOutline && !this.isStarterMode) {
         this.outlineEffect.render(this.scene, this.camera);
       } else {
         this.renderer.render(this.scene, this.camera);

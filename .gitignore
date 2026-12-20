@@ -41,3 +41,6 @@ __pycache__/
 /desktop/idle_voices/
 /desktop/action/
 /mobile/app/src/main/assets/assets/
+/mobile/app/src/privateFull/
+/mobile/PrivateRelease/
+private_seed.json

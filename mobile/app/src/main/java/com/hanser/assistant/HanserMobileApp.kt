@@ -1,6 +1,9 @@
 package com.hanser.assistant
 
 import android.app.Application
+import android.content.Context
+import com.google.gson.Gson
+import com.google.gson.JsonObject
 import com.hanser.assistant.data.AssetCatalog
 import com.hanser.assistant.data.ConfigStore
 import com.hanser.assistant.data.MemoryStore
@@ -56,6 +59,7 @@ class HanserMobileApp : Application() {
         configStore = ConfigStore(this)
         memoryStore = MemoryStore(this)
         assetCatalog = AssetCatalog(this)
+        applyOptionalPrivateSeedOnce()
         aiService = AiService(secretVault)
         ttsService = TtsService(secretVault, assetCatalog)
 
@@ -84,6 +88,46 @@ class HanserMobileApp : Application() {
                 serverReady.completeExceptionally(e)
             }
         }
+    }
+
+    /**
+     * In private personal builds (src/privateFull/assets/private_seed.json, gitignored),
+     * seeds personal API keys & defaults once on first launch into hardware-encrypted SecretVault.
+     * Public GitHub builds do not contain this asset at all.
+     */
+    private fun applyOptionalPrivateSeedOnce() {
+        val prefs = getSharedPreferences("hanser_seed_state", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("private_seed_v1_applied", false)) return
+        val raw = try {
+            assets.open("private_seed.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } catch (_: Exception) {
+            return
+        }
+        try {
+            val obj = Gson().fromJson(raw, JsonObject::class.java) ?: return
+            val secretUpdates = LinkedHashMap<String, String?>()
+            obj.get("deepseek_api_key")?.asString?.trim()?.takeIf { it.isNotEmpty() }?.let { k ->
+                secretUpdates["deepseek_api_key"] = k
+            }
+            obj.get("fish_api_key")?.asString?.trim()?.takeIf { it.isNotEmpty() }?.let { k ->
+                secretUpdates["fish_api_key"] = k
+            }
+            if (secretUpdates.isNotEmpty()) {
+                secretVault.setMany(secretUpdates)
+            }
+            val cfg = configStore.config
+            obj.get("provider")?.asString?.trim()?.takeIf { it.isNotEmpty() }?.let { cfg.ai.provider = it }
+            obj.get("deepseek_model")?.asString?.trim()?.takeIf { it.isNotEmpty() }?.let { cfg.ai.deepseek_model = it }
+            obj.get("tts_mode")?.asString?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                cfg.tts.enabled = true
+                cfg.tts.mode = it
+            }
+            obj.get("fish_model")?.asString?.trim()?.takeIf { it.isNotEmpty() }?.let { cfg.tts.fish_model = it }
+            obj.get("fish_reference_id")?.asString?.trim()?.takeIf { it.isNotEmpty() }?.let { cfg.tts.fish_reference_id = it }
+            cfg.system.onboarding_completed = true
+            configStore.save(cfg)
+            prefs.edit().putBoolean("private_seed_v1_applied", true).apply()
+        } catch (_: Exception) {}
     }
 
     private fun findFreePort(preferred: Int): Int {

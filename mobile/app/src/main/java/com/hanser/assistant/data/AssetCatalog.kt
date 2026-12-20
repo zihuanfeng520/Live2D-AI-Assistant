@@ -130,6 +130,18 @@ class AssetCatalog(private val context: Context) {
                 "protected" to false
             )
         }
+        // Always provide built-in original copyright-free 3D starter avatar when no bundled PMX exists
+        if (models.isEmpty()) {
+            models["starter_lumi"] = mapOf(
+                "id" to "starter_lumi",
+                "name" to "Lumi（內建原創 3D 模擬角色・可匯入自訂 PMX）",
+                "url" to "builtin://starter_lumi",
+                "file" to "starter_lumi",
+                "size_label" to "內建原創",
+                "installed" to true,
+                "protected" to true
+            )
+        }
         return models.values.toList()
     }
 
@@ -190,14 +202,19 @@ class AssetCatalog(private val context: Context) {
 
         val hanserOutfits = listOf("hanserdress", "hansernormal", "hansertan").filter { it in pmxIds }.toMutableList()
         if (hanserOutfits.isEmpty() && pmxIds.isNotEmpty()) hanserOutfits.add(pmxIds.first())
+        val isStarterOnly = hanserOutfits.firstOrNull() == "starter_lumi"
         map["hanser"] = CharacterCard(
             id = "hanser",
-            name = "Hanser",
-            tagline = "活潑可愛、微傲嬌又暖心的虛擬歌手隨身夥伴",
-            model_id = hanserOutfits.firstOrNull() ?: "hanserdress",
+            name = if (isStarterOnly) "Lumi (模擬角色)" else "Hanser",
+            tagline = if (isStarterOnly) {
+                "內建原創防侵權 3D 模擬角色・可隨時於設定匯入自訂 .pmx/.zip 模型"
+            } else {
+                "活潑可愛、微傲嬌又暖心的虛擬歌手隨身夥伴"
+            },
+            model_id = hanserOutfits.firstOrNull() ?: "starter_lumi",
             outfit_ids = hanserOutfits,
             persona = PersonaProfile(
-                name = "Hanser",
+                name = if (isStarterOnly) "Lumi" else "Hanser",
                 user_nickname = "毛怪",
                 background = DEFAULT_HANSER_BG,
                 speaking_style = DEFAULT_HANSER_STYLE
@@ -206,6 +223,7 @@ class AssetCatalog(private val context: Context) {
                 ref_audio_path = "voice/ref.wav",
                 prompt_text = "大家好，我是你們最喜歡的 Hanser 喔！",
                 prompt_lang = "zh",
+                fish_reference_id = "4effce4b5d4e48d19d4ef2414629dd46",
                 idle_voices_dir = "idle_voices"
             ),
             builtin = true

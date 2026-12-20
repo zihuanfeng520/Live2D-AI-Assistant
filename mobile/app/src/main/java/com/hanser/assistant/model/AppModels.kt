@@ -62,7 +62,7 @@ data class TTSConfig(
     var text_lang: String = "zh",
     var fish_base_url: String = "https://api.fish.audio",
     var fish_model: String = "s3-pro-free",
-    var fish_reference_id: String = "",
+    var fish_reference_id: String = "4effce4b5d4e48d19d4ef2414629dd46",
     var fish_latency: String = "balanced",
     var siliconflow_base_url: String = "https://api.siliconflow.cn",
     var siliconflow_model: String = "FunAudioLLM/CosyVoice2-0.5B",

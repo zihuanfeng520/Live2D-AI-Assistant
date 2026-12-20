@@ -37,6 +37,16 @@ import java.io.File
 
 class MainActivity : AppCompatActivity(), MobileUiBridge {
 
+    companion object {
+        @Volatile
+        var isForeground: Boolean = false
+            private set
+
+        @Volatile
+        var activeInstance: MainActivity? = null
+            private set
+    }
+
     private lateinit var webView: WebView
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
@@ -297,8 +307,31 @@ class MainActivity : AppCompatActivity(), MobileUiBridge {
         }
     }
 
+    fun moveToBackgroundForCapture() {
+        runOnUiThread {
+            try { moveTaskToBack(true) } catch (_: Exception) {}
+        }
+    }
+
+    fun bringBackAfterCapture() {
+        runOnUiThread {
+            try {
+                val i = Intent(this, MainActivity::class.java).apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                    )
+                }
+                startActivity(i)
+            } catch (_: Exception) {}
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        isForeground = true
+        activeInstance = this
         val cfg = HanserMobileApp.get().configStore.config.stt
         if (cfg.enabled && cfg.hands_free_enabled && !VoiceCallService.isHandsFreeRunning) {
             syncHandsFreeService(true, cfg.background_voice_call)
@@ -307,6 +340,7 @@ class MainActivity : AppCompatActivity(), MobileUiBridge {
 
     override fun onPause() {
         super.onPause()
+        isForeground = false
         val cfg = HanserMobileApp.get().configStore.config.stt
         // Pause foreground-only hands-free VAD when app goes to background unless background voice-call mode is enabled
         if (VoiceCallService.isHandsFreeRunning && !cfg.background_voice_call) {
@@ -315,6 +349,8 @@ class MainActivity : AppCompatActivity(), MobileUiBridge {
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) activeInstance = null
+        isForeground = false
         val app = HanserMobileApp.get()
         if (app.server?.uiBridge === this) app.server?.uiBridge = null
         scope.cancel()

@@ -13,7 +13,9 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
@@ -35,6 +37,8 @@ import com.hanser.assistant.HanserMobileApp
 import com.hanser.assistant.MainActivity
 import com.hanser.assistant.R
 import org.json.JSONObject
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * Floating Transparent 3D Desktop Pet Overlay (Dual-Window Architecture):
@@ -56,6 +60,34 @@ class OverlayPetService : Service() {
         @Volatile
         var isRunning: Boolean = false
             private set
+
+        @Volatile
+        var instance: OverlayPetService? = null
+            private set
+
+        /**
+         * Temporarily hides both the 3D pet window and floating control bar on the main thread
+         * so MediaProjection captures ONLY the underlying app/game without the assistant.
+         */
+        fun setTemporarilyHiddenForCapture(hidden: Boolean) {
+            val svc = instance ?: return
+            val vis = if (hidden) View.INVISIBLE else View.VISIBLE
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                svc.petContainer?.visibility = vis
+                svc.controlContainer?.visibility = vis
+                return
+            }
+            val latch = CountDownLatch(1)
+            Handler(Looper.getMainLooper()).post {
+                try {
+                    svc.petContainer?.visibility = vis
+                    svc.controlContainer?.visibility = vis
+                } finally {
+                    latch.countDown()
+                }
+            }
+            try { latch.await(150, TimeUnit.MILLISECONDS) } catch (_: Exception) {}
+        }
     }
 
     private lateinit var windowManager: WindowManager
@@ -79,6 +111,7 @@ class OverlayPetService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         createChannel()
     }
@@ -261,6 +294,25 @@ class OverlayPetService : Service() {
         val chatBtn = pillBtn("對話") { setChatInputOpen(!isChatInputOpen) }
         chatBtnView = chatBtn
 
+        val shotBtn = pillBtn("看圖") {
+            setChatInputOpen(false)
+            if (ScreenCaptureService.isReady) {
+                val prompt = HanserMobileApp.get().configStore.config.vision.default_f2_prompt
+                val quoted = JSONObject.quote(prompt)
+                webView?.post {
+                    webView?.evaluateJavascript(
+                        "if(window.sendOverlayVisionChat){window.sendOverlayVisionChat($quoted);}",
+                        null
+                    )
+                }
+            } else {
+                val i = Intent(this, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                }
+                startActivity(i)
+            }
+        }
+
         val lockBtn = pillBtn("穿透") { setPassThroughLocked(!isPassThroughLocked) }
         lockBtnView = lockBtn
 
@@ -276,6 +328,7 @@ class OverlayPetService : Service() {
 
         bar.addView(dragGrip)
         bar.addView(chatBtn)
+        bar.addView(shotBtn)
         bar.addView(lockBtn)
         bar.addView(openAppBtn)
         bar.addView(closeBtn)
@@ -428,6 +481,7 @@ class OverlayPetService : Service() {
         controlContainer = null
         petContainer = null
         isRunning = false
+        if (instance === this) instance = null
         HanserMobileApp.get().server?.broadcast("overlay_changed", mapOf("running" to false, "locked" to false))
         super.onDestroy()
     }

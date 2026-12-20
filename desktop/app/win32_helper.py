@@ -26,6 +26,11 @@ SWP_NOSIZE = 0x0001
 SWP_NOMOVE = 0x0002
 SWP_NOACTIVATE = 0x0010
 
+WDA_NONE = 0x00000000
+WDA_EXCLUDEFROMCAPTURE = 0x00000011
+
+_ASSISTANT_HWND: int = 0
+
 VK_CONTROL = 0x11
 VK_F1 = 0x70
 VK_F2 = 0x71
@@ -108,6 +113,32 @@ class _MONITORINFO(ctypes.Structure):
         ("rcWork", wintypes.RECT),
         ("dwFlags", wintypes.DWORD),
     ]
+
+
+def register_assistant_hwnd(hwnd: int) -> None:
+    """Registers the desktop assistant main HWND so screen captures can exclude it cleanly."""
+    global _ASSISTANT_HWND
+    _ASSISTANT_HWND = int(hwnd or 0)
+
+
+def get_assistant_hwnd() -> int:
+    return _ASSISTANT_HWND
+
+
+def set_window_exclude_from_capture(hwnd: int, exclude: bool) -> bool:
+    """
+    Uses Windows 10 (2004+) / Windows 11 SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)
+    so our own assistant window is invisible to screen capture without flickering on screen.
+    """
+    if sys.platform != "win32" or not hwnd:
+        return False
+    try:
+        flag = WDA_EXCLUDEFROMCAPTURE if exclude else WDA_NONE
+        res = ctypes.windll.user32.SetWindowDisplayAffinity(wintypes.HWND(hwnd), wintypes.DWORD(flag))
+        return bool(res)
+    except Exception as exc:
+        logger.debug("set_window_exclude_from_capture failed: %s", exc)
+        return False
 
 
 def set_window_topmost(hwnd: int, topmost: bool) -> bool:

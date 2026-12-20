@@ -93,7 +93,7 @@ class TTSConfig(BaseModel):
     # Fish Audio (Cloud Zero-Shot Cloning & Ultra-Low Latency)
     fish_base_url: str = "https://api.fish.audio"
     fish_model: str = "s3-pro-free"
-    fish_reference_id: str = ""
+    fish_reference_id: str = "4effce4b5d4e48d19d4ef2414629dd46"
     fish_latency: Literal["balanced", "normal"] = "balanced"
 
     # SiliconFlow (CosyVoice 2 - Mainland China Direct + Alipay/WeChat)

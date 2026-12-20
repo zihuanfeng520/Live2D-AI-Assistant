@@ -25,6 +25,7 @@ from app.win32_helper import (
     is_ctrl_pressed,
     is_fullscreen_app_active,
     parse_hotkey_string,
+    register_assistant_hwnd,
     register_global_hotkey,
     set_window_click_through,
     set_window_topmost,
@@ -264,6 +265,7 @@ class HanserDesktopWindow(QMainWindow):
         hwnd = int(self.winId())
         if not hwnd:
             return
+        register_assistant_hwnd(hwnd)
         want_topmost = True if self._desktop_mode else self._always_on_top
         set_window_topmost(hwnd, want_topmost)
         if not self._desktop_mode:
