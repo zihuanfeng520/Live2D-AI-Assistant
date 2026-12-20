@@ -11,8 +11,8 @@ import * as THREE from '/vendor/three/build/three.module.js';
  */
 
 export const ANIME_2D_PRESETS = {
-  face:  { shTint: [0.97, 0.85, 0.86], litTint: [1.00, 0.96, 0.96], emit: 1.06, floor: 0.76, edge0: 0.05, edge1: 0.36, hairRim: 0.00 },
-  skin:  { shTint: [0.95, 0.82, 0.83], litTint: [1.00, 0.96, 0.96], emit: 1.05, floor: 0.32, edge0: 0.10, edge1: 0.40, hairRim: 0.00 },
+  face:  { shTint: [0.97, 0.86, 0.87], litTint: [1.00, 0.97, 0.97], emit: 1.05, floor: 0.76, edge0: 0.05, edge1: 0.38, hairRim: 0.00 },
+  skin:  { shTint: [0.97, 0.86, 0.87], litTint: [1.00, 0.97, 0.97], emit: 1.05, floor: 0.72, edge0: 0.05, edge1: 0.40, hairRim: 0.00 },
   hair:  { shTint: [0.85, 0.79, 0.88], litTint: [1.00, 0.98, 0.99], emit: 1.10, floor: 0.00, edge0: 0.18, edge1: 0.44, hairRim: 0.14 },
   metal: { shTint: [0.78, 0.80, 0.90], litTint: [1.00, 1.00, 1.00], emit: 1.14, floor: 0.00, edge0: 0.18, edge1: 0.44, hairRim: 0.24 },
   cloth: { shTint: [0.87, 0.89, 0.97], litTint: [1.00, 1.00, 1.00], emit: 1.04, floor: 0.00, edge0: 0.18, edge1: 0.46, hairRim: 0.00 },
@@ -45,13 +45,19 @@ export function classifyPMXMaterial(mat) {
     name.includes("口腔") ||
     name.includes("舌") ||
     name.includes("牙") ||
+    name.includes("齒") ||
+    name === "口" ||
+    name === "目" ||
+    name === "白目" ||
+    name === "目光" ||
+    name === "目影" ||
     name.includes("表情")
   ) {
     return "eye";
   }
 
   // Face skin
-  if (name === "face" || name === "脸" || name === "顔" || name.includes("脸") || name.includes("face")) {
+  if (name === "face" || name === "脸" || name === "顔" || name === "顏" || name.includes("脸") || name.includes("顔") || name.includes("顏") || name.includes("face")) {
     return "face";
   }
 
@@ -61,6 +67,7 @@ export function classifyPMXMaterial(mat) {
     name.includes("身体") ||
     name.includes("皮肤") ||
     name.includes("肌") ||
+    name === "軀" ||
     tex.includes("body.png")
   ) {
     return "skin";
@@ -116,7 +123,10 @@ export function createTrue2DAnimeMaterial(srcMat, category = "cloth", opts = {})
     opacity,
     alphaTest: opts.alphaTest !== undefined ? opts.alphaTest : (srcMat.alphaTest || (category === "eye" ? 0.08 : 0.0)),
     depthWrite: opts.depthWrite !== undefined ? opts.depthWrite : !isTransparent,
-    side: THREE.DoubleSide,
+    side: opts.side !== undefined ? opts.side : THREE.DoubleSide,
+    polygonOffset: Boolean(opts.polygonOffset),
+    polygonOffsetFactor: opts.polygonOffsetFactor ?? 0,
+    polygonOffsetUnits: opts.polygonOffsetUnits ?? 0,
   });
 
   // Preserve MMD metadata for diagnostics
@@ -243,11 +253,28 @@ export function applyTrue2DAnimeMaterials(mesh, modelId = "") {
       return hiddenMat;
     }
 
-    // Hide full-opacity non-transparent expression overlay meshes (e.g. wolf 表情 / hansernormal 表情材质-置底)
-    if ((name.includes("表情") || name.includes("eyeshadow")) && srcMat.opacity >= 0.99) {
+    // Hide full-opacity non-transparent expression overlay meshes (e.g. wolf 表情 / hansernormal 表情材质-置底 / wolf999 biaoq)
+    if ((name.includes("表情") || name.includes("eyeshadow") || name === "biaoq") && srcMat.opacity >= 0.99) {
       const hiddenMat = new THREE.MeshBasicMaterial({ visible: false, opacity: 0, transparent: true });
       hiddenMat.userData.outlineParameters = { visible: false };
       return hiddenMat;
+    }
+
+    // Sheer chiffon shawl over bare shoulders/chest (e.g. hanserdress shawl):
+    // Keep front-facing only with delicate opacity & depth bias so it never double-blends
+    // chalky white patches or z-fights against the skin underneath.
+    if (name.includes("shawl")) {
+      return createTrue2DAnimeMaterial(srcMat, "cloth", {
+        forceTransparent: true,
+        opacityOverride: 0.14,
+        depthWrite: false,
+        skipOutline: true,
+        alphaTest: 0.0,
+        side: THREE.FrontSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
     }
 
     // Monocle / glasses lens -> clean sheer glass, no outline
@@ -261,8 +288,8 @@ export function applyTrue2DAnimeMaterials(mesh, modelId = "") {
       });
     }
 
-    // Translucent blush/shadow/shawl/hair-shadow layers -> skip outline & depthWrite
-    if (name.includes("eyeshadow") || name.includes("发影") || name.includes("shawl") || name.includes("眼睛1")) {
+    // Translucent blush/shadow/hair-shadow layers -> skip outline & depthWrite
+    if (name.includes("eyeshadow") || name.includes("发影") || name.includes("眼睛1") || name === "目影") {
       return createTrue2DAnimeMaterial(srcMat, name.includes("发影") ? "hair" : "eye", {
         forceTransparent: true,
         depthWrite: false,

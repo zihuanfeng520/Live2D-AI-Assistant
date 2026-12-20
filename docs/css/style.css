@@ -367,6 +367,7 @@ html, body {
 
 #chat-input {
   flex: 1;
+  min-width: 0;
   min-height: 38px;
   max-height: 110px;
   padding: 8px 10px;
@@ -379,7 +380,12 @@ html, body {
   outline: none;
   font-family: inherit;
 }
-#chat-input::placeholder { color: rgba(183, 177, 200, 0.7); }
+#chat-input::placeholder {
+  color: rgba(183, 177, 200, 0.7);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 .send-btn {
   display: inline-flex;

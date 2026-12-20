@@ -20,10 +20,13 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -31,12 +34,15 @@ import androidx.core.app.NotificationCompat
 import com.hanser.assistant.HanserMobileApp
 import com.hanser.assistant.MainActivity
 import com.hanser.assistant.R
+import org.json.JSONObject
 
 /**
- * Floating Transparent 3D Desktop Pet Overlay (Dual-Mode Option A).
- * Hosts a compact transparent hardware-accelerated WebView over other apps,
- * with smooth drag repositioning, one-tap lock pass-through (+ tiny unlock handle),
- * quick screen capture, expand back to full App, and clean one-tap close.
+ * Floating Transparent 3D Desktop Pet Overlay (Dual-Window Architecture):
+ * - Window 1 (petContainer): Transparent 3D MMD WebView + speech subtitle bubble.
+ *   When click-through ("穿透") is enabled, ONLY this window receives FLAG_NOT_TOUCHABLE.
+ * - Window 2 (controlContainer): Compact floating control pill ("拖曳 / 對話 / 穿透 / 展開 / 關")
+ *   + expandable native mini chat input bar. NEVER receives FLAG_NOT_TOUCHABLE so every control
+ *   button stays 100% clickable and draggable even while the 3D pet is click-through!
  */
 class OverlayPetService : Service() {
 
@@ -53,11 +59,21 @@ class OverlayPetService : Service() {
     }
 
     private lateinit var windowManager: WindowManager
-    private var rootView: FrameLayout? = null
+    private var petContainer: FrameLayout? = null
+    private var petParams: WindowManager.LayoutParams? = null
     private var webView: WebView? = null
-    private var layoutParams: WindowManager.LayoutParams? = null
-    private var unlockHandleView: View? = null
+
+    private var controlContainer: LinearLayout? = null
+    private var controlParams: WindowManager.LayoutParams? = null
+    private var lockBtnView: TextView? = null
+    private var chatBtnView: TextView? = null
+    private var chatInputRow: LinearLayout? = null
+    private var chatEditText: EditText? = null
+
     private var isPassThroughLocked = false
+    private var isChatInputOpen = false
+    private var petWidthPx = 0
+    private var barOffsetYPx = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -88,8 +104,8 @@ class OverlayPetService : Service() {
             startForeground(NOTIF_ID, notif)
         }
 
-        if (rootView == null) {
-            createOverlayWindow()
+        if (petContainer == null) {
+            createOverlayWindows()
         }
         isRunning = true
         HanserMobileApp.get().server?.broadcast("overlay_changed", mapOf("running" to true, "locked" to isPassThroughLocked))
@@ -99,26 +115,42 @@ class OverlayPetService : Service() {
     private fun dp(v: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
 
-    @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
-    private fun createOverlayWindow() {
-        val cfg = HanserMobileApp.get().configStore.config
-        val wPx = dp(cfg.window.overlay_size_dp.coerceIn(150, 320))
-        val hPx = dp((cfg.window.overlay_size_dp.coerceIn(150, 320) * 1.45).toInt())
+    private fun pillBg(fillColor: Int, strokeColor: Int = Color.TRANSPARENT, radiusDp: Int = 10): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(fillColor)
+            cornerRadius = dp(radiusDp).toFloat()
+            if (strokeColor != Color.TRANSPARENT) {
+                setStroke(dp(1), strokeColor)
+            }
+        }
+    }
 
-        val lp = WindowManager.LayoutParams(
-            wPx,
-            hPx,
+    @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
+    private fun createOverlayWindows() {
+        val cfg = HanserMobileApp.get().configStore.config
+        val sizeDp = cfg.window.overlay_size_dp.coerceIn(150, 320)
+        petWidthPx = dp(sizeDp)
+        val petHeightPx = dp((sizeDp * 1.42).toInt())
+        barOffsetYPx = dp(34)
+
+        val initX = dp(24)
+        val initY = dp(110)
+
+        // --- Window 1: 3D Transparent Pet WebView (can become click-through independently) ---
+        val pLp = WindowManager.LayoutParams(
+            petWidthPx,
+            petHeightPx,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(24)
-            y = dp(120)
+            x = initX
+            y = initY + barOffsetYPx
         }
-        layoutParams = lp
+        petParams = pLp
 
-        val container = FrameLayout(this).apply {
+        val pContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
         }
 
@@ -134,31 +166,62 @@ class OverlayPetService : Service() {
         }
         val port = HanserMobileApp.get().serverPort
         wv.loadUrl("http://127.0.0.1:$port/?overlay=1")
-        container.addView(wv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        pContainer.addView(
+            wv,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        )
+        petContainer = pContainer
+        webView = wv
 
-        // Compact floating mini control bar on top of the pet (drag handle, lock, expand, close)
+        // --- Window 2: Always-Touchable Control Bar + Expandable Mini Chat Input ---
+        val cLp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = initX
+            y = initY
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
+        }
+        controlParams = cLp
+
+        val cRoot = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setBackgroundColor(Color.TRANSPARENT)
+            setOnTouchListener { _, ev ->
+                if (ev.action == MotionEvent.ACTION_OUTSIDE && isChatInputOpen) {
+                    setChatInputOpen(false)
+                }
+                false
+            }
+        }
+
+        // Top pill bar
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(6), dp(3), dp(6), dp(3))
-            background = GradientDrawable().apply {
-                setColor(Color.argb(185, 22, 17, 36))
-                cornerRadius = dp(16).toFloat()
-                setStroke(dp(1), Color.argb(110, 255, 111, 165))
-            }
+            background = pillBg(
+                fillColor = Color.argb(205, 22, 17, 36),
+                strokeColor = Color.argb(120, 255, 111, 165),
+                radiusDp = 16
+            )
         }
 
         fun pillBtn(label: String, bgColor: Int = Color.TRANSPARENT, onClick: (() -> Unit)? = null): TextView {
             return TextView(this).apply {
                 text = label
-                textSize = 11f
+                textSize = 11.5f
                 setTextColor(Color.WHITE)
-                setPadding(dp(7), dp(2), dp(7), dp(2))
+                setPadding(dp(7), dp(3), dp(7), dp(3))
                 if (bgColor != Color.TRANSPARENT) {
-                    background = GradientDrawable().apply {
-                        setColor(bgColor)
-                        cornerRadius = dp(10).toFloat()
-                    }
+                    background = pillBg(bgColor, radiusDp = 10)
                 }
                 if (onClick != null) setOnClickListener { onClick() }
             }
@@ -174,110 +237,196 @@ class OverlayPetService : Service() {
                 MotionEvent.ACTION_DOWN -> {
                     downRawX = ev.rawX
                     downRawY = ev.rawY
-                    startX = lp.x
-                    startY = lp.y
+                    startX = cLp.x
+                    startY = cLp.y
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    lp.x = startX + (ev.rawX - downRawX).toInt()
-                    lp.y = startY + (ev.rawY - downRawY).toInt()
-                    windowManager.updateViewLayout(container, lp)
+                    val nx = startX + (ev.rawX - downRawX).toInt()
+                    val ny = startY + (ev.rawY - downRawY).toInt()
+                    cLp.x = nx
+                    cLp.y = ny
+                    pLp.x = nx
+                    pLp.y = ny + barOffsetYPx
+                    try {
+                        windowManager.updateViewLayout(cRoot, cLp)
+                        windowManager.updateViewLayout(pContainer, pLp)
+                    } catch (_: Exception) {}
                     true
                 }
                 else -> false
             }
         }
 
-        val lockBtn = pillBtn("穿透") { setPassThroughLocked(true) }
+        val chatBtn = pillBtn("對話") { setChatInputOpen(!isChatInputOpen) }
+        chatBtnView = chatBtn
+
+        val lockBtn = pillBtn("穿透") { setPassThroughLocked(!isPassThroughLocked) }
+        lockBtnView = lockBtn
+
         val openAppBtn = pillBtn("展開") {
+            setChatInputOpen(false)
             val i = Intent(this, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             }
             startActivity(i)
         }
-        val closeBtn = pillBtn("關", Color.argb(140, 220, 60, 100)) { stopSelf() }
+
+        val closeBtn = pillBtn("關", Color.argb(150, 220, 60, 100)) { stopSelf() }
 
         bar.addView(dragGrip)
+        bar.addView(chatBtn)
         bar.addView(lockBtn)
         bar.addView(openAppBtn)
         bar.addView(closeBtn)
+        cRoot.addView(bar)
 
-        val barLp = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.CENTER_HORIZONTAL
-        ).apply { topMargin = dp(2) }
-        container.addView(bar, barLp)
+        // Expandable mini chat input bar (hidden until user taps "對話")
+        val inputRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding(dp(7), dp(5), dp(7), dp(5))
+            background = pillBg(
+                fillColor = Color.argb(232, 20, 16, 34),
+                strokeColor = Color.argb(150, 255, 111, 165),
+                radiusDp = 14
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                dp(250),
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(5)
+            }
+        }
 
-        rootView = container
-        webView = wv
-        windowManager.addView(container, lp)
+        val edit = EditText(this).apply {
+            hint = "輸入訊息聊聊…"
+            setHintTextColor(Color.argb(160, 190, 184, 210))
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            setSingleLine(true)
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            setPadding(dp(8), dp(5), dp(8), dp(5))
+            background = pillBg(Color.argb(40, 255, 255, 255), radiusDp = 9)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEND) {
+                    sendOverlayMessage()
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        chatEditText = edit
+
+        val sendBtn = TextView(this).apply {
+            text = "送出"
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = pillBg(Color.argb(235, 255, 96, 152), radiusDp = 9)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = dp(6)
+            }
+            setOnClickListener { sendOverlayMessage() }
+        }
+
+        inputRow.addView(edit)
+        inputRow.addView(sendBtn)
+        chatInputRow = inputRow
+        cRoot.addView(inputRow)
+
+        controlContainer = cRoot
+
+        // Add pet window first, then control bar window above it in Z-order
+        windowManager.addView(pContainer, pLp)
+        windowManager.addView(cRoot, cLp)
+    }
+
+    private fun setChatInputOpen(open: Boolean) {
+        val cRoot = controlContainer ?: return
+        val cLp = controlParams ?: return
+        val row = chatInputRow ?: return
+        val edit = chatEditText ?: return
+        isChatInputOpen = open
+
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        if (open) {
+            row.visibility = View.VISIBLE
+            chatBtnView?.background = pillBg(Color.argb(195, 255, 111, 165), radiusDp = 10)
+            cLp.flags = cLp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+            try { windowManager.updateViewLayout(cRoot, cLp) } catch (_: Exception) {}
+            edit.requestFocus()
+            edit.postDelayed({
+                try { imm.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT) } catch (_: Exception) {}
+            }, 80)
+        } else {
+            try { imm.hideSoftInputFromWindow(edit.windowToken, 0) } catch (_: Exception) {}
+            row.visibility = View.GONE
+            chatBtnView?.background = null
+            cLp.flags = cLp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            try { windowManager.updateViewLayout(cRoot, cLp) } catch (_: Exception) {}
+        }
+    }
+
+    private fun sendOverlayMessage() {
+        val edit = chatEditText ?: return
+        val msg = edit.text?.toString()?.trim().orEmpty()
+        if (msg.isEmpty()) {
+            setChatInputOpen(false)
+            return
+        }
+        edit.setText("")
+        setChatInputOpen(false)
+        val quoted = JSONObject.quote(msg)
+        webView?.post {
+            webView?.evaluateJavascript(
+                "if(window.sendOverlayChat){window.sendOverlayChat($quoted);}",
+                null
+            )
+        }
     }
 
     private fun setPassThroughLocked(locked: Boolean) {
-        val rv = rootView ?: return
-        val lp = layoutParams ?: return
+        val pRoot = petContainer ?: return
+        val pLp = petParams ?: return
         isPassThroughLocked = locked
         if (locked) {
-            lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            windowManager.updateViewLayout(rv, lp)
-            showUnlockPill()
+            pLp.flags = pLp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            lockBtnView?.text = "已穿透"
+            lockBtnView?.background = pillBg(Color.argb(205, 255, 111, 165), radiusDp = 10)
         } else {
-            lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-            windowManager.updateViewLayout(rv, lp)
-            removeUnlockPill()
+            pLp.flags = pLp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            lockBtnView?.text = "穿透"
+            lockBtnView?.background = null
         }
+        try {
+            windowManager.updateViewLayout(pRoot, pLp)
+        } catch (_: Exception) {}
         HanserMobileApp.get().server?.broadcast("overlay_changed", mapOf("running" to true, "locked" to locked))
     }
 
-    private fun showUnlockPill() {
-        if (unlockHandleView != null) return
-        val pill = TextView(this).apply {
-            text = "解鎖桌寵"
-            textSize = 11f
-            setTextColor(Color.WHITE)
-            setPadding(dp(10), dp(5), dp(10), dp(5))
-            background = GradientDrawable().apply {
-                setColor(Color.argb(195, 255, 111, 165))
-                cornerRadius = dp(18).toFloat()
-            }
-            setOnClickListener { setPassThroughLocked(false) }
-        }
-        val lp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.END
-            x = dp(12)
-            y = dp(90)
-        }
-        unlockHandleView = pill
-        windowManager.addView(pill, lp)
-    }
-
-    private fun removeUnlockPill() {
-        unlockHandleView?.let {
-            try { windowManager.removeView(it) } catch (_: Exception) {}
-        }
-        unlockHandleView = null
-    }
-
     override fun onDestroy() {
-        removeUnlockPill()
         webView?.let {
             try {
                 it.stopLoading()
                 it.destroy()
             } catch (_: Exception) {}
         }
-        rootView?.let {
+        controlContainer?.let {
+            try { windowManager.removeView(it) } catch (_: Exception) {}
+        }
+        petContainer?.let {
             try { windowManager.removeView(it) } catch (_: Exception) {}
         }
         webView = null
-        rootView = null
+        controlContainer = null
+        petContainer = null
         isRunning = false
         HanserMobileApp.get().server?.broadcast("overlay_changed", mapOf("running" to false, "locked" to false))
         super.onDestroy()
@@ -306,7 +455,7 @@ class OverlayPetService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("Hanser 懸浮桌寵運行中")
-            .setContentText("點擊回到主介面，或於通知列切換穿透／收起。")
+            .setContentText("點擊回到主介面，或於懸浮列點「對話／穿透／收起」。")
             .setOngoing(true)
             .setContentIntent(openPi)
             .addAction(0, "切換穿透", lockPi)

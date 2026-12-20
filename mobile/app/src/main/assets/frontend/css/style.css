@@ -334,17 +334,17 @@ body.desktop-mode .top-bar:hover {
   position: absolute;
   left: 14px;
   right: 14px;
-  bottom: 84px;
+  bottom: var(--dock-clearance, 98px);
   max-width: 560px;
   margin: 0 auto;
-  background: rgba(20, 18, 32, 0.84);
+  background: rgba(20, 18, 32, 0.88);
   border: 1px solid rgba(255, 111, 165, 0.35);
   border-radius: 16px;
   padding: 10px 14px;
   backdrop-filter: blur(12px);
   box-shadow: var(--shadow);
-  z-index: 22;
-  transition: opacity 0.25s ease, transform 0.25s ease;
+  z-index: 28;
+  transition: opacity 0.25s ease, transform 0.25s ease, bottom 0.16s ease;
 }
 
 .speech-bubble-header {
@@ -443,6 +443,7 @@ body.desktop-mode .top-bar:hover {
 
 #chat-input {
   flex: 1;
+  min-width: 0;
   min-height: 36px;
   max-height: 92px;
   resize: none;
@@ -452,11 +453,18 @@ body.desktop-mode .top-bar:hover {
   background: rgba(255, 255, 255, 0.07);
   color: var(--text-main);
   font-family: inherit;
-  font-size: 12.5px;
-  line-height: 1.45;
+  font-size: 13px;
+  line-height: 1.4;
   padding: 8px 10px;
   outline: none;
   user-select: text;
+}
+
+#chat-input::placeholder {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: rgba(183, 177, 200, 0.72);
 }
 
 #chat-input:focus {
@@ -1590,7 +1598,16 @@ body.mobile-app .top-bar {
 }
 
 body.mobile-app .chat-dock {
-  padding-bottom: max(10px, env(safe-area-inset-bottom));
+  bottom: max(12px, env(safe-area-inset-bottom));
+  padding: 8px 9px;
+}
+
+body.mobile-app .chat-input-row {
+  gap: 5px;
+}
+
+body.mobile-app .send-btn {
+  padding: 0 12px;
 }
 
 body.mobile-app .icon-btn,

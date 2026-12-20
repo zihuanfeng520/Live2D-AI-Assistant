@@ -59,16 +59,22 @@ void main() {
 
 const EMOTION_MORPH_PRESETS = {
   neutral: {},
-  shy: { "笑い": 0.35, "困る": 0.45, "ω": 0.3, "下瞼上げ": 0.4 },
-  confident: { "にやり": 0.65, "笑い": 0.45, "ウィンク": 0.25, "happy": 0.5 },
-  impatient: { "じと目": 0.78, "怒り": 0.45, "怒り目": 0.45, "口角下げ": 0.5, "despise": 0.6 },
+  shy: { "笑い": 0.32, "困る": 0.45, "ω": 0.3, "下瞼上げ": 0.35 },
+  confident: { "にやり": 0.65, "ウィンク": 0.65, "happy": 0.5 },
+  impatient: { "じと目": 0.72, "怒り": 0.45, "怒り目": 0.45, "口角下げ": 0.5, "despise": 0.6 },
   thinking: { "困る": 0.35, "じと目": 0.25, "curious": 0.55, "上": 0.2 },
-  stretching: { "なごみ": 0.55, "笑い": 0.4, "ω": 0.25 },
+  stretching: { "なごみ": 0.65, "ω": 0.25 },
   surprised: { "びっくり": 0.78, "びっくり1": 0.7, "瞳小": 0.25, "お": 0.35 },
-  present: { "笑い": 0.4, "happy": 0.45 },
-  guard: { "困る": 0.45, "笑い": 0.25 },
-  hair_flip: { "にやり": 0.45, "笑い": 0.35 },
+  present: { "笑い": 0.35, "happy": 0.45 },
+  guard: { "困る": 0.45, "笑い": 0.22 },
+  hair_flip: { "にやり": 0.45, "笑い": 0.28 },
 };
+
+// Mutually-exclusive eye-closing morph groups (prevents blink + smile/wink/VMD stacking past 100% and clipping eyelashes!)
+const EYE_CLOSE_BOTH = ["まばたき", "笑い", "笑い1", "笑い2", "なごみ", "なごみ_2", "はぅ", "強くつむる"];
+const EYE_CLOSE_LEFT = ["まばたき左", "ウィンク", "ウィンク２", "なごみ左"];
+const EYE_CLOSE_RIGHT = ["まばたき右", "ウィンク右", "ウィンク２右", "ｳｨﾝｸ２右", "なごみ右"];
+const MAX_COMBINED_EYE_CLOSE = 0.94;
 
 const MOUTH_MORPH_CANDIDATES = ["あ", "あ2", "あ２", "い", "う", "え", "お", "ワ", "□"];
 const BLINK_MORPH_CANDIDATES = ["まばたき", "ウィンク２"];
@@ -827,18 +833,78 @@ export class MMDStage {
     }
 
     if (this.autoBlink && this.blinkIndex >= 0) {
+      // Measure non-blink eye closure (e.g. 笑い / なごみ / ウィンク / VMD smile) so autoBlink never stacks on top
+      let nonBlinkLeft = 0;
+      let nonBlinkRight = 0;
+      for (const k of EYE_CLOSE_BOTH) {
+        const idx = dict[k];
+        if (idx !== undefined && idx !== this.blinkIndex) {
+          const v = Math.max(0, inf[idx] || 0);
+          nonBlinkLeft += v;
+          nonBlinkRight += v;
+        }
+      }
+      for (const k of EYE_CLOSE_LEFT) {
+        const idx = dict[k];
+        if (idx !== undefined && idx !== this.blinkIndex) nonBlinkLeft += Math.max(0, inf[idx] || 0);
+      }
+      for (const k of EYE_CLOSE_RIGHT) {
+        const idx = dict[k];
+        if (idx !== undefined && idx !== this.blinkIndex) nonBlinkRight += Math.max(0, inf[idx] || 0);
+      }
+      const otherEyeLoad = Math.max(nonBlinkLeft, nonBlinkRight);
+
       this._blinkTimer -= delta;
       if (this._blinkTimer <= 0 && this._blinkPhase <= 0) {
-        this._blinkPhase = 0.001;
+        if (otherEyeLoad > 0.22) {
+          this._blinkTimer = 0.8 + Math.random() * 1.2;
+        } else {
+          this._blinkPhase = 0.001;
+        }
       }
       if (this._blinkPhase > 0) {
         this._blinkPhase += delta * 6.2;
-        const blinkVal = Math.sin(Math.min(1, this._blinkPhase) * Math.PI);
+        const maxSafeBlink = Math.max(0, MAX_COMBINED_EYE_CLOSE - otherEyeLoad);
+        const blinkVal = Math.sin(Math.min(1, this._blinkPhase) * Math.PI) * maxSafeBlink;
         inf[this.blinkIndex] = Math.max(inf[this.blinkIndex], blinkVal);
         if (this._blinkPhase >= 1) {
           this._blinkPhase = 0;
           this._blinkTimer = 2.6 + Math.random() * 3.4;
         }
+      }
+    }
+
+    // Hard safety clamp: prevent VMD blink + emotion smile/wink/crossfade from ever summing > MAX_COMBINED_EYE_CLOSE
+    let leftEyeTotal = 0;
+    let rightEyeTotal = 0;
+    const activeEyeIndices = new Set();
+    for (const k of EYE_CLOSE_BOTH) {
+      const idx = dict[k];
+      if (idx !== undefined && inf[idx] > 0.001) {
+        leftEyeTotal += inf[idx];
+        rightEyeTotal += inf[idx];
+        activeEyeIndices.add(idx);
+      }
+    }
+    for (const k of EYE_CLOSE_LEFT) {
+      const idx = dict[k];
+      if (idx !== undefined && inf[idx] > 0.001) {
+        leftEyeTotal += inf[idx];
+        activeEyeIndices.add(idx);
+      }
+    }
+    for (const k of EYE_CLOSE_RIGHT) {
+      const idx = dict[k];
+      if (idx !== undefined && inf[idx] > 0.001) {
+        rightEyeTotal += inf[idx];
+        activeEyeIndices.add(idx);
+      }
+    }
+    const peakEyeClose = Math.max(leftEyeTotal, rightEyeTotal);
+    if (peakEyeClose > MAX_COMBINED_EYE_CLOSE) {
+      const scale = MAX_COMBINED_EYE_CLOSE / peakEyeClose;
+      for (const idx of activeEyeIndices) {
+        inf[idx] *= scale;
       }
     }
 

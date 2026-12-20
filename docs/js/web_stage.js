@@ -9,14 +9,19 @@ import { extractZipEntries } from "./zip_reader.js";
 
 const EMOTION_MORPH_PRESETS = {
   neutral: {},
-  happy: { "笑い": 0.6, "にやり": 0.35, "happy": 0.65, "ω": 0.25 },
-  shy: { "笑い": 0.35, "困る": 0.45, "ω": 0.3, "下瞼上げ": 0.4 },
-  confident: { "にやり": 0.65, "笑い": 0.45, "ウィンク": 0.25, "happy": 0.5 },
-  impatient: { "じと目": 0.78, "怒り": 0.45, "怒り目": 0.45, "口角下げ": 0.5 },
+  happy: { "笑い": 0.55, "にやり": 0.35, "happy": 0.65, "ω": 0.25 },
+  shy: { "笑い": 0.32, "困る": 0.45, "ω": 0.3, "下瞼上げ": 0.35 },
+  confident: { "にやり": 0.65, "ウィンク": 0.65, "happy": 0.5 },
+  impatient: { "じと目": 0.72, "怒り": 0.45, "怒り目": 0.45, "口角下げ": 0.5 },
   thinking: { "困る": 0.35, "じと目": 0.25, "curious": 0.55, "上": 0.2 },
-  stretching: { "なごみ": 0.55, "笑い": 0.4, "ω": 0.25 },
+  stretching: { "なごみ": 0.65, "ω": 0.25 },
   surprised: { "びっくり": 0.78, "びっくり1": 0.7, "瞳小": 0.25, "お": 0.35 },
 };
+
+const EYE_CLOSE_BOTH = ["まばたき", "笑い", "笑い1", "笑い2", "なごみ", "なごみ_2", "はぅ", "強くつむる"];
+const EYE_CLOSE_LEFT = ["まばたき左", "ウィンク", "ウィンク２", "なごみ左"];
+const EYE_CLOSE_RIGHT = ["まばたき右", "ウィンク右", "ウィンク２右", "ｳｨﾝｸ２右", "なごみ右"];
+const MAX_COMBINED_EYE_CLOSE = 0.94;
 
 const MOUTH_MORPH_CANDIDATES = ["あ", "あ2", "あ２", "い", "う", "え", "お", "ワ", "□"];
 const BLINK_MORPH_CANDIDATES = ["まばたき", "ウィンク２", "blink"];
@@ -578,7 +583,52 @@ export class WebMMDStage {
       }
 
       if (this.blinkIndex >= 0) {
-        influences[this.blinkIndex] = Math.max(influences[this.blinkIndex] || 0, blinkVal);
+        let nonBlinkLeft = 0;
+        let nonBlinkRight = 0;
+        for (const k of EYE_CLOSE_BOTH) {
+          const i = dict[k];
+          if (i !== undefined && i !== this.blinkIndex) {
+            const v = Math.max(0, influences[i] || 0);
+            nonBlinkLeft += v;
+            nonBlinkRight += v;
+          }
+        }
+        for (const k of EYE_CLOSE_LEFT) {
+          const i = dict[k];
+          if (i !== undefined && i !== this.blinkIndex) nonBlinkLeft += Math.max(0, influences[i] || 0);
+        }
+        for (const k of EYE_CLOSE_RIGHT) {
+          const i = dict[k];
+          if (i !== undefined && i !== this.blinkIndex) nonBlinkRight += Math.max(0, influences[i] || 0);
+        }
+        const safeBlink = blinkVal * Math.max(0, MAX_COMBINED_EYE_CLOSE - Math.max(nonBlinkLeft, nonBlinkRight));
+        influences[this.blinkIndex] = Math.max(influences[this.blinkIndex] || 0, safeBlink);
+      }
+
+      // Clamp total combined eye closure across bilateral/unilateral morphs
+      let leftEyeTotal = 0;
+      let rightEyeTotal = 0;
+      const activeEyeIdx = new Set();
+      for (const k of EYE_CLOSE_BOTH) {
+        const i = dict[k];
+        if (i !== undefined && influences[i] > 0.001) {
+          leftEyeTotal += influences[i];
+          rightEyeTotal += influences[i];
+          activeEyeIdx.add(i);
+        }
+      }
+      for (const k of EYE_CLOSE_LEFT) {
+        const i = dict[k];
+        if (i !== undefined && influences[i] > 0.001) { leftEyeTotal += influences[i]; activeEyeIdx.add(i); }
+      }
+      for (const k of EYE_CLOSE_RIGHT) {
+        const i = dict[k];
+        if (i !== undefined && influences[i] > 0.001) { rightEyeTotal += influences[i]; activeEyeIdx.add(i); }
+      }
+      const peakEye = Math.max(leftEyeTotal, rightEyeTotal);
+      if (peakEye > MAX_COMBINED_EYE_CLOSE) {
+        const scale = MAX_COMBINED_EYE_CLOSE / peakEye;
+        for (const i of activeEyeIdx) influences[i] *= scale;
       }
 
       const openVal = THREE.MathUtils.clamp(mouthLevel * this.lipSyncGain, 0, 1);

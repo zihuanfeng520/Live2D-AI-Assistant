@@ -268,8 +268,29 @@ class HanserApp {
   _syncPersonaLabels() {
     const name = this.persona?.name || "Hanser";
     const inp = document.getElementById("chat-input");
-    if (inp) inp.placeholder = `跟 ${name} 聊聊天…（Enter 傳送 / +截圖）`;
+    if (inp) {
+      const compact = window.innerWidth < 520;
+      inp.placeholder = compact ? `跟 ${name} 聊聊天…` : `跟 ${name} 聊聊天…（Enter 傳送 / +截圖）`;
+    }
     document.title = `${name} 桌面角色助理`;
+  }
+
+  _bindDockClearanceObserver() {
+    const dock = document.getElementById("chat-dock");
+    if (!dock) return;
+    const sync = () => {
+      const rect = dock.getBoundingClientRect();
+      if (rect.height > 0) {
+        const distFromBottom = Math.max(12, Math.round(window.innerHeight - rect.top));
+        document.documentElement.style.setProperty("--dock-clearance", `${distFromBottom + 10}px`);
+      }
+      this._syncPersonaLabels();
+    };
+    sync();
+    if (typeof ResizeObserver !== "undefined") {
+      new ResizeObserver(sync).observe(dock);
+    }
+    window.addEventListener("resize", sync);
   }
 
   _syncHandsFreeFromConfig(cfg) {
@@ -510,6 +531,7 @@ class HanserApp {
     });
 
     const chatInput = document.getElementById("chat-input");
+    this._bindDockClearanceObserver();
     chatInput.addEventListener("input", () => {
       chatInput.style.height = "auto";
       const nextH = Math.min(92, chatInput.scrollHeight);
