@@ -89,7 +89,7 @@ class DanceManager:
                 "id": "builtin_showcase",
                 "name": "內建元氣小連舞（無需額外檔案）",
                 "type": "routine",
-                "sequence": ["confident", "hair_flip", "present", "shy"],
+                "sequence": ["hair_flip", "present", "stretching", "shy"],
                 "vmd_url": None,
                 "audio_url": None,
                 "size_label": "內建",

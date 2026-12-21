@@ -556,6 +556,7 @@ export class MMDStage {
       resetPhysicsOnLoop: false,
       pmxAnimation: true,
     });
+    this._vmdCatalog = vmdCatalog || [];
     const idleEntry = vmdCatalog.find((v) => v.id === "idle") || vmdCatalog[0];
 
     if (idleEntry) {
@@ -588,15 +589,20 @@ export class MMDStage {
           const nextId = ds.routineQueue.shift();
           const nextAct = this.actions.get(nextId);
           if (nextAct) {
+            this._fadeOutOtherActions(nextAct, 0.35);
             nextAct.reset();
+            nextAct.paused = false;
             nextAct.enabled = true;
+            nextAct.setEffectiveTimeScale(1);
             nextAct.setEffectiveWeight(1);
             nextAct.setLoop(THREE.LoopOnce, 1);
             nextAct.clampWhenFinished = true;
-            ds.action.crossFadeTo(nextAct, 0.35, false);
-            nextAct.play();
+            nextAct.fadeIn(0.35).play();
             ds.action = nextAct;
             this.currentMotionId = nextId;
+            if (Object.prototype.hasOwnProperty.call(EMOTION_MORPH_PRESETS, nextId)) {
+              this.currentEmotion = nextId;
+            }
             return;
           }
         }
@@ -661,6 +667,34 @@ export class MMDStage {
     return Boolean(this._danceState);
   }
 
+  _fadeOutOtherActions(keepAction, fadeSeconds = 0.35) {
+    const all = [...this.actions.values(), ...this.danceActions.values()];
+    for (const act of all) {
+      if (!act || act === keepAction) continue;
+      if (act.isRunning() || act.getEffectiveWeight() > 0.001) {
+        act.paused = false;
+        act.fadeOut(fadeSeconds);
+      }
+    }
+  }
+
+  async _ensureActionLoaded(motionId) {
+    if (this.actions.has(motionId)) return this.actions.get(motionId);
+    const entry = (this._vmdCatalog || []).find((v) => v.id === motionId);
+    if (!entry || !this.mesh || !this.mixer) return null;
+    try {
+      const clip = this._sanitizeClip(await this._loadVmdClip(entry.url, this.mesh), entry.id);
+      if (!this.mixer) return null;
+      const act = this.mixer.clipAction(clip);
+      act.setLoop(THREE.LoopRepeat, Infinity);
+      this.actions.set(entry.id, act);
+      return act;
+    } catch (err) {
+      console.warn(`On-demand VMD load failed (${motionId}):`, err);
+      return null;
+    }
+  }
+
   /**
    * Plays an external dance VMD file once from start to finish, then smoothly returns to idle.
    */
@@ -673,21 +707,17 @@ export class MMDStage {
       act = this.mixer.clipAction(clip);
       this.danceActions.set(vmdUrl, act);
     }
-    const prevAct = this.actions.get(this.currentMotionId);
     this._activeOneShot = null;
+    this._fadeOutOtherActions(act, 0.4);
     act.reset();
+    act.paused = false;
     act.enabled = true;
     act.setEffectiveTimeScale(1);
     act.setEffectiveWeight(1);
     act.setLoop(THREE.LoopOnce, 1);
     act.clampWhenFinished = true;
     this.currentEmotion = "confident";
-    if (prevAct && prevAct !== act) {
-      act.play();
-      prevAct.crossFadeTo(act, 0.4, false);
-    } else {
-      act.fadeIn(0.4).play();
-    }
+    act.fadeIn(0.4).play();
     this._danceState = { id: danceId, action: act, onComplete, routineQueue: [] };
     this.currentMotionId = `dance:${danceId}`;
     return true;
@@ -696,28 +726,30 @@ export class MMDStage {
   /**
    * Plays a chained mini-dance showcase routine using built-in action VMDs (works out-of-the-box!).
    */
-  playDanceRoutine(danceId, sequenceIds = ["confident", "hair_flip", "present", "shy"], onComplete = null) {
+  async playDanceRoutine(danceId, sequenceIds = ["hair_flip", "present", "stretching", "shy"], onComplete = null) {
     if (!this.mixer) return false;
-    const validSeq = sequenceIds.filter((id) => this.actions.has(id));
+    const validSeq = [];
+    for (const id of sequenceIds) {
+      const act = await this._ensureActionLoaded(id);
+      if (act) validSeq.push(id);
+    }
     if (!validSeq.length) return false;
     this.stopDance(false);
     const firstId = validSeq.shift();
     const firstAct = this.actions.get(firstId);
-    const prevAct = this.actions.get(this.currentMotionId);
     this._activeOneShot = null;
+    this._fadeOutOtherActions(firstAct, 0.35);
     firstAct.reset();
+    firstAct.paused = false;
     firstAct.enabled = true;
     firstAct.setEffectiveTimeScale(1);
     firstAct.setEffectiveWeight(1);
     firstAct.setLoop(THREE.LoopOnce, 1);
     firstAct.clampWhenFinished = true;
-    this.currentEmotion = "confident";
-    if (prevAct && prevAct !== firstAct) {
-      firstAct.play();
-      prevAct.crossFadeTo(firstAct, 0.35, false);
-    } else {
-      firstAct.fadeIn(0.35).play();
-    }
+    this.currentEmotion = Object.prototype.hasOwnProperty.call(EMOTION_MORPH_PRESETS, firstId)
+      ? firstId
+      : "confident";
+    firstAct.fadeIn(0.35).play();
     this._danceState = { id: danceId, action: firstAct, onComplete, routineQueue: validSeq };
     this.currentMotionId = firstId;
     return true;
@@ -799,6 +831,9 @@ export class MMDStage {
   }
 
   setEmotion(emotionId, options = {}) {
+    if (this.isDancing && !options.force) {
+      return;
+    }
     const valid = Object.prototype.hasOwnProperty.call(EMOTION_MORPH_PRESETS, emotionId)
       ? emotionId
       : "neutral";

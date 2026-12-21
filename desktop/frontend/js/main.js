@@ -702,10 +702,12 @@ class HanserApp {
       if (playing) {
         this._setStatus("speaking", sourceLabel || "說話中");
       } else if (!this.isThinking && !this.voiceInput.isRecording) {
-        this._setStatus("idle", "待機中");
+        if (!this.stage.isDancing) {
+          this._setStatus("idle", "待機中");
+        }
         // Smoothly return to idle motion shortly after speaking completes & restart idle countdown
         setTimeout(() => {
-          if (!this.audio.isPlaying && !this.isThinking) {
+          if (!this.audio.isPlaying && !this.isThinking && !this.stage.isDancing) {
             this.stage.setEmotion("neutral");
             this._scheduleIdleMotion();
           }
@@ -992,13 +994,22 @@ class HanserApp {
     };
 
     try {
+      let started = false;
       if (target.type === "routine") {
-        this.stage.playDanceRoutine(target.id, target.sequence || ["confident", "hair_flip", "present", "shy"], finishDance);
+        const seq =
+          target.id === "builtin_showcase"
+            ? ["hair_flip", "present", "stretching", "shy"]
+            : target.sequence || ["hair_flip", "present", "stretching", "shy"];
+        started = await this.stage.playDanceRoutine(target.id, seq, finishDance);
       } else if (target.vmd_url) {
         if (target.audio_url && !this.config?.tts?.muted) {
           this.audio.playDanceMusicUrl(target.audio_url);
         }
-        await this.stage.playDanceVmd(target.id, target.vmd_url, finishDance);
+        started = await this.stage.playDanceVmd(target.id, target.vmd_url, finishDance);
+      }
+      if (!started) {
+        finishDance();
+        this.showToast("目前角色尚未載入對應舞蹈動作（請確認動作檔已載入完成）。", "info");
       }
     } catch (err) {
       finishDance();

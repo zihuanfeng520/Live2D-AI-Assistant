@@ -102,6 +102,7 @@ export class AudioEngine {
    * Stops any currently playing voice (TTS or idle voice) immediately and invalidates queued segments.
    */
   stopAll() {
+    const wasActive = this.isPlaying || this.isSpeakingTTS || Boolean(this.currentSource);
     this.playbackSessionId += 1;
     this._streamQueue = [];
     this._streamFinished = true;
@@ -122,7 +123,9 @@ export class AudioEngine {
     this.isPlaying = false;
     this.isSpeakingTTS = false;
     this.smoothedLevel = 0;
-    this._emitState(null);
+    if (wasActive) {
+      this._emitState(null);
+    }
   }
 
   _sourceLabel(source) {
