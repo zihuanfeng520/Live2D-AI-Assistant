@@ -32,6 +32,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.hanser.assistant.HanserMobileApp
 import com.hanser.assistant.MainActivity
@@ -66,22 +67,25 @@ class OverlayPetService : Service() {
             private set
 
         /**
-         * Temporarily hides both the 3D pet window and floating control bar on the main thread
+         * Temporarily hides the 3D pet window, top control bar, and bottom chat bar on the main thread
          * so MediaProjection captures ONLY the underlying app/game without the assistant.
          */
         fun setTemporarilyHiddenForCapture(hidden: Boolean) {
             val svc = instance ?: return
             val vis = if (hidden) View.INVISIBLE else View.VISIBLE
-            if (Looper.myLooper() == Looper.getMainLooper()) {
+            val apply = {
                 svc.petContainer?.visibility = vis
                 svc.controlContainer?.visibility = vis
+                svc.chatBarContainer?.visibility = if (hidden) View.INVISIBLE else (if (svc.isChatInputOpen) View.VISIBLE else View.GONE)
+            }
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                apply()
                 return
             }
             val latch = CountDownLatch(1)
             Handler(Looper.getMainLooper()).post {
                 try {
-                    svc.petContainer?.visibility = vis
-                    svc.controlContainer?.visibility = vis
+                    apply()
                 } finally {
                     latch.countDown()
                 }
@@ -99,12 +103,16 @@ class OverlayPetService : Service() {
     private var controlParams: WindowManager.LayoutParams? = null
     private var lockBtnView: TextView? = null
     private var chatBtnView: TextView? = null
-    private var chatInputRow: LinearLayout? = null
+
+    // Separate Window 3 anchored cleanly BELOW the 3D pet for the mini chat input bar
+    private var chatBarContainer: LinearLayout? = null
+    private var chatBarParams: WindowManager.LayoutParams? = null
     private var chatEditText: EditText? = null
 
     private var isPassThroughLocked = false
     private var isChatInputOpen = false
     private var petWidthPx = 0
+    private var petHeightPx = 0
     private var barOffsetYPx = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -163,7 +171,7 @@ class OverlayPetService : Service() {
         val cfg = HanserMobileApp.get().configStore.config
         val sizeDp = cfg.window.overlay_size_dp.coerceIn(150, 320)
         petWidthPx = dp(sizeDp)
-        val petHeightPx = dp((sizeDp * 1.42).toInt())
+        petHeightPx = dp((sizeDp * 1.42).toInt())
         barOffsetYPx = dp(34)
 
         val initX = dp(24)
@@ -206,20 +214,18 @@ class OverlayPetService : Service() {
         petContainer = pContainer
         webView = wv
 
-        // --- Window 2: Always-Touchable Control Bar + Expandable Mini Chat Input ---
+        // --- Window 2: Always-Touchable Top Control Pill Bar ---
         val cLp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = initX
             y = initY
-            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
         }
         controlParams = cLp
 
@@ -227,12 +233,6 @@ class OverlayPetService : Service() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setBackgroundColor(Color.TRANSPARENT)
-            setOnTouchListener { _, ev ->
-                if (ev.action == MotionEvent.ACTION_OUTSIDE && isChatInputOpen) {
-                    setChatInputOpen(false)
-                }
-                false
-            }
         }
 
         // Top pill bar
@@ -281,9 +281,13 @@ class OverlayPetService : Service() {
                     cLp.y = ny
                     pLp.x = nx
                     pLp.y = ny + barOffsetYPx
+                    syncBottomChatPosition()
                     try {
                         windowManager.updateViewLayout(cRoot, cLp)
                         windowManager.updateViewLayout(pContainer, pLp)
+                        chatBarContainer?.let { cb ->
+                            chatBarParams?.let { cbLp -> windowManager.updateViewLayout(cb, cbLp) }
+                        }
                     } catch (_: Exception) {}
                     true
                 }
@@ -297,17 +301,12 @@ class OverlayPetService : Service() {
         val shotBtn = pillBtn("看圖") {
             setChatInputOpen(false)
             if (ScreenCaptureService.isReady) {
-                val prompt = HanserMobileApp.get().configStore.config.vision.default_f2_prompt
-                val quoted = JSONObject.quote(prompt)
-                webView?.post {
-                    webView?.evaluateJavascript(
-                        "if(window.sendOverlayVisionChat){window.sendOverlayVisionChat($quoted);}",
-                        null
-                    )
-                }
+                triggerVisionChat()
             } else {
+                Toast.makeText(this, "正在開啟螢幕擷取授權，允許後將自動返回並看圖…", Toast.LENGTH_SHORT).show()
                 val i = Intent(this, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    putExtra(MainActivity.EXTRA_REQUEST_OVERLAY_VISION, true)
                 }
                 startActivity(i)
             }
@@ -333,35 +332,51 @@ class OverlayPetService : Service() {
         bar.addView(openAppBtn)
         bar.addView(closeBtn)
         cRoot.addView(bar)
+        controlContainer = cRoot
 
-        // Expandable mini chat input bar (hidden until user taps "對話")
+        // --- Window 3: Bottom-Anchored Native Mini Chat Input Bar (sits cleanly BELOW the pet!) ---
+        val chatWidthPx = dp(264)
+        val chatLp = WindowManager.LayoutParams(
+            chatWidthPx,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
+        }
+        chatBarParams = chatLp
+
         val inputRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             visibility = View.GONE
-            setPadding(dp(7), dp(5), dp(7), dp(5))
+            setPadding(dp(8), dp(6), dp(8), dp(6))
             background = pillBg(
-                fillColor = Color.argb(232, 20, 16, 34),
-                strokeColor = Color.argb(150, 255, 111, 165),
-                radiusDp = 14
+                fillColor = Color.argb(235, 20, 16, 34),
+                strokeColor = Color.argb(165, 255, 111, 165),
+                radiusDp = 15
             )
-            layoutParams = LinearLayout.LayoutParams(
-                dp(250),
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(5)
+            setOnTouchListener { _, ev ->
+                if (ev.action == MotionEvent.ACTION_OUTSIDE && isChatInputOpen) {
+                    setChatInputOpen(false)
+                }
+                false
             }
         }
 
         val edit = EditText(this).apply {
             hint = "輸入訊息聊聊…"
-            setHintTextColor(Color.argb(160, 190, 184, 210))
+            setHintTextColor(Color.argb(165, 190, 184, 210))
             setTextColor(Color.WHITE)
             textSize = 13f
             setSingleLine(true)
             imeOptions = EditorInfo.IME_ACTION_SEND
-            setPadding(dp(8), dp(5), dp(8), dp(5))
-            background = pillBg(Color.argb(40, 255, 255, 255), radiusDp = 9)
+            setPadding(dp(9), dp(6), dp(9), dp(6))
+            background = pillBg(Color.argb(42, 255, 255, 255), radiusDp = 10)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEND) {
@@ -378,8 +393,8 @@ class OverlayPetService : Service() {
             text = "送出"
             textSize = 12f
             setTextColor(Color.WHITE)
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            background = pillBg(Color.argb(235, 255, 96, 152), radiusDp = 9)
+            setPadding(dp(11), dp(6), dp(11), dp(6))
+            background = pillBg(Color.argb(235, 255, 96, 152), radiusDp = 10)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -389,41 +404,91 @@ class OverlayPetService : Service() {
             setOnClickListener { sendOverlayMessage() }
         }
 
+        val closeInputBtn = TextView(this).apply {
+            text = "×"
+            textSize = 14f
+            setTextColor(Color.argb(210, 220, 215, 235))
+            setPadding(dp(7), dp(4), dp(7), dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = dp(3)
+            }
+            setOnClickListener { setChatInputOpen(false) }
+        }
+
         inputRow.addView(edit)
         inputRow.addView(sendBtn)
-        chatInputRow = inputRow
-        cRoot.addView(inputRow)
+        inputRow.addView(closeInputBtn)
+        chatBarContainer = inputRow
+        syncBottomChatPosition()
 
-        controlContainer = cRoot
-
-        // Add pet window first, then control bar window above it in Z-order
+        // Add pet window first, then top control bar & bottom chat bar above it in Z-order
         windowManager.addView(pContainer, pLp)
         windowManager.addView(cRoot, cLp)
+        windowManager.addView(inputRow, chatLp)
+    }
+
+    private fun syncBottomChatPosition() {
+        val pLp = petParams ?: return
+        val chatLp = chatBarParams ?: return
+        val dm = resources.displayMetrics
+        val barW = if (chatLp.width > 0) chatLp.width else dp(264)
+        val desiredX = pLp.x + (petWidthPx - barW) / 2
+        val desiredY = pLp.y + petHeightPx + dp(4)
+        chatLp.x = desiredX.coerceIn(dp(8), maxOf(dp(8), dm.widthPixels - barW - dp(8)))
+        chatLp.y = desiredY.coerceIn(dp(64), maxOf(dp(64), dm.heightPixels - dp(82)))
+    }
+
+    /**
+     * Triggers one-tap screen vision capture & AI commentary right from the floating overlay.
+     * Safe to call from any thread (e.g., MainActivity right after MediaProjection permission returns).
+     */
+    fun triggerVisionChat(customPrompt: String? = null) {
+        Handler(Looper.getMainLooper()).post {
+            if (!ScreenCaptureService.isReady) {
+                Toast.makeText(this, "尚未取得螢幕擷取權限，請再試一次。", Toast.LENGTH_SHORT).show()
+                return@post
+            }
+            val prompt = customPrompt?.trim().takeIf { !it.isNullOrEmpty() }
+                ?: HanserMobileApp.get().configStore.config.vision.default_f2_prompt
+            val quoted = JSONObject.quote(prompt)
+            Toast.makeText(this, "正在擷取目前畫面並分析…", Toast.LENGTH_SHORT).show()
+            webView?.evaluateJavascript(
+                "if(window.sendOverlayVisionChat){window.sendOverlayVisionChat($quoted);}",
+                null
+            )
+        }
     }
 
     private fun setChatInputOpen(open: Boolean) {
-        val cRoot = controlContainer ?: return
-        val cLp = controlParams ?: return
-        val row = chatInputRow ?: return
+        val chatRoot = chatBarContainer ?: return
+        val chatLp = chatBarParams ?: return
         val edit = chatEditText ?: return
         isChatInputOpen = open
 
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         if (open) {
-            row.visibility = View.VISIBLE
+            syncBottomChatPosition()
+            chatRoot.visibility = View.VISIBLE
             chatBtnView?.background = pillBg(Color.argb(195, 255, 111, 165), radiusDp = 10)
-            cLp.flags = cLp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
-            try { windowManager.updateViewLayout(cRoot, cLp) } catch (_: Exception) {}
+            chatLp.flags = chatLp.flags and
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv() and
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            try { windowManager.updateViewLayout(chatRoot, chatLp) } catch (_: Exception) {}
             edit.requestFocus()
             edit.postDelayed({
                 try { imm.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT) } catch (_: Exception) {}
-            }, 80)
+            }, 90)
         } else {
             try { imm.hideSoftInputFromWindow(edit.windowToken, 0) } catch (_: Exception) {}
-            row.visibility = View.GONE
+            chatRoot.visibility = View.GONE
             chatBtnView?.background = null
-            cLp.flags = cLp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-            try { windowManager.updateViewLayout(cRoot, cLp) } catch (_: Exception) {}
+            chatLp.flags = chatLp.flags or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            try { windowManager.updateViewLayout(chatRoot, chatLp) } catch (_: Exception) {}
         }
     }
 
@@ -471,6 +536,9 @@ class OverlayPetService : Service() {
                 it.destroy()
             } catch (_: Exception) {}
         }
+        chatBarContainer?.let {
+            try { windowManager.removeView(it) } catch (_: Exception) {}
+        }
         controlContainer?.let {
             try { windowManager.removeView(it) } catch (_: Exception) {}
         }
@@ -478,6 +546,7 @@ class OverlayPetService : Service() {
             try { windowManager.removeView(it) } catch (_: Exception) {}
         }
         webView = null
+        chatBarContainer = null
         controlContainer = null
         petContainer = null
         isRunning = false

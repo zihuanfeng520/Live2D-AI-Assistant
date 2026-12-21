@@ -89,9 +89,17 @@ class AiService(private val vault: SecretVault) {
         history: List<ChatMessage>,
         userText: String,
         image: StagedImage? = null
+    ): AiReply = chat(cfg, systemPrompt, history, userText, listOfNotNull(image))
+
+    suspend fun chat(
+        cfg: AppConfig,
+        systemPrompt: String,
+        history: List<ChatMessage>,
+        userText: String,
+        images: List<StagedImage>
     ): AiReply = withContext(Dispatchers.IO) {
         val sb = StringBuilder()
-        chatStream(cfg, systemPrompt, history, userText, image).collect { sb.append(it) }
+        chatStream(cfg, systemPrompt, history, userText, images).collect { sb.append(it) }
         val parsed = parseAiResponse(sb.toString())
         val finalText = parsed.text.ifBlank { "嗯？我剛剛好像走神了一下下，可以再說一次嗎？" }
         AiReply(
@@ -110,12 +118,20 @@ class AiService(private val vault: SecretVault) {
         history: List<ChatMessage>,
         userText: String,
         image: StagedImage? = null
+    ): Flow<String> = chatStream(cfg, systemPrompt, history, userText, listOfNotNull(image))
+
+    fun chatStream(
+        cfg: AppConfig,
+        systemPrompt: String,
+        history: List<ChatMessage>,
+        userText: String,
+        images: List<StagedImage>
     ): Flow<String> = flow {
         val provider = cfg.ai.provider
         if (provider == "gemini") {
-            streamGemini(cfg, systemPrompt, history, userText, image) { emit(it) }
+            streamGemini(cfg, systemPrompt, history, userText, images) { emit(it) }
         } else {
-            streamOpenAiCompat(cfg, provider, systemPrompt, history, userText, image) { emit(it) }
+            streamOpenAiCompat(cfg, provider, systemPrompt, history, userText, images) { emit(it) }
         }
     }.flowOn(Dispatchers.IO)
 
@@ -124,7 +140,7 @@ class AiService(private val vault: SecretVault) {
         systemPrompt: String,
         history: List<ChatMessage>,
         userText: String,
-        image: StagedImage?,
+        images: List<StagedImage>,
         onPiece: suspend (String) -> Unit
     ) {
         val apiKey = vault.get("gemini_api_key")
@@ -144,11 +160,11 @@ class AiService(private val vault: SecretVault) {
         }
         val userParts = JsonArray().apply {
             add(JsonObject().apply { addProperty("text", userText) })
-            if (image != null) {
+            for (img in images) {
                 add(JsonObject().apply {
                     add("inline_data", JsonObject().apply {
                         addProperty("mime_type", "image/jpeg")
-                        addProperty("data", image.base64)
+                        addProperty("data", img.base64)
                     })
                 })
             }
@@ -218,7 +234,7 @@ class AiService(private val vault: SecretVault) {
         systemPrompt: String,
         history: List<ChatMessage>,
         userText: String,
-        image: StagedImage?,
+        images: List<StagedImage>,
         onPiece: suspend (String) -> Unit
     ) {
         val (apiKey, baseUrl, model) = when (provider) {
@@ -250,19 +266,21 @@ class AiService(private val vault: SecretVault) {
                     addProperty("content", m.content)
                 })
             }
-            if (image != null) {
+            if (images.isNotEmpty()) {
                 val arr = JsonArray().apply {
                     add(JsonObject().apply {
                         addProperty("type", "text")
                         addProperty("text", userText)
                     })
-                    add(JsonObject().apply {
-                        addProperty("type", "image_url")
-                        add("image_url", JsonObject().apply {
-                            addProperty("url", "data:image/jpeg;base64,${image.base64}")
-                            addProperty("detail", "auto")
+                    for (img in images) {
+                        add(JsonObject().apply {
+                            addProperty("type", "image_url")
+                            add("image_url", JsonObject().apply {
+                                addProperty("url", "data:image/jpeg;base64,${img.base64}")
+                                addProperty("detail", "auto")
+                            })
                         })
-                    })
+                    }
                 }
                 add(JsonObject().apply {
                     addProperty("role", "user")

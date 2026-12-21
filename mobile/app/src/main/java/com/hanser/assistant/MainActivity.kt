@@ -38,6 +38,9 @@ import java.io.File
 class MainActivity : AppCompatActivity(), MobileUiBridge {
 
     companion object {
+        const val EXTRA_REQUEST_OVERLAY_VISION = "com.hanser.assistant.EXTRA_REQUEST_OVERLAY_VISION"
+        private const val MAX_PICKED_IMAGES = 6
+
         @Volatile
         var isForeground: Boolean = false
             private set
@@ -52,6 +55,7 @@ class MainActivity : AppCompatActivity(), MobileUiBridge {
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     private var pendingCameraFile: File? = null
     private var pendingOverlayAfterPerm = false
+    private var pendingOverlayVisionAfterProjection = false
 
     // File chooser for <input type="file"> inside WebView (PMX .zip / VMD dances)
     private val webFilePicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
@@ -72,9 +76,11 @@ class MainActivity : AppCompatActivity(), MobileUiBridge {
         }
     }
 
-    // Gallery picker for zero-permission vision image selection
-    private val galleryPicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) ingestSharedOrPickedImage(uri, "相簿圖片")
+    // Multi-photo gallery picker for zero-permission vision image selection (up to 6 images)
+    private val galleryPicker = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        if (!uris.isNullOrEmpty()) {
+            ingestSharedOrPickedImages(uris, "相簿圖片")
+        }
     }
 
     // Camera capture for taking real-world photos to show Hanser/Silver Wolf
@@ -99,6 +105,8 @@ class MainActivity : AppCompatActivity(), MobileUiBridge {
 
     // MediaProjection permission for on-demand screen freeze-frame & watch-along mode
     private val projectionLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val fromOverlayVision = pendingOverlayVisionAfterProjection
+        pendingOverlayVisionAfterProjection = false
         if (res.resultCode == Activity.RESULT_OK && res.data != null) {
             val svcIntent = Intent(this, ScreenCaptureService::class.java).apply {
                 action = ScreenCaptureService.ACTION_START
@@ -106,9 +114,26 @@ class MainActivity : AppCompatActivity(), MobileUiBridge {
                 putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, res.data)
             }
             ContextCompat.startForegroundService(this, svcIntent)
-            Toast.makeText(this, "螢幕截圖與陪看權限已啟用！", Toast.LENGTH_SHORT).show()
+            if (fromOverlayVision && OverlayPetService.isRunning) {
+                Toast.makeText(this, "已授權！正在返回原畫面並分析…", Toast.LENGTH_SHORT).show()
+                try { moveTaskToBack(true) } catch (_: Exception) {}
+                scope.launch {
+                    val startMs = System.currentTimeMillis()
+                    while (System.currentTimeMillis() - startMs < 2600L) {
+                        val ready = ScreenCaptureService.isReady && (ScreenCaptureService.instance?.hasLatestFrame() == true)
+                        if (ready && System.currentTimeMillis() - startMs >= 650L) break
+                        kotlinx.coroutines.delay(80L)
+                    }
+                    OverlayPetService.instance?.triggerVisionChat()
+                }
+            } else {
+                Toast.makeText(this, "螢幕截圖與陪看權限已啟用！", Toast.LENGTH_SHORT).show()
+            }
         } else {
             Toast.makeText(this, "已取消螢幕截圖授權（仍可使用相簿／拍照視覺）", Toast.LENGTH_SHORT).show()
+            if (fromOverlayVision && OverlayPetService.isRunning) {
+                try { moveTaskToBack(true) } catch (_: Exception) {}
+            }
         }
     }
 
@@ -178,34 +203,76 @@ class MainActivity : AppCompatActivity(), MobileUiBridge {
             }
         }
         handleIncomingShareIntent(intent)
+        handleOverlayActionIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleIncomingShareIntent(intent)
+        handleOverlayActionIntent(intent)
+    }
+
+    private fun handleOverlayActionIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_REQUEST_OVERLAY_VISION, false) == true) {
+            intent.removeExtra(EXTRA_REQUEST_OVERLAY_VISION)
+            if (ScreenCaptureService.isReady) {
+                try { moveTaskToBack(true) } catch (_: Exception) {}
+                scope.launch {
+                    kotlinx.coroutines.delay(450L)
+                    OverlayPetService.instance?.triggerVisionChat()
+                }
+            } else {
+                pendingOverlayVisionAfterProjection = true
+                requestScreenProjection()
+            }
+        }
     }
 
     private fun handleIncomingShareIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_SEND && intent.type?.startsWith("image/") == true) {
+        val action = intent?.action ?: return
+        if (action == Intent.ACTION_SEND && intent.type?.startsWith("image/") == true) {
             val uri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
             } else {
                 @Suppress("DEPRECATION")
                 intent.getParcelableExtra(Intent.EXTRA_STREAM)
             }
-            if (uri != null) ingestSharedOrPickedImage(uri, "外部圖片分享")
+            if (uri != null) ingestSharedOrPickedImages(listOf(uri), "外部圖片分享")
+        } else if (action == Intent.ACTION_SEND_MULTIPLE && intent.type?.startsWith("image/") == true) {
+            val uris: List<Uri> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+            }
+            if (uris.isNotEmpty()) ingestSharedOrPickedImages(uris, "外部圖片分享")
         }
     }
 
-    private fun ingestSharedOrPickedImage(uri: Uri, label: String) {
+    private fun ingestSharedOrPickedImages(uris: List<Uri>, label: String) {
+        val limited = if (uris.size > MAX_PICKED_IMAGES) {
+            runOnUiThread {
+                Toast.makeText(this, "單次最多附帶 $MAX_PICKED_IMAGES 張圖片，已選取前 $MAX_PICKED_IMAGES 張。", Toast.LENGTH_SHORT).show()
+            }
+            uris.take(MAX_PICKED_IMAGES)
+        } else {
+            uris
+        }
         scope.launch {
-            try {
-                val raw = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@launch
-                val cfg = HanserMobileApp.get().configStore.config.vision
-                val staged = ImageUtils.decodeBytesToStaged(raw, cfg.max_width, cfg.jpeg_quality)
-                HanserMobileApp.get().server?.stageAndBroadcastImage(staged, label)
-            } catch (e: Exception) {
-                runOnUiThread { Toast.makeText(this@MainActivity, "讀取圖片失敗：${e.message}", Toast.LENGTH_SHORT).show() }
+            val cfg = HanserMobileApp.get().configStore.config.vision
+            val stagedList = mutableListOf<com.hanser.assistant.model.StagedImage>()
+            for (uri in limited) {
+                try {
+                    val raw = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: continue
+                    stagedList.add(ImageUtils.decodeBytesToStaged(raw, cfg.max_width, cfg.jpeg_quality))
+                } catch (_: Exception) {
+                }
+            }
+            if (stagedList.isNotEmpty()) {
+                HanserMobileApp.get().server?.stageAndBroadcastImages(stagedList, label)
+            } else {
+                runOnUiThread { Toast.makeText(this@MainActivity, "讀取圖片失敗，請重試。", Toast.LENGTH_SHORT).show() }
             }
         }
     }

@@ -90,7 +90,8 @@ class HanserApp {
 
     this.isThinking = false;
     this.attachScreenshotNext = false;
-    this.stagedScreenshot = null; // { id, width, height, kb, thumbnail_data_url }
+    this.stagedScreenshots = []; // [{ id, width, height, kb, thumbnail_data_url, source_label }]
+    this.maxStagedImages = 6;
     this.pendingVisionConfirm = null;
     this._lastIdleVoiceIdx = -1;
     this._lastIdleMotionId = null;
@@ -343,34 +344,108 @@ class HanserApp {
     const bar = document.getElementById("vision-disclosure");
     const lbl = document.getElementById("vision-provider-label");
     const prefix = document.getElementById("vision-mode-prefix");
-    const thumb = document.getElementById("vision-thumb");
+    const thumbsEl = document.getElementById("vision-thumbs");
     const actions = document.getElementById("vision-staged-actions");
     const inputVal = document.getElementById("chat-input").value || "";
-    const hasStaged = Boolean(this.stagedScreenshot);
+    const count = this.stagedScreenshots.length;
+    const hasStaged = count > 0;
     const active = hasStaged || this.attachScreenshotNext || inputVal.includes("+截圖") || inputVal.includes("+截图");
 
     document.getElementById("btn-attach-shot").classList.toggle("active", hasStaged || this.attachScreenshotNext);
     if (active && this.providerSummary) {
       lbl.textContent = `${this.providerSummary.provider_label} (${this.providerSummary.model})`;
       if (hasStaged) {
-        if (prefix) prefix.textContent = `已定格畫面 (${this.stagedScreenshot.width}×${this.stagedScreenshot.height}) · 將傳送至：`;
-        if (thumb) {
-          thumb.src = this.stagedScreenshot.thumbnail_data_url;
-          thumb.classList.remove("hidden");
+        if (prefix) {
+          if (count === 1) {
+            const first = this.stagedScreenshots[0];
+            prefix.textContent = `已附帶 1 張圖片 (${first.width}×${first.height}) · 傳送至：`;
+          } else {
+            prefix.textContent = `已附帶 ${count} 張圖片（上限 ${this.maxStagedImages} 張）· 傳送至：`;
+          }
+        }
+        if (thumbsEl) {
+          thumbsEl.innerHTML = this.stagedScreenshots
+            .map(
+              (item, idx) => `
+              <div class="vision-thumb-item">
+                <img class="vision-thumb" src="${item.thumbnail_data_url}" alt="圖片預覽 ${idx + 1}" />
+                <button type="button" class="vision-thumb-remove" data-remove-id="${escapeHtml(item.id)}" title="移除此圖" aria-label="移除第 ${idx + 1} 張圖片">${icon("x", 10)}</button>
+              </div>`
+            )
+            .join("");
+          thumbsEl.querySelectorAll(".vision-thumb-remove").forEach((btn) => {
+            btn.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              const rid = btn.getAttribute("data-remove-id");
+              if (rid) this._removeStagedScreenshot(rid);
+            });
+          });
+          thumbsEl.classList.remove("hidden");
         }
         if (actions) actions.classList.remove("hidden");
       } else {
         if (prefix) prefix.textContent = "送出瞬間將擷取螢幕並傳送至：";
-        if (thumb) thumb.classList.add("hidden");
+        if (thumbsEl) {
+          thumbsEl.innerHTML = "";
+          thumbsEl.classList.add("hidden");
+        }
         if (actions) actions.classList.add("hidden");
       }
       bar.classList.remove("hidden");
     } else {
       bar.classList.add("hidden");
-      if (thumb) thumb.classList.add("hidden");
+      if (thumbsEl) {
+        thumbsEl.innerHTML = "";
+        thumbsEl.classList.add("hidden");
+      }
       if (actions) actions.classList.add("hidden");
     }
     this.bridge.syncNow();
+  }
+
+  _addStagedScreenshots(items) {
+    const list = Array.isArray(items) ? items : [];
+    let added = 0;
+    let overflowed = false;
+    for (const raw of list) {
+      const id = raw.id || raw.screenshot_id;
+      if (!id) continue;
+      if (this.stagedScreenshots.some((s) => s.id === id)) continue;
+      if (this.stagedScreenshots.length >= this.maxStagedImages) {
+        overflowed = true;
+        fetch(`/api/vision/stage/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {});
+        continue;
+      }
+      this.stagedScreenshots.push({
+        id,
+        width: raw.width || 0,
+        height: raw.height || 0,
+        kb: raw.kb || 0,
+        thumbnail_data_url: raw.thumbnail_data_url || "",
+        source_label: raw.source_label || "",
+      });
+      added += 1;
+    }
+    if (this.stagedScreenshots.length > 0) {
+      this.attachScreenshotNext = true;
+    }
+    this._updateVisionDisclosure();
+    if (overflowed) {
+      this.showToast(`單次訊息最多附帶 ${this.maxStagedImages} 張圖片，超出部分已自動略過。`, "info", 3200);
+    }
+    return added;
+  }
+
+  _removeStagedScreenshot(id) {
+    const before = this.stagedScreenshots.length;
+    this.stagedScreenshots = this.stagedScreenshots.filter((s) => s.id !== id);
+    if (this.stagedScreenshots.length !== before) {
+      fetch(`/api/vision/stage/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {});
+    }
+    if (this.stagedScreenshots.length === 0) {
+      this.attachScreenshotNext = false;
+    }
+    this._updateVisionDisclosure();
   }
 
   async _stageScreenshotNow() {
@@ -378,32 +453,34 @@ class HanserApp {
       this.showToast("視覺分析已在設定中關閉，請先啟用後再截圖。", "info");
       return;
     }
-    if (this.stagedScreenshot?.id) {
-      fetch(`/api/vision/stage/${encodeURIComponent(this.stagedScreenshot.id)}`, { method: "DELETE" }).catch(() => {});
-    }
     try {
       const resp = await fetch("/api/vision/stage", { method: "POST" });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.detail || "定格截圖失敗");
-      this.stagedScreenshot = {
-        id: data.screenshot_id,
-        width: data.width,
-        height: data.height,
-        kb: data.kb,
-        thumbnail_data_url: data.thumbnail_data_url,
-      };
-      this.attachScreenshotNext = true;
-      this._updateVisionDisclosure();
+      this._addStagedScreenshots([
+        {
+          id: data.screenshot_id,
+          width: data.width,
+          height: data.height,
+          kb: data.kb,
+          thumbnail_data_url: data.thumbnail_data_url,
+          source_label: "螢幕定格",
+        },
+      ]);
     } catch (err) {
       this.showToast(err.message || "定格截圖失敗", "error");
     }
   }
 
-  _clearStagedScreenshot(notifyServer = true) {
-    if (notifyServer && this.stagedScreenshot?.id) {
-      fetch(`/api/vision/stage/${encodeURIComponent(this.stagedScreenshot.id)}`, { method: "DELETE" }).catch(() => {});
+  _clearStagedScreenshots(notifyServer = true) {
+    if (notifyServer && this.stagedScreenshots.length > 0) {
+      for (const item of this.stagedScreenshots) {
+        if (item?.id) {
+          fetch(`/api/vision/stage/${encodeURIComponent(item.id)}`, { method: "DELETE" }).catch(() => {});
+        }
+      }
     }
-    this.stagedScreenshot = null;
+    this.stagedScreenshots = [];
     this.attachScreenshotNext = false;
     this._updateVisionDisclosure();
   }
@@ -564,11 +641,6 @@ class HanserApp {
     document.getElementById("btn-send").addEventListener("click", () => this.sendChatFromInput());
     const vPicker = document.getElementById("vision-picker-bar");
     document.getElementById("btn-attach-shot").addEventListener("click", () => {
-      if (this.stagedScreenshot || this.attachScreenshotNext) {
-        this._clearStagedScreenshot(true);
-        vPicker?.classList.add("hidden");
-        return;
-      }
       vPicker?.classList.toggle("hidden");
     });
     document.getElementById("btn-close-vpicker")?.addEventListener("click", () => vPicker?.classList.add("hidden"));
@@ -590,20 +662,21 @@ class HanserApp {
       }
       const data = await resp.json();
       if (resp.ok) {
-        this.stagedScreenshot = {
-          id: data.screenshot_id,
-          width: data.width,
-          height: data.height,
-          kb: data.kb,
-          thumbnail_data_url: data.thumbnail_data_url,
-        };
-        this.attachScreenshotNext = true;
-        this._updateVisionDisclosure();
+        this._addStagedScreenshots([
+          {
+            id: data.screenshot_id,
+            width: data.width,
+            height: data.height,
+            kb: data.kb,
+            thumbnail_data_url: data.thumbnail_data_url,
+            source_label: "螢幕定格",
+          },
+        ]);
       } else {
         this.showToast(data.detail || "螢幕定格失敗", "error");
       }
     });
-    document.getElementById("btn-cancel-shot")?.addEventListener("click", () => this._clearStagedScreenshot(true));
+    document.getElementById("btn-cancel-shot")?.addEventListener("click", () => this._clearStagedScreenshots(true));
     document.getElementById("btn-mic").addEventListener("click", () => {
       if (!this.config?.stt?.enabled) {
         this.showToast("語音輸入目前已關閉，請至「設定 → 語音與克隆」開啟。", "info");
@@ -680,7 +753,12 @@ class HanserApp {
       document.getElementById("vision-confirm-dialog").classList.remove("open");
       this.bridge.syncNow();
       if (pending) {
-        this.sendChat(pending.message, true, true, pending.stagedScreenshotId || null);
+        const ids = Array.isArray(pending.stagedScreenshotIds)
+          ? pending.stagedScreenshotIds
+          : pending.stagedScreenshotId
+            ? [pending.stagedScreenshotId]
+            : [];
+        this.sendChat(pending.message, true, true, ids);
       }
     });
   }
@@ -754,10 +832,10 @@ class HanserApp {
 
     this.voiceInput.onResult = ({ text, engine }) => {
       this.showToast(`語音辨識完成 (${engine})：「${text}」`, "success", 2800);
-      const stagedId = this.stagedScreenshot?.id || null;
-      const includeShot = this.attachScreenshotNext || Boolean(stagedId);
-      this._clearStagedScreenshot(false);
-      this.sendChat(text, includeShot, false, stagedId);
+      const stagedIds = this.stagedScreenshots.map((s) => s.id);
+      const includeShot = this.attachScreenshotNext || stagedIds.length > 0;
+      this._clearStagedScreenshots(false);
+      this.sendChat(text, includeShot, false, stagedIds);
     };
 
     this.voiceInput.onError = (msg) => {
@@ -850,18 +928,27 @@ class HanserApp {
     } else if (type === "assets_updated") {
       if (Array.isArray(payload.pmx_models)) this.pmxModels = payload.pmx_models;
       if (Array.isArray(payload.character_cards)) this.characterCards = payload.character_cards;
+    } else if (type === "images_staged") {
+      const items = Array.isArray(payload.items) ? payload.items : [];
+      const added = this._addStagedScreenshots(items);
+      if (!this.isOverlayMode && added > 0) {
+        const label = payload.source_label || "圖片";
+        const total = this.stagedScreenshots.length;
+        const msg =
+          total > 1
+            ? `已加入 ${added} 張${label}（目前共 ${total} 張），輸入文字送出即可！`
+            : `已載入${label} (${items[0]?.width || 0}×${items[0]?.height || 0})，可繼續加選圖片或直接送出！`;
+        this.showToast(msg, "success", 3200, "camera");
+      }
     } else if (type === "image_staged") {
-      this.stagedScreenshot = {
-        id: payload.screenshot_id,
-        width: payload.width,
-        height: payload.height,
-        kb: payload.kb,
-        thumbnail_data_url: payload.thumbnail_data_url,
-      };
-      this.attachScreenshotNext = true;
-      this._updateVisionDisclosure();
-      if (!this.isOverlayMode) {
-        this.showToast(`已載入${payload.source_label || "圖片"} (${payload.width}×${payload.height})，輸入文字送出即可！`, "success", 3000, "camera");
+      const added = this._addStagedScreenshots([payload]);
+      if (!this.isOverlayMode && added > 0) {
+        this.showToast(
+          `已載入${payload.source_label || "圖片"} (${payload.width}×${payload.height})，輸入文字送出即可！`,
+          "success",
+          3000,
+          "camera"
+        );
       }
     } else if (type === "overlay_changed") {
       this._applyOverlayVisuals(Boolean(payload.running));
@@ -882,10 +969,10 @@ class HanserApp {
     } else if (type === "voice_result") {
       if (!this.isOverlayMode && payload.text) {
         this.showToast(`語音辨識完成：「${payload.text}」`, "success", 2400);
-        const stagedId = this.stagedScreenshot?.id || null;
-        const includeShot = this.attachScreenshotNext || Boolean(stagedId);
-        this._clearStagedScreenshot(false);
-        this.sendChat(payload.text, includeShot, false, stagedId);
+        const stagedIds = this.stagedScreenshots.map((s) => s.id);
+        const includeShot = this.attachScreenshotNext || stagedIds.length > 0;
+        this._clearStagedScreenshots(false);
+        this.sendChat(payload.text, includeShot, false, stagedIds);
       }
     } else if (type === "voice_error") {
       if (!this.isOverlayMode && payload.detail) this.showToast(payload.detail, "error", 3800);
@@ -1256,29 +1343,38 @@ class HanserApp {
   sendChatFromInput() {
     const inp = document.getElementById("chat-input");
     let text = (inp.value || "").trim();
-    const stagedId = this.stagedScreenshot?.id || null;
-    const includeShot = this.attachScreenshotNext || Boolean(stagedId);
+    const stagedIds = this.stagedScreenshots.map((s) => s.id);
+    const includeShot = this.attachScreenshotNext || stagedIds.length > 0;
     if (!text) {
       if (includeShot) {
-        text = this.config?.vision?.default_f2_prompt || "看看我現在螢幕上的畫面吧！";
+        text =
+          stagedIds.length > 1
+            ? "看看我附上的這幾張圖片，跟我聊聊吧！"
+            : this.config?.vision?.default_f2_prompt || "看看我現在螢幕上的畫面吧！";
       } else {
         return;
       }
     }
     inp.value = "";
     inp.style.height = "auto";
-    this._clearStagedScreenshot(false);
-    this.sendChat(text, includeShot, false, stagedId);
+    this._clearStagedScreenshots(false);
+    this.sendChat(text, includeShot, false, stagedIds);
   }
 
-  async sendChat(message, includeScreenshot = false, confirmedVision = false, stagedScreenshotId = null) {
+  async sendChat(message, includeScreenshot = false, confirmedVision = false, stagedScreenshotIds = null) {
     if (this.isThinking) {
       this.showToast("Hanser 正在思考上一句話，請等她說完再傳送喔！", "info");
       return;
     }
 
+    const idsList = Array.isArray(stagedScreenshotIds)
+      ? stagedScreenshotIds.filter(Boolean)
+      : stagedScreenshotIds
+        ? [stagedScreenshotIds]
+        : [];
+
     if (this.config?.system?.streaming_chat !== false) {
-      await this.sendChatStreaming(message, includeScreenshot, confirmedVision, stagedScreenshotId);
+      await this.sendChatStreaming(message, includeScreenshot, confirmedVision, idsList);
       return;
     }
 
@@ -1287,7 +1383,7 @@ class HanserApp {
     this.audio.stopAll();
     this.isThinking = true;
     document.getElementById("btn-send").disabled = true;
-    this._setStatus("thinking", includeScreenshot ? "觀察螢幕與思考中..." : "思考中...");
+    this._setStatus("thinking", includeScreenshot ? "觀察圖片與思考中..." : "思考中...");
     this.stage.setEmotion("thinking", { loop: true });
 
     try {
@@ -1298,7 +1394,8 @@ class HanserApp {
           message,
           include_screenshot: includeScreenshot,
           confirmed_vision: confirmedVision,
-          staged_screenshot_id: stagedScreenshotId,
+          staged_screenshot_id: idsList[0] || null,
+          staged_screenshot_ids: idsList,
         }),
       });
       const data = await resp.json();
@@ -1309,7 +1406,8 @@ class HanserApp {
       if (data.requires_vision_confirmation) {
         this.pendingVisionConfirm = {
           message: data.pending_message,
-          stagedScreenshotId: data.staged_screenshot_id || stagedScreenshotId,
+          stagedScreenshotId: data.staged_screenshot_id || idsList[0] || null,
+          stagedScreenshotIds: Array.isArray(data.staged_screenshot_ids) ? data.staged_screenshot_ids : idsList,
         };
         document.getElementById("vision-confirm-text").textContent = data.notice;
         document.getElementById("vision-confirm-dialog").classList.add("open");
@@ -1335,7 +1433,9 @@ class HanserApp {
       });
 
       const srcInfo = data.screenshot_meta
-        ? `視覺 ${data.screenshot_meta.width}×${data.screenshot_meta.height}`
+        ? (data.screenshot_meta.count || 1) > 1
+          ? `視覺 ${data.screenshot_meta.count} 張圖片`
+          : `視覺 ${data.screenshot_meta.width}×${data.screenshot_meta.height}`
         : "";
       this.showSpeechBubble(replyText, emotion, srcInfo, 14000);
 
@@ -1366,12 +1466,17 @@ class HanserApp {
     }
   }
 
-  async sendChatStreaming(message, includeScreenshot = false, confirmedVision = false, stagedScreenshotId = null) {
+  async sendChatStreaming(message, includeScreenshot = false, confirmedVision = false, stagedScreenshotIds = null) {
+    const idsList = Array.isArray(stagedScreenshotIds)
+      ? stagedScreenshotIds.filter(Boolean)
+      : stagedScreenshotIds
+        ? [stagedScreenshotIds]
+        : [];
     clearTimeout(this._idleMotionTimer);
     this.audio.stopAll();
     this.isThinking = true;
     document.getElementById("btn-send").disabled = true;
-    this._setStatus("thinking", includeScreenshot ? "觀察螢幕與串流思考中..." : "串流思考中...");
+    this._setStatus("thinking", includeScreenshot ? "觀察圖片與串流思考中..." : "串流思考中...");
     this.stage.setEmotion("thinking", { loop: true });
 
     const ttsMode = this.config?.tts?.mode || "off";
@@ -1434,7 +1539,8 @@ class HanserApp {
           message,
           include_screenshot: includeScreenshot,
           confirmed_vision: confirmedVision,
-          staged_screenshot_id: stagedScreenshotId,
+          staged_screenshot_id: idsList[0] || null,
+          staged_screenshot_ids: idsList,
         }),
       });
       if (!resp.ok) {
@@ -1454,7 +1560,8 @@ class HanserApp {
         if (evType === "confirm") {
           this.pendingVisionConfirm = {
             message: payload.pending_message,
-            stagedScreenshotId: payload.staged_screenshot_id || stagedScreenshotId,
+            stagedScreenshotId: payload.staged_screenshot_id || idsList[0] || null,
+            stagedScreenshotIds: Array.isArray(payload.staged_screenshot_ids) ? payload.staged_screenshot_ids : idsList,
           };
           document.getElementById("vision-confirm-text").textContent = payload.notice;
           document.getElementById("vision-confirm-dialog").classList.add("open");
@@ -1519,7 +1626,9 @@ class HanserApp {
             }
           }
           const srcInfo = payload.screenshot_meta
-            ? `視覺 ${payload.screenshot_meta.width}×${payload.screenshot_meta.height}`
+            ? (payload.screenshot_meta.count || 1) > 1
+              ? `視覺 ${payload.screenshot_meta.count} 張圖片`
+              : `視覺 ${payload.screenshot_meta.width}×${payload.screenshot_meta.height}`
             : "";
           this.showSpeechBubble(finalText, finalEmotion, srcInfo, 14000);
 

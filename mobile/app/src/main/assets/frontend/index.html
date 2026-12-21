@@ -64,20 +64,22 @@
     <footer id="chat-dock" class="chat-dock">
       <!-- Quick Vision Picker Sheet (Gallery / Camera / Screen Freeze-Frame) -->
       <div id="vision-picker-bar" class="vision-picker-bar hidden">
-        <button id="btn-pick-gallery" type="button" class="btn-secondary mini-btn btn-with-icon"><span data-icon="palette" data-size="13"></span>相簿選圖</button>
+        <button id="btn-pick-gallery" type="button" class="btn-secondary mini-btn btn-with-icon"><span data-icon="palette" data-size="13"></span>相簿多選</button>
         <button id="btn-take-photo" type="button" class="btn-secondary mini-btn btn-with-icon"><span data-icon="camera" data-size="13"></span>相機拍照</button>
         <button id="btn-stage-screen" type="button" class="btn-primary mini-btn btn-with-icon"><span data-icon="scan-eye" data-size="13"></span>定格螢幕</button>
         <button id="btn-close-vpicker" type="button" class="mini-icon-btn" aria-label="關閉"><span data-icon="x" data-size="12"></span></button>
       </div>
 
       <div id="vision-disclosure" class="vision-disclosure hidden">
-        <img id="vision-thumb" class="vision-thumb hidden" alt="圖片預覽" />
-        <span class="vision-disclosure-copy">
-          <span class="inline-icon-text"><span data-icon="camera" data-size="13"></span><span id="vision-mode-prefix">已附帶圖片 · 傳送至：</span><strong id="vision-provider-label"></strong></span>
-        </span>
-        <div id="vision-staged-actions" class="vision-staged-actions hidden">
-          <button id="btn-cancel-shot" type="button" class="mini-icon-btn" title="取消附帶此圖" aria-label="取消圖片"><span data-icon="x" data-size="12"></span></button>
+        <div class="vision-disclosure-header">
+          <span class="vision-disclosure-copy">
+            <span class="inline-icon-text"><span data-icon="camera" data-size="13"></span><span id="vision-mode-prefix">已附帶圖片 · 傳送至：</span><strong id="vision-provider-label"></strong></span>
+          </span>
+          <div id="vision-staged-actions" class="vision-staged-actions hidden">
+            <button id="btn-cancel-shot" type="button" class="mini-icon-btn" title="清除全部圖片" aria-label="清除全部圖片"><span data-icon="x" data-size="12"></span></button>
+          </div>
         </div>
+        <div id="vision-thumbs" class="vision-thumbs hidden"></div>
       </div>
 
       <div class="chat-input-row">

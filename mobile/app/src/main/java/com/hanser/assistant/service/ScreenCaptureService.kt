@@ -63,6 +63,8 @@ class ScreenCaptureService : Service() {
             get() = instance?.projection != null
     }
 
+    fun hasLatestFrame(): Boolean = latestFrameRef.get() != null
+
     private var projection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
@@ -202,14 +204,20 @@ class ScreenCaptureService : Service() {
             }
             if (hidOverlay || hidMain) {
                 val beforeSeq = frameSeq.get()
-                val minWaitMs = if (hidMain) 360L else 75L
-                val maxWaitMs = if (hidMain) 560L else 170L
+                val minWaitMs = if (hidMain) 360L else 80L
+                val maxWaitMs = if (hidMain) 600L else 220L
                 val startMs = System.currentTimeMillis()
                 while (true) {
                     val elapsed = System.currentTimeMillis() - startMs
-                    if (elapsed >= minWaitMs && frameSeq.get() > beforeSeq) break
+                    if (elapsed >= minWaitMs && frameSeq.get() > beforeSeq && latestFrameRef.get() != null) break
                     if (elapsed >= maxWaitMs) break
                     try { Thread.sleep(15) } catch (_: Exception) { break }
+                }
+            }
+            if (latestFrameRef.get() == null) {
+                val waitStart = System.currentTimeMillis()
+                while (latestFrameRef.get() == null && System.currentTimeMillis() - waitStart < 500L) {
+                    try { Thread.sleep(20) } catch (_: Exception) { break }
                 }
             }
             val bmp = latestFrameRef.get() ?: return null

@@ -68,7 +68,7 @@ class WatchCompanionService:
         if p == "openai":
             return bool(self._state.vault.get("openai_api_key"))
         if p == "deepseek":
-            return bool(self._state.vault.get("deepseek_api_key")) and "vl" in cfg.ai.deepseek_model.lower()
+            return bool(self._state.vault.get("deepseek_api_key"))
         return True  # custom / Ollama endpoint may not require an API key
 
     async def _loop(self) -> None:

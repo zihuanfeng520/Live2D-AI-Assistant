@@ -129,24 +129,30 @@ class LocalApiServer(
                         call.respondJson(mapOf("detail" to "訊息內容不能為空。"), HttpStatusCode.BadRequest)
                         return@post
                     }
-                    val stagedId = body.get("staged_screenshot_id")?.takeIf { !it.isJsonNull }?.asString
+                    val stagedIds = extractStagedIds(body)
                     val includeShot = body.get("include_screenshot")?.asBoolean ?: false
                     val confirmed = body.get("confirmed_vision")?.asBoolean ?: false
                     val cfg = app.configStore.config
-                    val staged = synchronized(stagedImages) { stagedId?.let { stagedImages[it] } }
-                    val wantsShot = staged != null || includeShot || "+截圖" in rawMsg || "+截图" in rawMsg
+                    val hasStaged = synchronized(stagedImages) { stagedIds.any { stagedImages.containsKey(it) } }
+                    val wantsShot = hasStaged || includeShot || "+截圖" in rawMsg || "+截图" in rawMsg
                     val cleanMsg = rawMsg.replace("+截圖", "").replace("+截图", "").trim()
                         .ifEmpty { if (wantsShot) cfg.vision.default_f2_prompt else "" }
 
                     if (wantsShot && cfg.vision.confirm_before_send && !confirmed) {
                         val prov = cfg.activeProviderSummary()
+                        val validIds = synchronized(stagedImages) { stagedIds.filter { stagedImages.containsKey(it) } }
                         call.respondJson(
                             mapOf(
                                 "requires_vision_confirmation" to true,
                                 "provider_summary" to prov,
                                 "pending_message" to rawMsg,
-                                "staged_screenshot_id" to staged?.id,
-                                "notice" to "即將傳送畫面至 ${prov["provider_label"]} (${prov["model"]})，圖片僅存於記憶體不寫入硬碟。"
+                                "staged_screenshot_id" to validIds.firstOrNull(),
+                                "staged_screenshot_ids" to validIds,
+                                "notice" to if (validIds.size > 1) {
+                                    "即將傳送 ${validIds.size} 張圖片至 ${prov["provider_label"]} (${prov["model"]})，圖片僅存於記憶體不寫入硬碟。"
+                                } else {
+                                    "即將傳送畫面至 ${prov["provider_label"]} (${prov["model"]})，圖片僅存於記憶體不寫入硬碟。"
+                                }
                             )
                         )
                         return@post
@@ -154,10 +160,28 @@ class LocalApiServer(
 
                     chatMutex.withLock {
                         try {
-                            val img: StagedImage? = if (wantsShot) {
-                                synchronized(stagedImages) { stagedId?.let { stagedImages.remove(it) } }
-                                    ?: ScreenCaptureService.instance?.captureCurrentScreen(cfg.vision.max_width, cfg.vision.jpeg_quality)
-                            } else null
+                            val imgs: List<StagedImage> = if (wantsShot) {
+                                val fromStaged = synchronized(stagedImages) {
+                                    stagedIds.mapNotNull { stagedImages.remove(it) }
+                                }
+                                if (fromStaged.isNotEmpty()) {
+                                    fromStaged
+                                } else {
+                                    val captured = ScreenCaptureService.instance?.captureCurrentScreen(
+                                        cfg.vision.max_width,
+                                        cfg.vision.jpeg_quality
+                                    )
+                                    if (captured != null) listOf(captured) else emptyList()
+                                }
+                            } else emptyList()
+
+                            if (wantsShot && imgs.isEmpty()) {
+                                call.respondJson(
+                                    mapOf("detail" to "尚未取得螢幕畫面（請確認已授予螢幕擷取權限後再點一次「看圖」）。"),
+                                    HttpStatusCode.PreconditionFailed
+                                )
+                                return@withLock
+                            }
 
                             val history = app.memoryStore.getRecentMessages(cfg.memory.max_short_term_turns)
                             val sysPrompt = app.memoryStore.buildSystemPrompt(
@@ -166,8 +190,8 @@ class LocalApiServer(
                                 maxFacts = cfg.memory.max_retrieved_facts,
                                 availableDances = app.assetCatalog.listDances()
                             )
-                            val reply = app.aiService.chat(cfg, sysPrompt, history, cleanMsg, img)
-                            val userRec = app.memoryStore.addMessage("user", cleanMsg, hasScreenshot = img != null)
+                            val reply = app.aiService.chat(cfg, sysPrompt, history, cleanMsg, imgs)
+                            val userRec = app.memoryStore.addMessage("user", cleanMsg, hasScreenshot = imgs.isNotEmpty())
                             val botRec = app.memoryStore.addMessage("assistant", reply.text, reply.emotion)
                             val savedFacts = if (cfg.memory.enable_long_term) {
                                 reply.rememberedFacts.map { app.memoryStore.addFact(it, "user_info") }
@@ -183,6 +207,7 @@ class LocalApiServer(
                                 }
                             }
                             val segs = if (cfg.tts.enabled && cfg.tts.mode != "off" && !cfg.tts.muted) splitTtsSegments(reply.text) else emptyList()
+                            val firstImg = imgs.firstOrNull()
                             call.respondJson(
                                 mapOf(
                                     "user_message" to userRec,
@@ -193,7 +218,14 @@ class LocalApiServer(
                                     "remembered_facts" to savedFacts,
                                     "compacted" to compacted,
                                     "provider_summary" to cfg.activeProviderSummary(),
-                                    "screenshot_meta" to img?.let { mapOf("width" to it.width, "height" to it.height, "kb" to maxOf(1, it.jpegBytes.size / 1024)) }
+                                    "screenshot_meta" to firstImg?.let {
+                                        mapOf(
+                                            "width" to it.width,
+                                            "height" to it.height,
+                                            "kb" to imgs.sumOf { s -> maxOf(1, s.jpegBytes.size / 1024) },
+                                            "count" to imgs.size
+                                        )
+                                    }
                                 )
                             )
                         } catch (e: AiServiceError) {
@@ -211,11 +243,12 @@ class LocalApiServer(
                         call.respondJson(mapOf("detail" to "訊息內容不能為空。"), HttpStatusCode.BadRequest)
                         return@post
                     }
-                    val stagedId = body.get("staged_screenshot_id")?.takeIf { !it.isJsonNull }?.asString
+                    val stagedIds = extractStagedIds(body)
                     val includeShot = body.get("include_screenshot")?.asBoolean ?: false
                     val confirmed = body.get("confirmed_vision")?.asBoolean ?: false
                     val cfg = app.configStore.config
-                    val hasStaged = synchronized(stagedImages) { stagedId != null && stagedImages.containsKey(stagedId) }
+                    val validIds = synchronized(stagedImages) { stagedIds.filter { stagedImages.containsKey(it) } }
+                    val hasStaged = validIds.isNotEmpty()
                     val wantsShot = hasStaged || includeShot || "+截圖" in rawMsg || "+截图" in rawMsg
                     val cleanMsg = rawMsg.replace("+截圖", "").replace("+截图", "").trim()
                         .ifEmpty { if (wantsShot) cfg.vision.default_f2_prompt else "" }
@@ -235,8 +268,13 @@ class LocalApiServer(
                                     "requires_vision_confirmation" to true,
                                     "provider_summary" to prov,
                                     "pending_message" to rawMsg,
-                                    "staged_screenshot_id" to if (hasStaged) stagedId else null,
-                                    "notice" to "即將傳送畫面至 ${prov["provider_label"]} (${prov["model"]})，圖片僅存於記憶體不寫入硬碟。"
+                                    "staged_screenshot_id" to validIds.firstOrNull(),
+                                    "staged_screenshot_ids" to validIds,
+                                    "notice" to if (validIds.size > 1) {
+                                        "即將傳送 ${validIds.size} 張圖片至 ${prov["provider_label"]} (${prov["model"]})，圖片僅存於記憶體不寫入硬碟。"
+                                    } else {
+                                        "即將傳送畫面至 ${prov["provider_label"]} (${prov["model"]})，圖片僅存於記憶體不寫入硬碟。"
+                                    }
                                 )
                             )
                             return@respondTextWriter
@@ -244,10 +282,25 @@ class LocalApiServer(
 
                         chatMutex.withLock {
                             try {
-                                val img: StagedImage? = if (wantsShot) {
-                                    synchronized(stagedImages) { stagedId?.let { stagedImages.remove(it) } }
-                                        ?: ScreenCaptureService.instance?.captureCurrentScreen(cfg.vision.max_width, cfg.vision.jpeg_quality)
-                                } else null
+                                val imgs: List<StagedImage> = if (wantsShot) {
+                                    val fromStaged = synchronized(stagedImages) {
+                                        stagedIds.mapNotNull { stagedImages.remove(it) }
+                                    }
+                                    if (fromStaged.isNotEmpty()) {
+                                        fromStaged
+                                    } else {
+                                        val captured = ScreenCaptureService.instance?.captureCurrentScreen(
+                                            cfg.vision.max_width,
+                                            cfg.vision.jpeg_quality
+                                        )
+                                        if (captured != null) listOf(captured) else emptyList()
+                                    }
+                                } else emptyList()
+
+                                if (wantsShot && imgs.isEmpty()) {
+                                    emit("error", mapOf("detail" to "尚未取得螢幕畫面（請確認已授予螢幕擷取權限後再點一次「看圖」）。"))
+                                    return@withLock
+                                }
 
                                 val history = app.memoryStore.getRecentMessages(cfg.memory.max_short_term_turns)
                                 val sysPrompt = app.memoryStore.buildSystemPrompt(
@@ -298,7 +351,7 @@ class LocalApiServer(
                                     }
                                 }
 
-                                app.aiService.chatStream(cfg, sysPrompt, history, cleanMsg, img).collect { chunk ->
+                                app.aiService.chatStream(cfg, sysPrompt, history, cleanMsg, imgs).collect { chunk ->
                                     fullRaw.append(chunk)
                                     var visible = ""
                                     if (!headerResolved) {
@@ -374,7 +427,7 @@ class LocalApiServer(
                                 val parsed = parseAiResponse(fullRaw.toString())
                                 val finalText = parsed.text.ifBlank { "嗯？我剛剛好像走神了一下下，可以再說一次嗎？" }
                                 val finalEmotion = if (emittedEmotion != "neutral") emittedEmotion else parsed.emotion
-                                val userRec = app.memoryStore.addMessage("user", cleanMsg, hasScreenshot = img != null)
+                                val userRec = app.memoryStore.addMessage("user", cleanMsg, hasScreenshot = imgs.isNotEmpty())
                                 val botRec = app.memoryStore.addMessage("assistant", finalText, finalEmotion)
                                 val savedFacts = if (cfg.memory.enable_long_term) {
                                     parsed.rememberedFacts.map { app.memoryStore.addFact(it, "user_info") }
@@ -389,6 +442,7 @@ class LocalApiServer(
                                         compacted = true
                                     }
                                 }
+                                val firstImg = imgs.firstOrNull()
                                 emit(
                                     "done",
                                     mapOf(
@@ -399,7 +453,14 @@ class LocalApiServer(
                                         "remembered_facts" to savedFacts,
                                         "compacted" to compacted,
                                         "provider_summary" to cfg.activeProviderSummary(),
-                                        "screenshot_meta" to img?.let { mapOf("width" to it.width, "height" to it.height, "kb" to maxOf(1, it.jpegBytes.size / 1024)) }
+                                        "screenshot_meta" to firstImg?.let {
+                                            mapOf(
+                                                "width" to it.width,
+                                                "height" to it.height,
+                                                "kb" to imgs.sumOf { s -> maxOf(1, s.jpegBytes.size / 1024) },
+                                                "count" to imgs.size
+                                            )
+                                        }
                                     )
                                 )
                             } catch (e: AiServiceError) {
@@ -915,9 +976,23 @@ class LocalApiServer(
         engine = null
     }
 
+    private fun extractStagedIds(body: JsonObject): List<String> {
+        val ids = LinkedHashSet<String>()
+        val arr = body.get("staged_screenshot_ids")?.takeIf { it.isJsonArray }?.asJsonArray
+        if (arr != null) {
+            for (el in arr) {
+                val s = el?.takeIf { !it.isJsonNull }?.asString?.trim()
+                if (!s.isNullOrEmpty()) ids.add(s)
+            }
+        }
+        val single = body.get("staged_screenshot_id")?.takeIf { !it.isJsonNull }?.asString?.trim()
+        if (!single.isNullOrEmpty()) ids.add(single)
+        return ids.toList()
+    }
+
     fun stageImage(img: StagedImage) {
         synchronized(stagedImages) {
-            while (stagedImages.size >= 3) {
+            while (stagedImages.size >= 12) {
                 stagedImages.remove(stagedImages.keys.first())
             }
             stagedImages[img.id] = img
@@ -925,15 +1000,26 @@ class LocalApiServer(
     }
 
     fun stageAndBroadcastImage(img: StagedImage, sourceLabel: String) {
-        stageImage(img)
-        broadcast(
-            "image_staged",
+        stageAndBroadcastImages(listOf(img), sourceLabel)
+    }
+
+    fun stageAndBroadcastImages(imgs: List<StagedImage>, sourceLabel: String) {
+        if (imgs.isEmpty()) return
+        val items = imgs.map { img ->
+            stageImage(img)
             mapOf(
                 "screenshot_id" to img.id,
                 "width" to img.width,
                 "height" to img.height,
                 "kb" to maxOf(1, img.jpegBytes.size / 1024),
                 "thumbnail_data_url" to img.thumbnailDataUrl,
+                "source_label" to sourceLabel
+            )
+        }
+        broadcast(
+            "images_staged",
+            mapOf(
+                "items" to items,
                 "source_label" to sourceLabel
             )
         )
