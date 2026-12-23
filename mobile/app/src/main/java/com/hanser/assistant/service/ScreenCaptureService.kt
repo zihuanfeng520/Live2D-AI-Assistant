@@ -313,11 +313,13 @@ class ScreenCaptureService : Service() {
                 query = "手機 遊戲 影片 陪伴",
                 maxFacts = minOf(8, cfg.memory.max_retrieved_facts)
             )
-            val reply = app.aiService.chat(cfg, sysPrompt, history, cfg.vision.watch_prompt, shot)
+            val recentImgs = app.server?.getRecentImages(cfg).orEmpty()
+            val reply = app.aiService.chat(cfg, sysPrompt, history, cfg.vision.watch_prompt, shot, recentImgs)
             if (reply.text.uppercase().contains("[SKIP]") || reply.text.trim().length < 2) {
                 lastStatus = "AI 判斷無須打擾，繼續安靜陪看"
                 mapOf("reacted" to false, "reason" to "ai_skipped", "diff" to diff)
             } else {
+                app.server?.rememberImages(cfg, listOf(shot), "陪看畫面")
                 lastReactMs = System.currentTimeMillis()
                 lastStatus = String.format("已主動搭話（變化 %.1f%%）", diff * 100.0)
                 val botRec = app.memoryStore.addMessage("assistant", reply.text, reply.emotion, hasScreenshot = true)

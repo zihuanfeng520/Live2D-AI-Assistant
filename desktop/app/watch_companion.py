@@ -154,10 +154,13 @@ class WatchCompanionService:
                     history=history,
                     user_text=cfg.vision.watch_prompt,
                     screenshot=shot,
+                    recent_images=self._state.get_recent_images(cfg),
                 )
                 if "[SKIP]" in reply.text.upper() or len(reply.text.strip()) < 2:
                     self._last_status = "AI 判斷無須打擾，繼續安靜陪伴"
                     return {"reacted": False, "reason": "ai_skipped", "diff": diff}
+
+                self._state.remember_screenshot(cfg, shot, "陪看畫面")
 
                 self._last_react_ts = time.monotonic()
                 self._last_status = f"已主動搭話（變化 {diff:.1%}）"

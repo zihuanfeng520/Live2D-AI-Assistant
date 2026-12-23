@@ -98,14 +98,17 @@ class AIService:
         history: List[ChatMessage],
         user_text: str,
         screenshot: Optional[ScreenshotPayload] = None,
+        recent_images: Optional[List[Tuple[str, ScreenshotPayload]]] = None,
     ) -> AIReply:
         provider = cfg.ai.provider
         if provider == "gemini":
-            raw = await self._call_gemini(cfg, system_prompt, history, user_text, screenshot)
+            raw = await self._call_gemini(
+                cfg, system_prompt, history, user_text, screenshot, recent_images
+            )
             model = cfg.ai.gemini_model
         elif provider in ("deepseek", "openai", "custom"):
             raw, model = await self._call_openai_compat(
-                cfg, provider, system_prompt, history, user_text, screenshot
+                cfg, provider, system_prompt, history, user_text, screenshot, recent_images
             )
         else:
             raise AIServiceError(f"不支援的 AI 服務提供者：{provider}")
@@ -130,19 +133,116 @@ class AIService:
         history: List[ChatMessage],
         user_text: str,
         screenshot: Optional[ScreenshotPayload] = None,
+        recent_images: Optional[List[Tuple[str, ScreenshotPayload]]] = None,
     ) -> AsyncGenerator[str, None]:
         """Streams raw text deltas from Gemini or OpenAI-compatible providers via SSE."""
         provider = cfg.ai.provider
         if provider == "gemini":
-            async for chunk in self._stream_gemini(cfg, system_prompt, history, user_text, screenshot):
+            async for chunk in self._stream_gemini(
+                cfg, system_prompt, history, user_text, screenshot, recent_images
+            ):
                 yield chunk
         elif provider in ("deepseek", "openai", "custom"):
             async for chunk in self._stream_openai_compat(
-                cfg, provider, system_prompt, history, user_text, screenshot
+                cfg, provider, system_prompt, history, user_text, screenshot, recent_images
             ):
                 yield chunk
         else:
             raise AIServiceError(f"不支援的 AI 服務提供者：{provider}")
+
+    @staticmethod
+    def _build_gemini_user_parts(
+        user_text: str,
+        screenshot: Optional[ScreenshotPayload],
+        recent_images: Optional[List[Tuple[str, ScreenshotPayload]]],
+    ) -> List[dict]:
+        hist_imgs = list(recent_images or [])
+        if not hist_imgs:
+            parts: List[dict] = [{"text": user_text}]
+            if screenshot is not None:
+                parts.append(
+                    {"inline_data": {"mime_type": "image/jpeg", "data": screenshot.base64_str}}
+                )
+            return parts
+
+        parts = []
+        for idx, (label, img) in enumerate(hist_imgs, start=1):
+            parts.append({"text": f"[稍早看過的歷史畫面 {idx}（{label}）]"})
+            parts.append({"inline_data": {"mime_type": "image/jpeg", "data": img.base64_str}})
+        if screenshot is not None:
+            parts.append({"text": "[以下為目前最新畫面，請結合前述歷史畫面對比或回應使用者]"})
+            parts.append(
+                {"inline_data": {"mime_type": "image/jpeg", "data": screenshot.base64_str}}
+            )
+            parts.append({"text": user_text})
+        else:
+            parts.append(
+                {
+                    "text": (
+                        f"[以上為稍早看過的最近 {len(hist_imgs)} 張畫面，僅供回答使用者追問時參考]\n"
+                        f"{user_text}"
+                    )
+                }
+            )
+        return parts
+
+    @staticmethod
+    def _build_openai_user_content(
+        user_text: str,
+        screenshot: Optional[ScreenshotPayload],
+        recent_images: Optional[List[Tuple[str, ScreenshotPayload]]],
+    ):
+        hist_imgs = list(recent_images or [])
+        if not hist_imgs and screenshot is None:
+            return user_text
+        if not hist_imgs and screenshot is not None:
+            return [
+                {"type": "text", "text": user_text},
+                {
+                    "type": "image_url",
+                    "image_url": {
+                        "url": f"data:image/jpeg;base64,{screenshot.base64_str}",
+                        "detail": "auto",
+                    },
+                },
+            ]
+        blocks: List[dict] = []
+        for idx, (label, img) in enumerate(hist_imgs, start=1):
+            blocks.append({"type": "text", "text": f"[稍早看過的歷史畫面 {idx}（{label}）]"})
+            blocks.append(
+                {
+                    "type": "image_url",
+                    "image_url": {
+                        "url": f"data:image/jpeg;base64,{img.base64_str}",
+                        "detail": "auto",
+                    },
+                }
+            )
+        if screenshot is not None:
+            blocks.append(
+                {"type": "text", "text": "[以下為目前最新畫面，請結合前述歷史畫面對比或回應使用者]"}
+            )
+            blocks.append(
+                {
+                    "type": "image_url",
+                    "image_url": {
+                        "url": f"data:image/jpeg;base64,{screenshot.base64_str}",
+                        "detail": "auto",
+                    },
+                }
+            )
+            blocks.append({"type": "text", "text": user_text})
+        else:
+            blocks.append(
+                {
+                    "type": "text",
+                    "text": (
+                        f"[以上為稍早看過的最近 {len(hist_imgs)} 張畫面，僅供回答使用者追問時參考]\n"
+                        f"{user_text}"
+                    ),
+                }
+            )
+        return blocks
 
     async def _stream_gemini(
         self,
@@ -151,6 +251,7 @@ class AIService:
         history: List[ChatMessage],
         user_text: str,
         screenshot: Optional[ScreenshotPayload],
+        recent_images: Optional[List[Tuple[str, ScreenshotPayload]]] = None,
     ) -> AsyncGenerator[str, None]:
         api_key = self.vault.get("gemini_api_key")
         if not api_key:
@@ -164,11 +265,7 @@ class AIService:
             role = "user" if msg.role == "user" else "model"
             contents.append({"role": role, "parts": [{"text": msg.content}]})
 
-        user_parts: List[dict] = [{"text": user_text}]
-        if screenshot is not None:
-            user_parts.append(
-                {"inline_data": {"mime_type": "image/jpeg", "data": screenshot.base64_str}}
-            )
+        user_parts = self._build_gemini_user_parts(user_text, screenshot, recent_images)
         contents.append({"role": "user", "parts": user_parts})
 
         payload = {
@@ -222,6 +319,7 @@ class AIService:
         history: List[ChatMessage],
         user_text: str,
         screenshot: Optional[ScreenshotPayload],
+        recent_images: Optional[List[Tuple[str, ScreenshotPayload]]] = None,
     ) -> AsyncGenerator[str, None]:
         if provider == "deepseek":
             api_key = self.vault.get("deepseek_api_key")
@@ -245,24 +343,12 @@ class AIService:
             role = "user" if msg.role == "user" else "assistant"
             messages.append({"role": role, "content": msg.content})
 
-        if screenshot is not None:
-            messages.append(
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": user_text},
-                        {
-                            "type": "image_url",
-                            "image_url": {
-                                "url": f"data:image/jpeg;base64,{screenshot.base64_str}",
-                                "detail": "auto",
-                            },
-                        },
-                    ],
-                }
-            )
-        else:
-            messages.append({"role": "user", "content": user_text})
+        messages.append(
+            {
+                "role": "user",
+                "content": self._build_openai_user_content(user_text, screenshot, recent_images),
+            }
+        )
 
         headers = {"Content-Type": "application/json"}
         if api_key:
@@ -410,6 +496,7 @@ class AIService:
         history: List[ChatMessage],
         user_text: str,
         screenshot: Optional[ScreenshotPayload],
+        recent_images: Optional[List[Tuple[str, ScreenshotPayload]]] = None,
     ) -> str:
         api_key = self.vault.get("gemini_api_key")
         if not api_key:
@@ -423,16 +510,7 @@ class AIService:
             role = "user" if msg.role == "user" else "model"
             contents.append({"role": role, "parts": [{"text": msg.content}]})
 
-        user_parts: List[dict] = [{"text": user_text}]
-        if screenshot is not None:
-            user_parts.append(
-                {
-                    "inline_data": {
-                        "mime_type": "image/jpeg",
-                        "data": screenshot.base64_str,
-                    }
-                }
-            )
+        user_parts = self._build_gemini_user_parts(user_text, screenshot, recent_images)
         contents.append({"role": "user", "parts": user_parts})
 
         payload = {
@@ -476,6 +554,7 @@ class AIService:
         history: List[ChatMessage],
         user_text: str,
         screenshot: Optional[ScreenshotPayload],
+        recent_images: Optional[List[Tuple[str, ScreenshotPayload]]] = None,
     ) -> Tuple[str, str]:
         if provider == "deepseek":
             api_key = self.vault.get("deepseek_api_key")
@@ -499,24 +578,12 @@ class AIService:
             role = "user" if msg.role == "user" else "assistant"
             messages.append({"role": role, "content": msg.content})
 
-        if screenshot is not None:
-            messages.append(
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": user_text},
-                        {
-                            "type": "image_url",
-                            "image_url": {
-                                "url": f"data:image/jpeg;base64,{screenshot.base64_str}",
-                                "detail": "auto",
-                            },
-                        },
-                    ],
-                }
-            )
-        else:
-            messages.append({"role": "user", "content": user_text})
+        messages.append(
+            {
+                "role": "user",
+                "content": self._build_openai_user_content(user_text, screenshot, recent_images),
+            }
+        )
 
         headers = {"Content-Type": "application/json"}
         if api_key:

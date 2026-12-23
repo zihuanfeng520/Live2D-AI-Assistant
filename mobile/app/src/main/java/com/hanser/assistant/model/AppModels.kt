@@ -29,6 +29,7 @@ data class VisionConfig(
     var max_width: Int = 1080,
     var jpeg_quality: Int = 78,
     var confirm_before_send: Boolean = false,
+    var recent_image_memory_count: Int = 0,
     var default_f2_prompt: String = "看看這張畫面，用自然、可愛的口吻跟我聊聊你看到了什麼！",
     var watch_mode_enabled: Boolean = false,
     var watch_interval_seconds: Int = 45,

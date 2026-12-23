@@ -7,10 +7,11 @@ import json
 import logging
 import mimetypes
 import re
+import time
 import uuid
 import webbrowser
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from urllib.parse import unquote, urlparse
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
@@ -191,8 +192,30 @@ class AppState:
         self.desktop = DesktopBridgeHooks()
         self._chat_lock: Optional[asyncio.Lock] = None
         self.is_busy = False
-        # In-memory only staged freeze-frame screenshots (never written to disk)
+        # In-memory only staged freeze-frame screenshots & optional recent image memory (never written to disk)
         self._staged_screenshots: Dict[str, ScreenshotPayload] = {}
+        self._recent_screenshots: List[Tuple[str, ScreenshotPayload]] = []
+
+    def get_recent_images(self, cfg: Any) -> List[Tuple[str, ScreenshotPayload]]:
+        limit = int(getattr(cfg.vision, "recent_image_memory_count", 0) or 0)
+        if limit <= 0 or not cfg.vision.enabled:
+            self._recent_screenshots.clear()
+            return []
+        return list(self._recent_screenshots[-limit:])
+
+    def remember_screenshot(self, cfg: Any, shot: Optional[ScreenshotPayload], source_label: str = "對話截圖") -> None:
+        limit = int(getattr(cfg.vision, "recent_image_memory_count", 0) or 0)
+        if limit <= 0 or shot is None:
+            if limit <= 0:
+                self._recent_screenshots.clear()
+            return
+        stamp = time.strftime("%H:%M:%S")
+        self._recent_screenshots.append((f"{stamp} {source_label}", shot))
+        if len(self._recent_screenshots) > limit:
+            self._recent_screenshots = self._recent_screenshots[-limit:]
+
+    def clear_recent_screenshots(self) -> None:
+        self._recent_screenshots.clear()
 
     def get_chat_lock(self) -> asyncio.Lock:
         if self._chat_lock is None:
@@ -321,7 +344,10 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
                     history=history,
                     user_text=clean_msg,
                     screenshot=screenshot_payload,
+                    recent_images=st.get_recent_images(cfg),
                 )
+                if screenshot_payload is not None:
+                    st.remember_screenshot(cfg, screenshot_payload, "對話截圖")
 
                 user_record = st.memory_mgr.add_message(
                     "user", clean_msg, has_screenshot=wants_screenshot
@@ -550,6 +576,7 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
                         history=history,
                         user_text=clean_msg,
                         screenshot=screenshot_payload,
+                        recent_images=st.get_recent_images(cfg),
                     ):
                         full_raw += chunk
                         visible_piece = ""
@@ -634,6 +661,8 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
                     user_record = st.memory_mgr.add_message(
                         "user", clean_msg, has_screenshot=wants_screenshot
                     )
+                    if screenshot_payload is not None:
+                        st.remember_screenshot(cfg, screenshot_payload, "對話截圖")
                     bot_record = st.memory_mgr.add_message(
                         "assistant", cleaned_text, emotion=final_emotion
                     )
@@ -1093,11 +1122,13 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
     @app.delete("/api/memory/short-term")
     async def clear_short_term() -> dict:
         st.memory_mgr.clear_short_term()
+        st.clear_recent_screenshots()
         return {"cleared": True}
 
     @app.delete("/api/memory/all")
     async def clear_all_memory() -> dict:
         st.memory_mgr.clear_all()
+        st.clear_recent_screenshots()
         return {"cleared": True}
 
     # -----------------------------------------------------------------------

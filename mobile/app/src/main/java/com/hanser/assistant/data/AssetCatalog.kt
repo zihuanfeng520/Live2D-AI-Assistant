@@ -28,9 +28,12 @@ class AssetCatalog(private val context: Context) {
     private val customPmxDir = File(customRoot, "pmx").apply { mkdirs() }
 
     private val pmxDisplayNames = mapOf(
-        "hanserdress" to "Hanser 小禮服",
+        "hanserdress" to "Hanser 小禮服（新版）",
         "hansernormal" to "Hanser 常服",
         "hansertan" to "Hanser 偵探服",
+        "hansermaid" to "Hanser 女僕裝",
+        "hansergufeng" to "Hanser 古風裝",
+        "hanserblack" to "Hanser 黑禮服",
         "wolf" to "銀狼 (Silver Wolf)",
         "wolf999" to "銀狼 LV.999 (Silver Wolf)"
     )
@@ -200,7 +203,9 @@ class AssetCatalog(private val context: Context) {
         val pmxIds = discoverPmxModels().map { it["id"].toString() }
         val map = LinkedHashMap<String, CharacterCard>()
 
-        val hanserOutfits = listOf("hanserdress", "hansernormal", "hansertan").filter { it in pmxIds }.toMutableList()
+        val hanserOutfits = listOf(
+            "hanserdress", "hansernormal", "hansertan", "hansermaid", "hansergufeng", "hanserblack"
+        ).filter { it in pmxIds }.toMutableList()
         if (hanserOutfits.isEmpty() && pmxIds.isNotEmpty()) hanserOutfits.add(pmxIds.first())
         val isStarterOnly = hanserOutfits.firstOrNull() == "starter_lumi"
         map["hanser"] = CharacterCard(

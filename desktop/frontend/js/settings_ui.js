@@ -398,6 +398,16 @@ export class SettingsUI {
               { value: "on_send", label: "按下「傳送」的瞬間才即時擷取當時螢幕畫面" },
             ])}
           </div>
+          <div class="field" style="grid-column: 1 / -1;">
+            <label>視覺畫面記憶（記住最近幾張圖片供追問與前後對比・僅存於記憶體）</label>
+            ${this._customSelect("vision.recent_image_memory_count", String(c.vision.recent_image_memory_count ?? 0), [
+              { value: "0", label: "關閉（僅送當次畫面，最省 Token・預設）" },
+              { value: "1", label: "記住最近 1 張畫面（適合前後畫面對比與追問細節）" },
+              { value: "2", label: "記住最近 2 張畫面（適合連續追番／對局過程）" },
+              { value: "3", label: "記住最近 3 張畫面（完整視覺脈絡，會略增圖片 Token）" },
+            ])}
+            <div class="resource-desc" style="margin-top:4px;">開啟後圖片僅暫存於記憶體、絕不寫入硬碟；清除短期記憶或關閉程式會立即清空。</div>
+          </div>
           <div class="field">
             <label>截圖最大寬度 (px)</label>
             <input type="number" min="480" max="2560" value="${c.vision.max_width}" data-bind-int="vision.max_width" />
@@ -428,12 +438,12 @@ export class SettingsUI {
         </div>
         <div class="form-grid">
           <div class="field">
-            <label>螢幕檢查間隔（秒，15~300）</label>
-            <input type="number" min="15" max="300" value="${c.vision.watch_interval_seconds ?? 45}" data-bind-int="vision.watch_interval_seconds" />
+            <label>螢幕檢查間隔（秒，15~3600，如 600 = 10 分鐘）</label>
+            <input type="number" min="15" max="3600" value="${c.vision.watch_interval_seconds ?? 45}" data-bind-int="vision.watch_interval_seconds" />
           </div>
           <div class="field">
-            <label>兩次主動搭話最短冷卻（秒，20~600）</label>
-            <input type="number" min="20" max="600" value="${c.vision.watch_cooldown_seconds ?? 90}" data-bind-int="vision.watch_cooldown_seconds" />
+            <label>兩次主動搭話最短冷卻（秒，20~3600）</label>
+            <input type="number" min="20" max="3600" value="${c.vision.watch_cooldown_seconds ?? 90}" data-bind-int="vision.watch_cooldown_seconds" />
           </div>
           <div class="field" style="grid-column: 1 / -1;">
             <label>畫面變化觸發門檻 (<span id="lbl-wth">${Math.round((c.vision.watch_change_threshold ?? 0.08) * 100)}%</span>，越高代表需要更大畫面變動才搭話)</label>

@@ -88,18 +88,20 @@ class AiService(private val vault: SecretVault) {
         systemPrompt: String,
         history: List<ChatMessage>,
         userText: String,
-        image: StagedImage? = null
-    ): AiReply = chat(cfg, systemPrompt, history, userText, listOfNotNull(image))
+        image: StagedImage? = null,
+        recentImages: List<Pair<String, StagedImage>> = emptyList()
+    ): AiReply = chat(cfg, systemPrompt, history, userText, listOfNotNull(image), recentImages)
 
     suspend fun chat(
         cfg: AppConfig,
         systemPrompt: String,
         history: List<ChatMessage>,
         userText: String,
-        images: List<StagedImage>
+        images: List<StagedImage>,
+        recentImages: List<Pair<String, StagedImage>> = emptyList()
     ): AiReply = withContext(Dispatchers.IO) {
         val sb = StringBuilder()
-        chatStream(cfg, systemPrompt, history, userText, images).collect { sb.append(it) }
+        chatStream(cfg, systemPrompt, history, userText, images, recentImages).collect { sb.append(it) }
         val parsed = parseAiResponse(sb.toString())
         val finalText = parsed.text.ifBlank { "嗯？我剛剛好像走神了一下下，可以再說一次嗎？" }
         AiReply(
@@ -117,21 +119,23 @@ class AiService(private val vault: SecretVault) {
         systemPrompt: String,
         history: List<ChatMessage>,
         userText: String,
-        image: StagedImage? = null
-    ): Flow<String> = chatStream(cfg, systemPrompt, history, userText, listOfNotNull(image))
+        image: StagedImage? = null,
+        recentImages: List<Pair<String, StagedImage>> = emptyList()
+    ): Flow<String> = chatStream(cfg, systemPrompt, history, userText, listOfNotNull(image), recentImages)
 
     fun chatStream(
         cfg: AppConfig,
         systemPrompt: String,
         history: List<ChatMessage>,
         userText: String,
-        images: List<StagedImage>
+        images: List<StagedImage>,
+        recentImages: List<Pair<String, StagedImage>> = emptyList()
     ): Flow<String> = flow {
         val provider = cfg.ai.provider
         if (provider == "gemini") {
-            streamGemini(cfg, systemPrompt, history, userText, images) { emit(it) }
+            streamGemini(cfg, systemPrompt, history, userText, images, recentImages) { emit(it) }
         } else {
-            streamOpenAiCompat(cfg, provider, systemPrompt, history, userText, images) { emit(it) }
+            streamOpenAiCompat(cfg, provider, systemPrompt, history, userText, images, recentImages) { emit(it) }
         }
     }.flowOn(Dispatchers.IO)
 
@@ -141,6 +145,7 @@ class AiService(private val vault: SecretVault) {
         history: List<ChatMessage>,
         userText: String,
         images: List<StagedImage>,
+        recentImages: List<Pair<String, StagedImage>>,
         onPiece: suspend (String) -> Unit
     ) {
         val apiKey = vault.get("gemini_api_key")
@@ -159,14 +164,42 @@ class AiService(private val vault: SecretVault) {
             contents.add(obj)
         }
         val userParts = JsonArray().apply {
-            add(JsonObject().apply { addProperty("text", userText) })
-            for (img in images) {
-                add(JsonObject().apply {
-                    add("inline_data", JsonObject().apply {
-                        addProperty("mime_type", "image/jpeg")
-                        addProperty("data", img.base64)
+            if (recentImages.isEmpty()) {
+                add(JsonObject().apply { addProperty("text", userText) })
+                for (img in images) {
+                    add(JsonObject().apply {
+                        add("inline_data", JsonObject().apply {
+                            addProperty("mime_type", "image/jpeg")
+                            addProperty("data", img.base64)
+                        })
                     })
-                })
+                }
+            } else {
+                recentImages.forEachIndexed { idx, (label, img) ->
+                    add(JsonObject().apply { addProperty("text", "[稍早看過的歷史畫面 ${idx + 1}（$label）]") })
+                    add(JsonObject().apply {
+                        add("inline_data", JsonObject().apply {
+                            addProperty("mime_type", "image/jpeg")
+                            addProperty("data", img.base64)
+                        })
+                    })
+                }
+                if (images.isNotEmpty()) {
+                    add(JsonObject().apply { addProperty("text", "[以下為目前最新畫面，請結合前述歷史畫面對比或回應使用者]") })
+                    for (img in images) {
+                        add(JsonObject().apply {
+                            add("inline_data", JsonObject().apply {
+                                addProperty("mime_type", "image/jpeg")
+                                addProperty("data", img.base64)
+                            })
+                        })
+                    }
+                    add(JsonObject().apply { addProperty("text", userText) })
+                } else {
+                    add(JsonObject().apply {
+                        addProperty("text", "[以上為稍早看過的最近 ${recentImages.size} 張畫面，僅供回答使用者追問時參考]\n$userText")
+                    })
+                }
             }
         }
         contents.add(JsonObject().apply {
@@ -235,6 +268,7 @@ class AiService(private val vault: SecretVault) {
         history: List<ChatMessage>,
         userText: String,
         images: List<StagedImage>,
+        recentImages: List<Pair<String, StagedImage>>,
         onPiece: suspend (String) -> Unit
     ) {
         val (apiKey, baseUrl, model) = when (provider) {
@@ -266,20 +300,60 @@ class AiService(private val vault: SecretVault) {
                     addProperty("content", m.content)
                 })
             }
-            if (images.isNotEmpty()) {
+            if (images.isNotEmpty() || recentImages.isNotEmpty()) {
                 val arr = JsonArray().apply {
-                    add(JsonObject().apply {
-                        addProperty("type", "text")
-                        addProperty("text", userText)
-                    })
-                    for (img in images) {
+                    if (recentImages.isEmpty()) {
                         add(JsonObject().apply {
-                            addProperty("type", "image_url")
-                            add("image_url", JsonObject().apply {
-                                addProperty("url", "data:image/jpeg;base64,${img.base64}")
-                                addProperty("detail", "auto")
-                            })
+                            addProperty("type", "text")
+                            addProperty("text", userText)
                         })
+                        for (img in images) {
+                            add(JsonObject().apply {
+                                addProperty("type", "image_url")
+                                add("image_url", JsonObject().apply {
+                                    addProperty("url", "data:image/jpeg;base64,${img.base64}")
+                                    addProperty("detail", "auto")
+                                })
+                            })
+                        }
+                    } else {
+                        recentImages.forEachIndexed { idx, (label, img) ->
+                            add(JsonObject().apply {
+                                addProperty("type", "text")
+                                addProperty("text", "[稍早看過的歷史畫面 ${idx + 1}（$label）]")
+                            })
+                            add(JsonObject().apply {
+                                addProperty("type", "image_url")
+                                add("image_url", JsonObject().apply {
+                                    addProperty("url", "data:image/jpeg;base64,${img.base64}")
+                                    addProperty("detail", "auto")
+                                })
+                            })
+                        }
+                        if (images.isNotEmpty()) {
+                            add(JsonObject().apply {
+                                addProperty("type", "text")
+                                addProperty("text", "[以下為目前最新畫面，請結合前述歷史畫面對比或回應使用者]")
+                            })
+                            for (img in images) {
+                                add(JsonObject().apply {
+                                    addProperty("type", "image_url")
+                                    add("image_url", JsonObject().apply {
+                                        addProperty("url", "data:image/jpeg;base64,${img.base64}")
+                                        addProperty("detail", "auto")
+                                    })
+                                })
+                            }
+                            add(JsonObject().apply {
+                                addProperty("type", "text")
+                                addProperty("text", userText)
+                            })
+                        } else {
+                            add(JsonObject().apply {
+                                addProperty("type", "text")
+                                addProperty("text", "[以上為稍早看過的最近 ${recentImages.size} 張畫面，僅供回答使用者追問時參考]\n$userText")
+                            })
+                        }
                     }
                 }
                 add(JsonObject().apply {

@@ -111,8 +111,12 @@ class CharacterCardManager:
         pmx_ids = self._discover_pmx_ids()
         cards: Dict[str, CharacterCard] = {}
 
-        # 1. Hanser built-in card (groups hanserdress / hansernormal / hansertan)
-        hanser_outfits = [m for m in ("hanserdress", "hansernormal", "hansertan") if m in pmx_ids]
+        # 1. Hanser built-in card (groups all Hanser outfits)
+        hanser_outfits = [
+            m
+            for m in ("hanserdress", "hansernormal", "hansertan", "hansermaid", "hansergufeng", "hanserblack")
+            if m in pmx_ids
+        ]
         if not hanser_outfits and pmx_ids:
             hanser_outfits = [pmx_ids[0]]
         cards["hanser"] = CharacterCard(

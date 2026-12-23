@@ -51,7 +51,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.net.URLDecoder
+import java.text.SimpleDateFormat
 import java.util.Collections
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 interface MobileUiBridge {
@@ -73,6 +76,42 @@ class LocalApiServer(
     private val chatMutex = Mutex()
     private val wsClients = Collections.newSetFromMap(ConcurrentHashMap<WebSocketSession, Boolean>())
     private val stagedImages = LinkedHashMap<String, StagedImage>()
+    private val recentImageHistory = ArrayList<Pair<String, StagedImage>>()
+
+    fun getRecentImages(cfg: com.hanser.assistant.model.AppConfig): List<Pair<String, StagedImage>> {
+        val limit = cfg.vision.recent_image_memory_count.coerceIn(0, 3)
+        synchronized(recentImageHistory) {
+            if (limit <= 0 || !cfg.vision.enabled) {
+                recentImageHistory.clear()
+                return emptyList()
+            }
+            return recentImageHistory.takeLast(limit)
+        }
+    }
+
+    fun rememberImages(cfg: com.hanser.assistant.model.AppConfig, imgs: List<StagedImage>, sourceLabel: String = "對話圖片") {
+        val limit = cfg.vision.recent_image_memory_count.coerceIn(0, 3)
+        synchronized(recentImageHistory) {
+            if (limit <= 0) {
+                recentImageHistory.clear()
+                return
+            }
+            if (imgs.isEmpty()) return
+            val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+            for (img in imgs) {
+                recentImageHistory.add("$stamp $sourceLabel" to img)
+            }
+            while (recentImageHistory.size > limit) {
+                recentImageHistory.removeAt(0)
+            }
+        }
+    }
+
+    fun clearRecentImages() {
+        synchronized(recentImageHistory) {
+            recentImageHistory.clear()
+        }
+    }
 
     @Volatile
     var uiBridge: MobileUiBridge? = null
@@ -190,7 +229,9 @@ class LocalApiServer(
                                 maxFacts = cfg.memory.max_retrieved_facts,
                                 availableDances = app.assetCatalog.listDances()
                             )
-                            val reply = app.aiService.chat(cfg, sysPrompt, history, cleanMsg, imgs)
+                            val recentImgs = getRecentImages(cfg)
+                            val reply = app.aiService.chat(cfg, sysPrompt, history, cleanMsg, imgs, recentImgs)
+                            if (imgs.isNotEmpty()) rememberImages(cfg, imgs, "對話圖片")
                             val userRec = app.memoryStore.addMessage("user", cleanMsg, hasScreenshot = imgs.isNotEmpty())
                             val botRec = app.memoryStore.addMessage("assistant", reply.text, reply.emotion)
                             val savedFacts = if (cfg.memory.enable_long_term) {
@@ -351,7 +392,8 @@ class LocalApiServer(
                                     }
                                 }
 
-                                app.aiService.chatStream(cfg, sysPrompt, history, cleanMsg, imgs).collect { chunk ->
+                                val recentImgs = getRecentImages(cfg)
+                                app.aiService.chatStream(cfg, sysPrompt, history, cleanMsg, imgs, recentImgs).collect { chunk ->
                                     fullRaw.append(chunk)
                                     var visible = ""
                                     if (!headerResolved) {
@@ -428,6 +470,7 @@ class LocalApiServer(
                                 val finalText = parsed.text.ifBlank { "嗯？我剛剛好像走神了一下下，可以再說一次嗎？" }
                                 val finalEmotion = if (emittedEmotion != "neutral") emittedEmotion else parsed.emotion
                                 val userRec = app.memoryStore.addMessage("user", cleanMsg, hasScreenshot = imgs.isNotEmpty())
+                                if (imgs.isNotEmpty()) rememberImages(cfg, imgs, "對話圖片")
                                 val botRec = app.memoryStore.addMessage("assistant", finalText, finalEmotion)
                                 val savedFacts = if (cfg.memory.enable_long_term) {
                                     parsed.rememberedFacts.map { app.memoryStore.addFact(it, "user_info") }
@@ -679,11 +722,13 @@ class LocalApiServer(
 
                 delete("/api/memory/short-term") {
                     app.memoryStore.clearShortTerm()
+                    clearRecentImages()
                     call.respondJson(mapOf("cleared" to true))
                 }
 
                 delete("/api/memory/all") {
                     app.memoryStore.clearAll()
+                    clearRecentImages()
                     call.respondJson(mapOf("cleared" to true))
                 }
 

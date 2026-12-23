@@ -61,14 +61,19 @@ export function classifyPMXMaterial(mat) {
     return "face";
   }
 
-  // Body / leg skin
+  // Body / leg / arm skin
   if (
     name.includes("body") ||
     name.includes("身体") ||
     name.includes("皮肤") ||
     name.includes("肌") ||
     name === "軀" ||
-    tex.includes("body.png")
+    name === "臂" ||
+    name === "掌" ||
+    name === "指甲" ||
+    tex.includes("body.png") ||
+    tex.includes("body1.png") ||
+    tex.includes("manuka_body")
   ) {
     return "skin";
   }
@@ -89,8 +94,13 @@ export function classifyPMXMaterial(mat) {
     name.includes("金属") ||
     name.includes("铁") ||
     name.includes("鐵") ||
+    name === "gold" ||
     name.includes("earring") ||
     name.includes("耳坠") ||
+    name.includes("腕饰") ||
+    name.includes("腰饰") ||
+    name.includes("胸饰") ||
+    name.includes("bow饰") ||
     name.includes("手环") ||
     name.includes("腰间挂件") ||
     name.includes("匕首") ||
@@ -239,7 +249,7 @@ export function applyTrue2DAnimeMaterials(mesh, modelId = "") {
   mesh.receiveShadow = false;
 
   const isSilverWolf = modelId === "wolf";
-  const isDetective = modelId === "hansertan";
+  const isDarkOutfit = modelId === "hansertan" || modelId === "hanserblack";
   const srcList = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
 
   const converted = srcList.map((srcMat) => {
@@ -260,13 +270,13 @@ export function applyTrue2DAnimeMaterials(mesh, modelId = "") {
       return hiddenMat;
     }
 
-    // Sheer chiffon shawl over bare shoulders/chest (e.g. hanserdress shawl):
+    // Sheer chiffon shawl over bare shoulders/chest (e.g. hanserdress shawl / 披肩):
     // Keep front-facing only with delicate opacity & depth bias so it never double-blends
     // chalky white patches or z-fights against the skin underneath.
-    if (name.includes("shawl")) {
+    if (name.includes("shawl") || name.includes("披肩")) {
       return createTrue2DAnimeMaterial(srcMat, "cloth", {
         forceTransparent: true,
-        opacityOverride: 0.14,
+        opacityOverride: name.includes("披肩") ? 0.24 : 0.14,
         depthWrite: false,
         skipOutline: true,
         alphaTest: 0.0,
@@ -274,6 +284,16 @@ export function applyTrue2DAnimeMaterials(mesh, modelId = "") {
         polygonOffset: true,
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -2,
+      });
+    }
+
+    // Alpha-cutout translucent lace / frills (e.g. hansermaid *_trans layers)
+    if (name.includes("_trans")) {
+      return createTrue2DAnimeMaterial(srcMat, "cloth", {
+        forceTransparent: true,
+        alphaTest: 0.08,
+        depthWrite: false,
+        skipOutline: true,
       });
     }
 
@@ -306,11 +326,15 @@ export function applyTrue2DAnimeMaterials(mesh, modelId = "") {
       if (category === "hair") opts.emitOverride = 1.00;
       if (category === "cloth") opts.emitOverride = 1.00;
       if (category === "face" || category === "skin") opts.emitOverride = 1.03;
-    } else if (isDetective) {
+    } else if (isDarkOutfit) {
       if (category === "cloth") opts.emitOverride = 1.02;
     }
 
     const nextMat = createTrue2DAnimeMaterial(srcMat, category, opts);
+    // Untextured matcap-only gold hardware (e.g. hansermaid gold) -> warm champagne gold fallback
+    if (name === "gold" && !srcMat.map) {
+      nextMat.color.setHex(0xe6c67a);
+    }
     // Keep white dress / translucent hems from z-fighting
     if (name === "dress2" || name === "袜子" || name === "腰布+") {
       nextMat.depthWrite = true;

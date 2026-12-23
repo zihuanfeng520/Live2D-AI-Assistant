@@ -35,12 +35,13 @@ class VisionConfig(BaseModel):
     max_width: int = Field(default=1280, ge=480, le=2560)
     jpeg_quality: int = Field(default=80, ge=30, le=95)
     confirm_before_send: bool = False
+    recent_image_memory_count: int = Field(default=0, ge=0, le=3)
     default_f2_prompt: str = "看看我現在螢幕上的畫面，用自然、可愛的口吻跟我聊聊你看到了什麼！"
     # Proactive watch-along / gaming companion mode (OFF by default for privacy & token control)
     watch_mode_enabled: bool = False
-    watch_interval_seconds: int = Field(default=45, ge=15, le=300)
+    watch_interval_seconds: int = Field(default=45, ge=15, le=3600)
     watch_change_threshold: float = Field(default=0.08, ge=0.02, le=0.45)
-    watch_cooldown_seconds: int = Field(default=90, ge=20, le=600)
+    watch_cooldown_seconds: int = Field(default=90, ge=20, le=3600)
     watch_prompt: str = (
         "你正坐在旁邊陪使用者看螢幕（可能是玩遊戲、看影片或工作）。"
         "如果畫面有明顯有趣的新變化，請用 1~2 句自然口語簡短搭話、吐槽或關心；"

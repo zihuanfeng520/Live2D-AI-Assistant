@@ -77,9 +77,12 @@ WHISPER_CATALOG = [
 ]
 
 PMX_DISPLAY_NAMES = {
-    "hanserdress": "Hanser 小禮服",
+    "hanserdress": "Hanser 小禮服（新版）",
     "hansernormal": "Hanser 常服",
     "hansertan": "Hanser 偵探服",
+    "hansermaid": "Hanser 女僕裝",
+    "hansergufeng": "Hanser 古風裝",
+    "hanserblack": "Hanser 黑禮服",
     "wolf": "銀狼 (Silver Wolf)",
     "wolf999": "銀狼 LV.999 (Silver Wolf)",
 }
