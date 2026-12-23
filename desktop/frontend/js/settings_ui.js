@@ -984,6 +984,13 @@ export class SettingsUI {
             <label>嘴型同步靈敏度 (<span id="lbl-lip">${c.character.lip_sync_gain}</span>)</label>
             <input type="range" min="0.8" max="5.0" step="0.1" value="${c.character.lip_sync_gain}" data-bind-num="character.lip_sync_gain" data-label="lbl-lip" />
           </div>
+          <div class="field" style="grid-column: 1 / -1;">
+            <label>3D 渲染畫質風格（單 Pass 高效著色，即時切換免重啟）</label>
+            ${this._customSelect("character.render_style", c.character.render_style || "cinema_softwrap", [
+              { value: "cinema_softwrap", label: "Style 1 電影柔光 / Ray-MMD 質感（解析球面臉・暖色 SSS 紅暈・彩色縫隙 AO・天使環高光・極細描邊・推薦）" },
+              { value: "flat_2d", label: "經典 2D 賽璐珞平塗（清爽平塗・深墨描邊）" },
+            ])}
+          </div>
         </div>
 
         <div class="field">

@@ -183,6 +183,9 @@ export class MMDStage {
 
     // Config mirrors
     this.enableOutline = true;
+    this.renderStyle = "cinema_softwrap";
+    this.headCenterUniform = { value: new THREE.Vector3(0, 15.0, 0) };
+    this._headWorldPos = new THREE.Vector3();
     this.microMotionEnabled = true;
     this.lipSyncGain = 2.6;
     this.autoBlink = true;
@@ -306,12 +309,13 @@ export class MMDStage {
     if (typeof feather === "number") this.ghostFeather = feather;
   }
 
-  setCharacterSettings({ enableOutline, lipSyncGain, autoBlink, lookAtCursor, microMotionEnabled }) {
+  setCharacterSettings({ enableOutline, lipSyncGain, autoBlink, lookAtCursor, microMotionEnabled, renderStyle }) {
     if (typeof enableOutline === "boolean") this.enableOutline = enableOutline;
     if (typeof lipSyncGain === "number") this.lipSyncGain = lipSyncGain;
     if (typeof autoBlink === "boolean") this.autoBlink = autoBlink;
     if (typeof lookAtCursor === "boolean") this.lookAtCursor = lookAtCursor;
     if (typeof microMotionEnabled === "boolean") this.microMotionEnabled = microMotionEnabled;
+    if (typeof renderStyle === "string" && renderStyle) this.renderStyle = renderStyle;
   }
 
   setGameThrottle(active, targetFps = 15) {
@@ -457,10 +461,10 @@ export class MMDStage {
   }
 
   /**
-   * Converts loaded PMX materials into True-2D Cel-Shaded Anime Materials with deep ink outlines.
+   * Converts loaded PMX materials using the selected renderStyle ("cinema_softwrap" | "flat_2d").
    */
   _calibrateMaterials(mesh, modelId = "") {
-    applyTrue2DAnimeMaterials(mesh, modelId);
+    applyTrue2DAnimeMaterials(mesh, modelId, this.renderStyle, this.headCenterUniform);
   }
 
   /**
@@ -1156,6 +1160,14 @@ export class MMDStage {
       this.helper.update(delta);
       this._applyProceduralMicroMotion(delta);
       this._applyCursorHeadLook(delta);
+      if (this.headBone) {
+        this.headBone.getWorldPosition(this._headWorldPos);
+        this.headCenterUniform.value.set(
+          this._headWorldPos.x,
+          this._headWorldPos.y + 0.65,
+          this._headWorldPos.z
+        );
+      }
       this._updateFacialExpressions(delta);
     }
 

@@ -144,6 +144,7 @@ class GhostConfig(BaseModel):
 class CharacterConfig(BaseModel):
     active_character_id: str = "hanser"
     model_id: str = "hanserdress"
+    render_style: Literal["cinema_softwrap", "flat_2d"] = "cinema_softwrap"
     camera_preset: Literal["full", "half", "closeup", "custom"] = "full"
     enable_outline: bool = True
     micro_motion_enabled: bool = True

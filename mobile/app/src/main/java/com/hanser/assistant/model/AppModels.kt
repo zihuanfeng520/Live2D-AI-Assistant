@@ -105,6 +105,7 @@ data class GhostConfig(
 data class CharacterConfig(
     var active_character_id: String = "hanser",
     var model_id: String = "hanserdress",
+    var render_style: String = "cinema_softwrap",
     var camera_preset: String = "full",
     var enable_outline: Boolean = true,
     var micro_motion_enabled: Boolean = true,

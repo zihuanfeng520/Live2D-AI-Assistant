@@ -170,6 +170,8 @@ class HanserApp {
     const targetId = this.config?.character?.model_id;
     const entry = this.pmxModels.find((m) => m.id === targetId) || this.pmxModels[0];
     this._loadedModelId = entry.id;
+    this._loadedRenderStyle = this.config?.character?.render_style || "cinema_softwrap";
+    this.stage.setCharacterSettings({ renderStyle: this._loadedRenderStyle });
     this._setLoading(true, `正在載入 3D 角色：${entry.name}...`);
     try {
       await this.stage.loadModel(
@@ -198,12 +200,14 @@ class HanserApp {
       this.audio.stopAll();
     }
     this.stage.setGhostConfig(cfg.ghost);
+    const targetRenderStyle = cfg.character.render_style || "cinema_softwrap";
     this.stage.setCharacterSettings({
       enableOutline: cfg.character.enable_outline,
       lipSyncGain: cfg.character.lip_sync_gain,
       autoBlink: cfg.character.auto_blink,
       lookAtCursor: cfg.character.look_at_cursor !== false,
       microMotionEnabled: cfg.character.micro_motion_enabled !== false,
+      renderStyle: targetRenderStyle,
     });
 
     this._applyDesktopModeVisuals(cfg.window.desktop_mode);
@@ -215,8 +219,10 @@ class HanserApp {
     this._syncHotkeyTooltips(cfg.hotkeys);
     this._updateVisionDisclosure();
 
-    // Instant live skin reload when model_id changes
-    if (this._loadedModelId && cfg.character.model_id && cfg.character.model_id !== this._loadedModelId) {
+    // Instant live reload when model_id or render_style changes
+    const modelChanged = this._loadedModelId && cfg.character.model_id && cfg.character.model_id !== this._loadedModelId;
+    const styleChanged = this._loadedModelId && this._loadedRenderStyle && targetRenderStyle !== this._loadedRenderStyle;
+    if (modelChanged || styleChanged) {
       this.loadSelectedModel();
     }
 
