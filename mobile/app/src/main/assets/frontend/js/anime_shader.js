@@ -30,70 +30,70 @@ export const SOFTWRAP_OUTLINE_COLOR = [0.055, 0.038, 0.088]; // Ultra-fine deep 
 export const CINEMA_SOFTWRAP_PRESETS = {
   face: {
     litTint:   [0.99, 0.96, 0.95],
-    shTint:    [0.78, 0.60, 0.68], // Silky rosy-plum face shadow (zero harsh mid-face split)
-    sssTint:   [0.98, 0.58, 0.50], sssStr: 0.30,
-    cavityCol: [0.78, 0.54, 0.64], cavityStr: 0.20,
-    sat: 1.07, val: 0.95,
-    shadowStrength: 0.84,
+    shTint:    [0.80, 0.63, 0.70], // Silky rosy-plum face shadow (zero harsh mid-face split)
+    sssTint:   [0.98, 0.58, 0.50], sssStr: 0.28,
+    cavityCol: [0.80, 0.56, 0.66], cavityStr: 0.18,
+    sat: 1.06, val: 0.96,
+    shadowStrength: 0.82,
     rampLo: 0.04, rampHi: 0.54,
     sphereBlend: 0.85,
-    rimCol: [0.90, 0.92, 1.00], rimStr: 0.24, rimEdge0: 0.56, rimEdge1: 0.80,
+    rimCol: [0.96, 0.93, 0.98], rimStr: 0.14, rimEdge0: 0.68, rimEdge1: 0.90,
     hairSheen: 0.0,
     allowSpecular: false,
     outlineThickness: 0.00046, outlineColor: SOFTWRAP_OUTLINE_COLOR,
   },
   skin: {
     litTint:   [0.98, 0.94, 0.93],
-    shTint:    [0.72, 0.55, 0.64], // Velvety rosy-plum cylindrical limb/neck wrap
-    sssTint:   [0.96, 0.54, 0.46], sssStr: 0.34,
-    cavityCol: [0.72, 0.46, 0.58], cavityStr: 0.28,
-    sat: 1.10, val: 0.93,
-    shadowStrength: 0.88,
+    shTint:    [0.74, 0.58, 0.66], // Velvety rosy-plum cylindrical limb/neck wrap
+    sssTint:   [0.96, 0.54, 0.46], sssStr: 0.30,
+    cavityCol: [0.74, 0.50, 0.60], cavityStr: 0.24,
+    sat: 1.08, val: 0.94,
+    shadowStrength: 0.86,
     rampLo: 0.05, rampHi: 0.58,
     sphereBlend: 0.0,
-    rimCol: [0.90, 0.92, 1.00], rimStr: 0.38, rimEdge0: 0.52, rimEdge1: 0.78,
+    rimCol: [0.96, 0.93, 0.98], rimStr: 0.20, rimEdge0: 0.66, rimEdge1: 0.88,
     hairSheen: 0.0,
     allowSpecular: false,
     outlineThickness: 0.00050, outlineColor: SOFTWRAP_OUTLINE_COLOR,
   },
   hair: {
-    litTint:   [0.97, 0.96, 1.00],
-    shTint:    [0.54, 0.52, 0.74],
-    sssTint:   [0.74, 0.66, 0.90], sssStr: 0.14,
-    cavityCol: [0.50, 0.48, 0.74], cavityStr: 0.28, // Cool lavender-indigo hair fold AO
-    sat: 1.09, val: 0.93,
-    shadowStrength: 0.90,
+    litTint:   [0.98, 0.96, 0.99],
+    shTint:    [0.58, 0.54, 0.74],
+    sssTint:   [0.76, 0.68, 0.88], sssStr: 0.12,
+    cavityCol: [0.54, 0.50, 0.72], cavityStr: 0.24, // Soft lavender-indigo hair fold AO
+    sat: 1.08, val: 0.94,
+    shadowStrength: 0.88,
     rampLo: 0.06, rampHi: 0.60,
     sphereBlend: 0.0,
-    rimCol: [0.84, 0.89, 1.00], rimStr: 0.62, rimEdge0: 0.50, rimEdge1: 0.74,
-    hairSheen: 0.24,
+    rimCol: [0.92, 0.91, 1.00], rimStr: 0.24, rimEdge0: 0.66, rimEdge1: 0.88,
+    hairSheen: 0.13,
     allowSpecular: false,
     outlineThickness: 0.00054, outlineColor: SOFTWRAP_OUTLINE_COLOR,
   },
   cloth: {
-    litTint:   [0.97, 0.96, 0.99],
-    shTint:    [0.52, 0.55, 0.76],
-    sssTint:   [0.64, 0.60, 0.82], sssStr: 0.10,
-    cavityCol: [0.48, 0.52, 0.76], cavityStr: 0.30, // Cool indigo cloth crease AO for plush 3D volume
-    sat: 1.12, val: 0.92,
-    shadowStrength: 0.90,
+    litTint:   [0.98, 0.97, 0.99],
+    shTint:    [0.56, 0.58, 0.78],
+    sssTint:   [0.66, 0.62, 0.82], sssStr: 0.08,
+    cavityCol: [0.52, 0.55, 0.76], cavityStr: 0.26, // Soft indigo cloth crease AO for plush 3D volume
+    sat: 1.10, val: 0.93,
+    shadowStrength: 0.88,
     rampLo: 0.06, rampHi: 0.60,
     sphereBlend: 0.0,
-    rimCol: [0.84, 0.89, 1.00], rimStr: 0.58, rimEdge0: 0.50, rimEdge1: 0.74,
+    rimCol: [0.90, 0.92, 1.00], rimStr: 0.22, rimEdge0: 0.68, rimEdge1: 0.90,
     hairSheen: 0.0,
     allowSpecular: false,
     outlineThickness: 0.00056, outlineColor: SOFTWRAP_OUTLINE_COLOR,
   },
   metal: {
     litTint:   [0.98, 0.98, 1.00],
-    shTint:    [0.52, 0.54, 0.76],
+    shTint:    [0.54, 0.56, 0.76],
     sssTint:   [0.54, 0.58, 0.76], sssStr: 0.0,
-    cavityCol: [0.48, 0.52, 0.74], cavityStr: 0.20,
+    cavityCol: [0.50, 0.54, 0.74], cavityStr: 0.18,
     sat: 1.08, val: 0.96,
-    shadowStrength: 0.88,
+    shadowStrength: 0.86,
     rampLo: 0.08, rampHi: 0.44,
     sphereBlend: 0.0,
-    rimCol: [0.94, 0.96, 1.00], rimStr: 0.72, rimEdge0: 0.46, rimEdge1: 0.70,
+    rimCol: [0.95, 0.96, 1.00], rimStr: 0.42, rimEdge0: 0.58, rimEdge1: 0.82,
     hairSheen: 0.0,
     allowSpecular: true,
     outlineThickness: 0.00054, outlineColor: SOFTWRAP_OUTLINE_COLOR,
@@ -489,17 +489,20 @@ export function createCinemaSoftWrapMaterial(srcMat, category = "cloth", opts = 
           baseShade *= mix( vec3( 1.0 ), uCavityCol, clamp( wrapOcc, 0.0, 1.0 ) * uCavityStr );
         }
 
-        // Silhouette back-rim light separating dark outfits & hair cleanly
+        // Refined silhouette back-rim light (harmonized with base albedo so dark velvet & brown hair stay silky, never frosty)
         float fresnel = 1.0 - clamp( dot( swN, swV ), 0.0, 1.0 );
         float topBias = clamp( swN.y * 0.45 + 0.65, 0.28, 1.0 );
-        float crispRim = smoothstep( uRimEdge0, uRimEdge1, fresnel ) * mix( 0.30, 1.0, rawLit ) * topBias;
+        float crispRim = smoothstep( uRimEdge0, uRimEdge1, fresnel ) * mix( 0.25, 1.0, rawLit ) * topBias;
+        vec3 tintedRim = mix( richTex * 1.25 + vec3( 0.08 ), uRimCol, 0.52 );
+        float darkDamp = mix( 0.38, 1.0, smoothstep( 0.04, 0.35, luma ) );
 
-        // Stylized brushed angel-ring highlight on hair
+        // Subtle base-tinted brushed angel-ring highlight on hair
         vec3 hairAdd = vec3( 0.0 );
         if ( uHairSheen > 0.001 ) {
-          float band = 1.0 - abs( rawN.y - 0.30 );
-          float hRing = smoothstep( 0.84, 0.93, band ) * smoothstep( 0.15, 0.65, dot( rawN, swV ) ) * rawLit;
-          hairAdd = vec3( 0.96, 0.97, 1.00 ) * hRing * uHairSheen;
+          float band = 1.0 - abs( rawN.y - 0.32 );
+          float hRing = smoothstep( 0.86, 0.95, band ) * smoothstep( 0.22, 0.72, dot( rawN, swV ) ) * rawLit;
+          vec3 sheenCol = mix( richTex * 1.45, vec3( 1.00, 0.96, 0.94 ), 0.38 );
+          hairAdd = sheenCol * hRing * uHairSheen;
         }
 
         // Controlled crisp metallic glint strictly on jewelry/hardware
@@ -510,7 +513,7 @@ export function createCinemaSoftWrapMaterial(srcMat, category = "cloth", opts = 
           specAdd = vec3( 0.62, 0.68, 0.84 ) * spec * 0.45;
         }
 
-        gl_FragColor.rgb = min( richTex * baseShade + hairAdd + specAdd + uRimCol * crispRim * uRimStr, vec3( 1.0 ) );
+        gl_FragColor.rgb = min( richTex * baseShade + hairAdd + specAdd + tintedRim * crispRim * uRimStr * darkDamp, vec3( 1.0 ) );
         #include <tonemapping_fragment>
         `
       );
