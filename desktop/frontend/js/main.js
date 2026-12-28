@@ -8,12 +8,23 @@ import { icon, hydrateIcons } from "/js/icons.js";
 
 const EMOTION_LABELS = {
   neutral: "一般",
+  happy: "開心",
+  excited: "元氣加油",
   shy: "害羞",
   confident: "自信",
   impatient: "不耐煩",
   thinking: "思考中",
   stretching: "伸展",
   surprised: "驚訝",
+  wave: "揮手",
+  cheer: "歡呼",
+  bow: "鞠躬",
+  sad: "難過安慰",
+  eureka: "靈光一閃",
+  proud: "自豪",
+  curious: "好奇",
+  sleepy: "犯睏",
+  hand_raise: "舉手",
   present: "展示說明",
   guard: "害羞交手",
   hair_flip: "撩頭髮",
@@ -166,7 +177,21 @@ class HanserApp {
 
   async loadSelectedModel() {
     if (!this.pmxModels.length) {
-      this.showToast("找不到 PMX 角色模型檔案", "error");
+      // Fallback-only built-in 3D Starter Avatar when zero custom PMX skins exist (e.g. clean public zip)
+      this._loadedModelId = "starter_lumi";
+      this._loadedRenderStyle = this.config?.character?.render_style || "cinema_softwrap";
+      this.stage.setCharacterSettings({ renderStyle: this._loadedRenderStyle });
+      this._setLoading(true, "正在載入內建 3D 預設角色...");
+      try {
+        await this.stage.loadModel("builtin://starter_lumi", this.vmdMotions, null, "starter_lumi");
+        this.stage.applyCameraState(this.config.camera);
+        this.showToast("未偵測到自訂 PMX 皮膚，已自動啟用內建 3D 預設角色（拖入 .zip 模型包即可自動替換）", "info", 5000);
+      } catch (err) {
+        this.showToast(`內建預設角色載入失敗：${err.message || err}`, "error");
+        console.error(err);
+      } finally {
+        this._setLoading(false);
+      }
       return;
     }
     const targetId = this.config?.character?.model_id;
@@ -892,6 +917,9 @@ class HanserApp {
     } else if (type === "assets_updated") {
       if (Array.isArray(payload.pmx_models)) this.pmxModels = payload.pmx_models;
       if (Array.isArray(payload.character_cards)) this.characterCards = payload.character_cards;
+      if (this._loadedModelId === "starter_lumi" && this.pmxModels.length > 0) {
+        this.loadSelectedModel();
+      }
     } else if (type === "config_updated") {
       this.applyConfig(payload);
     }
@@ -1130,7 +1158,12 @@ class HanserApp {
           if (!resp.ok) throw new Error(data.detail || "匯入 PMX 失敗");
           this.pmxModels = data.pmx_models || this.pmxModels;
           this.characterCards = data.character_cards || this.characterCards;
-          this.showToast(`${data.message}（可至設定 → 角色與動作一鍵切換）`, "success", 4500);
+          if (this._loadedModelId === "starter_lumi" && this.pmxModels.length > 0) {
+            await this.loadSelectedModel();
+            this.showToast(`${data.message}，已自動切換為自訂皮膚！`, "success", 4500);
+          } else {
+            this.showToast(`${data.message}（可至設定 → 角色與動作一鍵切換）`, "success", 4500);
+          }
         } catch (err) {
           this.showToast(err.message, "error", 4500);
         }

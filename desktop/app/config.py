@@ -154,7 +154,10 @@ class CharacterConfig(BaseModel):
     idle_motion_enabled: bool = True
     idle_motion_interval: int = Field(default=24, ge=8, le=300)
     allowed_idle_motions: List[str] = Field(
-        default_factory=lambda: ["idle", "stretching", "confident", "shy", "hair_flip", "present", "guard"]
+        default_factory=lambda: [
+            "idle", "stretching", "confident", "shy", "hair_flip", "present", "guard",
+            "happy", "wave", "curious", "proud", "sleepy", "hand_raise",
+        ]
     )
     lip_sync_gain: float = Field(default=2.6, ge=0.5, le=6.0)
     auto_blink: bool = True

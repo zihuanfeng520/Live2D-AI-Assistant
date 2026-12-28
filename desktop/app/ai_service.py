@@ -16,7 +16,29 @@ from app.vision import ScreenshotPayload
 
 logger = logging.getLogger(__name__)
 
-VALID_EMOTIONS = ("neutral", "shy", "confident", "impatient", "thinking", "stretching", "surprised")
+VALID_EMOTIONS = (
+    "neutral",
+    "happy",
+    "excited",
+    "shy",
+    "confident",
+    "impatient",
+    "thinking",
+    "stretching",
+    "surprised",
+    "wave",
+    "cheer",
+    "bow",
+    "sad",
+    "eureka",
+    "proud",
+    "curious",
+    "sleepy",
+    "hand_raise",
+    "present",
+    "guard",
+    "hair_flip",
+)
 
 _EMOTION_RE = re.compile(r"\[emotion\s*:\s*([a-zA-Z_]+)\]", re.IGNORECASE)
 _REMEMBER_RE = re.compile(r"\[remember\s*:\s*([^\]]+)\]", re.IGNORECASE)
@@ -64,18 +86,42 @@ def parse_ai_response(raw_text: str) -> Tuple[str, str, List[str]]:
 
     # Fallback heuristic emotion inference if model omitted the tag
     if emotion == "neutral":
-        if any(k in text for k in ("害羞", "臉紅", "討厭啦", "才沒有", "笨蛋", "哼！")):
+        if any(k in text for k in ("早安", "嗨", "哈囉", "掰掰", "再見", "回見", "拜拜")):
+            emotion = "wave"
+        elif any(k in text for k in ("謝謝", "感謝", "抱歉", "對不起", "不好意思", "辛苦了")):
+            emotion = "bow"
+        elif any(k in text for k in ("加油", "太棒了", "衝呀", "一定行", "好耶", "超讚")):
+            emotion = "excited"
+        elif any(k in text for k in ("恭喜", "萬歲", "慶祝", "太厲害了", "歡呼")):
+            emotion = "cheer"
+        elif any(k in text for k in ("哈哈", "開心", "高興", "真好玩", "太好了")):
+            emotion = "happy"
+        elif any(k in text for k in ("難過", "可惜", "拍拍", "沒關係", "別傷心", "安慰")):
+            emotion = "sad"
+        elif any(k in text for k in ("想到", "靈感", "懂了", "恍然大悟", "原來是這樣", "有辦法了")):
+            emotion = "eureka"
+        elif any(k in text for k in ("害羞", "臉紅", "討厭啦", "才沒有", "笨蛋", "哼！")):
             emotion = "shy"
         elif any(k in text for k in ("哼哼", "當然啦", "厲害吧", "交給我", "小菜一碟", "嘿嘿")):
             emotion = "confident"
+        elif any(k in text for k in ("驕傲", "自豪", "包在我身上", "我可是")):
+            emotion = "proud"
         elif any(k in text for k in ("等好久", "都不理我", "拜託", "快點啦", "無聊")):
             emotion = "impatient"
         elif any(k in text for k in ("嗯...", "想想", "讓我想", "原來如此", "分析")):
             emotion = "thinking"
-        elif any(k in text for k in ("伸個懶腰", "好睏", "休息一下", "打哈欠", "喝口水")):
+        elif any(k in text for k in ("好奇", "那是什麼", "看看", "找找")):
+            emotion = "curious"
+        elif any(k in text for k in ("好睏", "想睡", "晚安", "打哈欠", "熬夜")):
+            emotion = "sleepy"
+        elif any(k in text for k in ("伸個懶腰", "休息一下", "喝口水", "放鬆")):
             emotion = "stretching"
         elif any(k in text for k in ("哇！", "真的假的", "嚇一跳", "居然", "天啊", "咦？！")):
             emotion = "surprised"
+        elif any(k in text for k in ("選我", "我來", "舉手", "在這裡")):
+            emotion = "hand_raise"
+        elif any(k in text for k in ("介紹", "你看這個", "說明一下", "推薦")):
+            emotion = "present"
 
     cleaned = re.sub(r"\n{3,}", "\n\n", text).strip()
     return cleaned, emotion, facts
@@ -455,7 +501,7 @@ class AIService:
             f"請以「{persona_name}」的第一人稱視角，用自己的口吻寫一篇今天陪伴「{user_nickname}」的簡短私密日記。\n"
             f"說話風格：{speaking_style}\n"
             "請輸出純 JSON，格式如下（不要加 Markdown 程式碼區塊）：\n"
-            '{"title": "10字內可愛標題", "mood": "neutral|shy|confident|impatient|thinking|stretching|surprised", "content": "80~160字繁體中文日記內容"}\n\n'
+            '{"title": "10字內可愛標題", "mood": "neutral|happy|excited|shy|confident|impatient|thinking|stretching|surprised|wave|cheer|bow|sad|eureka|proud|curious|sleepy|hand_raise|present|guard|hair_flip", "content": "80~160字繁體中文日記內容"}\n\n'
             f"近期記憶：{facts_str}\n"
             f"今日互動對話：\n{transcript or '今天靜靜待在桌面上陪著對方。'}"
         )

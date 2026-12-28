@@ -1030,12 +1030,23 @@ export class SettingsUI {
           <div class="action-grid" id="emotion-preview-group">
             ${[
               ["neutral", "一般"],
+              ["happy", "開心"],
+              ["excited", "元氣加油"],
+              ["wave", "揮手"],
+              ["cheer", "歡呼"],
+              ["bow", "鞠躬"],
               ["shy", "害羞"],
               ["confident", "自信"],
+              ["proud", "自豪"],
               ["impatient", "不耐煩"],
               ["thinking", "思考"],
-              ["stretching", "伸展"],
+              ["eureka", "靈光一閃"],
+              ["curious", "好奇"],
               ["surprised", "驚訝"],
+              ["sad", "難過安慰"],
+              ["stretching", "伸展"],
+              ["sleepy", "犯睏"],
+              ["hand_raise", "舉手"],
               ["present", "展示說明"],
               ["guard", "害羞交手"],
               ["hair_flip", "撩頭髮"],
@@ -1276,6 +1287,10 @@ export class SettingsUI {
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.detail || "匯入失敗");
         this.app.pmxModels = data.pmx_models || this.app.pmxModels;
+        if (this.app._loadedModelId === "starter_lumi" && this.app.pmxModels.length > 0) {
+          this.draftConfig.character.model_id = this.app.pmxModels[0].id;
+          await this.app.loadSelectedModel();
+        }
         this.app.showToast(data.message || "PMX 匯入完成！", "success");
         await this._refreshAuxData();
         this.renderTab();

@@ -115,7 +115,8 @@ data class CharacterConfig(
     var idle_motion_enabled: Boolean = true,
     var idle_motion_interval: Int = 24,
     var allowed_idle_motions: MutableList<String> = mutableListOf(
-        "idle", "stretching", "confident", "shy", "hair_flip", "present", "guard"
+        "idle", "stretching", "confident", "shy", "hair_flip", "present", "guard",
+        "happy", "wave", "curious", "proud", "sleepy", "hand_raise"
     ),
     var lip_sync_gain: Double = 2.6,
     var auto_blink: Boolean = true,

@@ -5,17 +5,39 @@ import { MMDAnimationHelper } from "../vendor/three/examples/jsm/animation/MMDAn
 import { OutlineEffect } from "../vendor/three/examples/jsm/effects/OutlineEffect.js";
 import { ANIME_OUTLINE_COLOR, applyTrue2DAnimeMaterials } from "./anime_shader.js";
 import { StarterAvatar } from "./starter_avatar.js";
+import { loadOpenMotions, buildPMXClipFromOpenMotion, parseVmdBufferToMotionDef } from "./open_motion_player.js";
 import { extractZipEntries } from "./zip_reader.js";
 
 const EMOTION_MORPH_PRESETS = {
   neutral: {},
-  happy: { "笑い": 0.55, "にやり": 0.35, "happy": 0.65, "ω": 0.25 },
+  happy: { "笑い": 0.62, "にやり": 0.35, "happy": 0.65, "ω": 0.25 },
+  excited: { "笑い": 0.52, "happy": 0.72, "あ": 0.22 },
   shy: { "笑い": 0.32, "困る": 0.45, "ω": 0.3, "下瞼上げ": 0.35 },
   confident: { "にやり": 0.65, "ウィンク": 0.65, "happy": 0.5 },
   impatient: { "じと目": 0.72, "怒り": 0.45, "怒り目": 0.45, "口角下げ": 0.5 },
   thinking: { "困る": 0.35, "じと目": 0.25, "curious": 0.55, "上": 0.2 },
   stretching: { "なごみ": 0.65, "ω": 0.25 },
   surprised: { "びっくり": 0.78, "びっくり1": 0.7, "瞳小": 0.25, "お": 0.35 },
+  wave: { "笑い": 0.55, "happy": 0.55 },
+  cheer: { "笑い": 0.65, "happy": 0.75, "ω": 0.28 },
+  bow: { "なごみ": 0.55, "笑い": 0.25 },
+  sad: { "困る": 0.68, "悲しい": 0.65, "口角下げ": 0.42 },
+  eureka: { "びっくり": 0.45, "にやり": 0.48, "happy": 0.52 },
+  proud: { "にやり": 0.58, "happy": 0.52, "ω": 0.24 },
+  curious: { "curious": 0.6, "びっくり": 0.25, "上": 0.18 },
+  sleepy: { "なごみ": 0.72, "じと目": 0.35 },
+  hand_raise: { "笑い": 0.58, "happy": 0.65 },
+  present: { "笑い": 0.35, "happy": 0.45 },
+  guard: { "困る": 0.45, "笑い": 0.22 },
+  hair_flip: { "にやり": 0.45, "笑い": 0.28 },
+};
+
+const PMX_MOTION_FALLBACK = {
+  neutral: "idle",
+  shy: "guard",
+  confident: "proud",
+  impatient: "thinking",
+  stretching: "cheer",
 };
 
 const EYE_CLOSE_BOTH = ["まばたき", "笑い", "笑い1", "笑い2", "なごみ", "なごみ_2", "はぅ", "強くつむる"];
@@ -97,14 +119,17 @@ export class WebMMDStage {
 
     // Mode: 'starter' or 'pmx'
     this.mode = "starter";
-    this.activeModelName = "Lumi（內建開源示範角色）";
-    this.starter = new StarterAvatar();
+    this.activeModelName = "Lumi（內建開源 3D 骨架角色）";
+    this.starter = new StarterAvatar({ motionsUrl: "./js/open_motions.json" });
     this.scene.add(this.starter.root);
 
     // PMX runtime state
     this.mesh = null;
     this.helper = null;
     this.mixer = null;
+    this.actions = new Map();
+    this._currentActionId = "idle";
+    this._activeOneShot = null;
     this._danceAction = null;
     this._danceAudio = null;
     this._blobUrls = [];
@@ -232,10 +257,45 @@ export class WebMMDStage {
     return hit.point.y >= headY ? "head" : "body";
   }
 
-  setEmotion(emotion) {
+  setEmotion(emotion, options = {}) {
     const next = EMOTION_MORPH_PRESETS[emotion] ? emotion : "neutral";
     this.currentEmotion = next;
-    this.starter.setEmotion(next);
+    if (this.mode === "starter") {
+      this.starter.setEmotion(next, options);
+      return;
+    }
+    if (!this._danceAction && this.mixer && this.actions.size) {
+      let target = this.actions.has(next) ? next : (PMX_MOTION_FALLBACK[next] || "idle");
+      if (!this.actions.has(target)) target = "idle";
+      this._playPMXAction(target, target !== "idle" && options.loop !== true);
+    }
+  }
+
+  _playPMXAction(motionId, loopOnce = false) {
+    const nextAct = this.actions.get(motionId);
+    if (!nextAct) return;
+    const prevAct = this.actions.get(this._currentActionId);
+    if (prevAct === nextAct && !loopOnce) return;
+    this._activeOneShot = null;
+    nextAct.reset();
+    nextAct.enabled = true;
+    nextAct.setEffectiveTimeScale(1);
+    nextAct.setEffectiveWeight(1);
+    if (loopOnce && motionId !== "idle") {
+      nextAct.setLoop(THREE.LoopOnce, 1);
+      nextAct.clampWhenFinished = true;
+      this._activeOneShot = nextAct;
+    } else {
+      nextAct.setLoop(THREE.LoopRepeat, Infinity);
+      nextAct.clampWhenFinished = false;
+    }
+    if (prevAct && prevAct !== nextAct) {
+      nextAct.play();
+      prevAct.crossFadeTo(nextAct, 0.35, false);
+    } else {
+      nextAct.fadeIn(0.35).play();
+    }
+    this._currentActionId = motionId;
   }
 
   applyCameraPreset(presetId) {
@@ -279,6 +339,9 @@ export class WebMMDStage {
     }
     this.helper = null;
     this.mixer = null;
+    this.actions.clear();
+    this._activeOneShot = null;
+    this._currentActionId = "idle";
     this.headBone = null;
     this.neckBone = null;
     this.upperBodyBone = null;
@@ -361,16 +424,24 @@ export class WebMMDStage {
     // Otherwise if user dropped VMD dance (optionally with MP3/WAV)
     if (vmdEntry) {
       if (this.mode !== "pmx" || !this.mesh) {
-        // Starter avatar can still dance rhythmically to the music!
+        const buf = await vmdEntry.blob.arrayBuffer();
+        const def = parseVmdBufferToMotionDef(buf);
+        this.stopDance();
+        this.starter.playCustomMotionDef(def, { loop: true });
         if (audioFile) {
-          await this._playAudioOnlyDance(audioFile.blob, vmdEntry.name);
-          return {
-            type: "dance",
-            name: vmdEntry.name,
-            info: `已隨配樂起舞！（載入 .pmx 模型後即可套用 ${vmdEntry.name} 骨架舞步）`,
-          };
+          const url = URL.createObjectURL(audioFile.blob);
+          this._blobUrls.push(url);
+          this._danceAudio = new Audio(url);
+          this._danceAudio.loop = true;
+          this._danceAudio.play().catch(() => {});
         }
-        throw new Error("請先拖入一個 .pmx 模型或 .zip 模型包，才能套用 .vmd 骨骼動作檔");
+        return {
+          type: "dance",
+          name: vmdEntry.name,
+          info: audioFile
+            ? `已將 ${vmdEntry.name} 骨架動作與配樂套用至 Lumi 3D 骨架！`
+            : `已將 ${vmdEntry.name} 骨架動作直接套用至 Lumi 3D 骨架！`,
+        };
       }
       await this._playVmdBlob(vmdEntry.blob, vmdEntry.name, audioFile ? audioFile.blob : null);
       return {
@@ -456,8 +527,46 @@ export class WebMMDStage {
     this.activeModelName = mainPmx.name.replace(/\.(pmx|pmd)$/i, "");
     this.scene.add(mesh);
 
-    this.helper = new MMDAnimationHelper({ afterglow: 2.0, resetPhysicsOnLoop: true });
-    this.helper.add(mesh, { physics: false });
+    this.helper = new MMDAnimationHelper({ afterglow: 1.5, resetPhysicsOnLoop: false, pmxAnimation: true });
+    const restBonePositions = (mesh.skeleton?.bones || []).map((b) => b.position.clone());
+    const openPack = await loadOpenMotions("./js/open_motions.json");
+    const openMotions = openPack?.motions || {};
+    const idleClip = openMotions.idle
+      ? buildPMXClipFromOpenMotion("idle", openMotions.idle, mesh, restBonePositions)
+      : null;
+
+    if (idleClip) {
+      this.helper.add(mesh, { animation: idleClip, physics: false });
+      const obj = this.helper.objects.get(mesh);
+      this.mixer = obj ? obj.mixer : new THREE.AnimationMixer(mesh);
+      const idleAct = this.mixer.clipAction(idleClip);
+      idleAct.setLoop(THREE.LoopRepeat, Infinity);
+      idleAct.play();
+      this.actions.set("idle", idleAct);
+      this._currentActionId = "idle";
+    } else {
+      this.helper.add(mesh, { physics: false });
+      this.mixer = new THREE.AnimationMixer(mesh);
+    }
+
+    for (const [mid, mdef] of Object.entries(openMotions)) {
+      if (this.actions.has(mid)) continue;
+      const clip = buildPMXClipFromOpenMotion(mid, mdef, mesh, restBonePositions);
+      if (clip && this.mixer) {
+        const act = this.mixer.clipAction(clip);
+        act.setLoop(THREE.LoopRepeat, Infinity);
+        this.actions.set(mid, act);
+      }
+    }
+
+    this.mixer.addEventListener("finished", (e) => {
+      if (this._activeOneShot && e.action === this._activeOneShot) {
+        this._activeOneShot = null;
+        this.currentEmotion = "neutral";
+        this._playPMXAction("idle", false);
+      }
+    });
+
     this._bindRigHandles(mesh);
     this.applyCameraPreset("full");
   }
@@ -491,11 +600,14 @@ export class WebMMDStage {
     const vmdData = parser.parseVmd(vmdBuf, true);
     const clip = this.mmdLoader.animationBuilder.build(vmdData, this.mesh);
 
-    this.mixer = new THREE.AnimationMixer(this.mesh);
+    if (!this.mixer) this.mixer = new THREE.AnimationMixer(this.mesh);
+    for (const act of this.actions.values()) {
+      if (act.isRunning()) act.fadeOut(0.3);
+    }
     const action = this.mixer.clipAction(clip);
     action.reset();
     action.setLoop(THREE.LoopRepeat, Infinity);
-    action.play();
+    action.fadeIn(0.35).play();
     this._danceAction = action;
 
     if (audioBlob) {
@@ -524,10 +636,10 @@ export class WebMMDStage {
     if (this._danceAction) {
       try { this._danceAction.stop(); } catch {}
       this._danceAction = null;
-    }
-    if (this.mixer) {
-      try { this.mixer.stopAllAction(); } catch {}
-      this.mixer = null;
+      if (this.actions.has("idle")) {
+        this._currentActionId = "";
+        this._playPMXAction("idle", false);
+      }
     }
     if (this._danceAudio) {
       try {
@@ -682,10 +794,10 @@ export class WebMMDStage {
     const isSpeaking = this.voiceEngine ? this.voiceEngine.isSpeaking() : false;
 
     if (this.mode === "pmx" && this.mesh) {
-      if (this.mixer) {
-        this.mixer.update(dt);
-      } else if (this.helper) {
+      if (this.helper) {
         this.helper.update(dt);
+      } else if (this.mixer) {
+        this.mixer.update(dt);
       }
       this._updatePMXMorphsAndMicroMotion(dt, blinkVal, mouthLevel, isSpeaking);
     } else {

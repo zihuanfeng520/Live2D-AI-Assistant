@@ -150,10 +150,13 @@ class AssetCatalog(private val context: Context) {
 
     fun discoverVmdMotions(): List<Map<String, Any>> {
         val labels = mapOf(
-            "idle" to "一般／待機", "shy" to "害羞", "confident" to "自信",
-            "impatient" to "不耐煩", "thinking" to "思考", "stretching" to "伸展",
-            "surprised" to "驚訝", "present" to "展示／說明", "guard" to "害羞交手",
-            "hair_flip" to "撩頭髮"
+            "idle" to "一般／待機", "happy" to "開心大笑", "excited" to "元氣加油",
+            "shy" to "害羞", "confident" to "自信", "impatient" to "不耐煩",
+            "thinking" to "思考", "stretching" to "伸展", "surprised" to "驚訝",
+            "wave" to "揮手問好", "cheer" to "雙手歡呼", "bow" to "禮貌鞠躬",
+            "sad" to "難過安慰", "eureka" to "靈光一閃", "proud" to "自豪挺胸",
+            "curious" to "好奇張望", "sleepy" to "犯睏想睡", "hand_raise" to "舉手回應",
+            "present" to "展示／說明", "guard" to "害羞交手", "hair_flip" to "撩頭髮"
         )
         val files = context.assets.list("assets/action") ?: emptyArray()
         return files.filter { it.lowercase().endsWith(".vmd") }.sorted().map { name ->

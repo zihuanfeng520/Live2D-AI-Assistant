@@ -20,7 +20,11 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.util.concurrent.TimeUnit
 
-val VALID_EMOTIONS = setOf("neutral", "shy", "confident", "impatient", "thinking", "stretching", "surprised")
+val VALID_EMOTIONS = setOf(
+    "neutral", "happy", "excited", "shy", "confident", "impatient", "thinking", "stretching",
+    "surprised", "wave", "cheer", "bow", "sad", "eureka", "proud", "curious",
+    "sleepy", "hand_raise", "present", "guard", "hair_flip"
+)
 private val EMOTION_RE = Regex("\\[emotion\\s*:\\s*([a-zA-Z_]+)]", RegexOption.IGNORE_CASE)
 private val REMEMBER_RE = Regex("\\[remember\\s*:\\s*([^\\]]+)]", RegexOption.IGNORE_CASE)
 private val DANCE_RE = Regex("\\[dance\\s*:\\s*([^\\]]+)]", RegexOption.IGNORE_CASE)
@@ -59,12 +63,24 @@ fun parseAiResponse(raw: String): ParsedAiOutput {
 
     if (emotion == "neutral") {
         emotion = when {
+            listOf("早安", "嗨", "哈囉", "掰掰", "再見", "回見", "拜拜").any { it in text } -> "wave"
+            listOf("謝謝", "感謝", "抱歉", "對不起", "不好意思", "辛苦了").any { it in text } -> "bow"
+            listOf("加油", "太棒了", "衝呀", "一定行", "好耶", "超讚").any { it in text } -> "excited"
+            listOf("恭喜", "萬歲", "慶祝", "太厲害了", "歡呼").any { it in text } -> "cheer"
+            listOf("哈哈", "開心", "高興", "真好玩", "太好了").any { it in text } -> "happy"
+            listOf("難過", "可惜", "拍拍", "沒關係", "別傷心", "安慰").any { it in text } -> "sad"
+            listOf("想到", "靈感", "懂了", "恍然大悟", "原來是這樣", "有辦法了").any { it in text } -> "eureka"
             listOf("害羞", "臉紅", "討厭啦", "才沒有", "笨蛋", "哼！").any { it in text } -> "shy"
             listOf("哼哼", "當然啦", "厲害吧", "交給我", "小菜一碟", "嘿嘿").any { it in text } -> "confident"
+            listOf("驕傲", "自豪", "包在我身上", "我可是").any { it in text } -> "proud"
             listOf("等好久", "都不理我", "拜託", "快點啦", "無聊").any { it in text } -> "impatient"
             listOf("嗯...", "想想", "讓我想", "原來如此", "分析").any { it in text } -> "thinking"
-            listOf("伸個懶腰", "好睏", "休息一下", "打哈欠", "喝口水").any { it in text } -> "stretching"
+            listOf("好奇", "那是什麼", "看看", "找找").any { it in text } -> "curious"
+            listOf("好睏", "想睡", "晚安", "打哈欠", "熬夜").any { it in text } -> "sleepy"
+            listOf("伸個懶腰", "休息一下", "喝口水", "放鬆").any { it in text } -> "stretching"
             listOf("哇！", "真的假的", "嚇一跳", "居然", "天啊", "咦？！").any { it in text } -> "surprised"
+            listOf("選我", "我來", "舉手", "在這裡").any { it in text } -> "hand_raise"
+            listOf("介紹", "你看這個", "說明一下", "推薦").any { it in text } -> "present"
             else -> "neutral"
         }
     }
@@ -458,7 +474,7 @@ class AiService(private val vault: SecretVault) {
             請以「$personaName」的第一人稱視角，用自己的口吻寫一篇今天陪伴「$userNickname」的簡短私密日記。
             說話風格：$speakingStyle
             請輸出純 JSON（不要加 Markdown 程式碼區塊）：
-            {"title": "10字內可愛標題", "mood": "neutral|shy|confident|impatient|thinking|stretching|surprised", "content": "80~160字繁體中文日記內容"}
+            {"title": "10字內可愛標題", "mood": "neutral|happy|excited|shy|confident|impatient|thinking|stretching|surprised|wave|cheer|bow|sad|eureka|proud|curious|sleepy|hand_raise|present|guard|hair_flip", "content": "80~160字繁體中文日記內容"}
             
             近期記憶：$factsStr
             今日互動對話：

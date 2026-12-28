@@ -18,7 +18,7 @@
     <input id="input-vision-file" type="file" accept="image/*" hidden />
     <input id="input-backup-file" type="file" accept="application/json,.json" hidden />
 
-    <!-- Top Floating Header -->
+    <!-- Top Floating Header (Apple Mode: Split Floating Liquid Glass Islands + More Menu; Classic Mode: Unified Bar) -->
     <header id="top-bar" class="top-bar">
       <div class="top-bar-left">
         <span id="status-dot" class="status-dot idle"></span>
@@ -31,25 +31,36 @@
           <span data-icon="folder-open" data-size="15"></span>
           <span class="btn-label-desktop">載入 PMX</span>
         </button>
-        <button id="btn-camera-preset" class="icon-btn" title="切換鏡頭構圖（全身 / 半身 / 特寫）" aria-label="切換鏡頭構圖">
-          <span data-icon="video" data-size="15"></span>
-        </button>
-        <button id="btn-screen-cap" class="icon-btn" title="擷取螢幕畫面給 AI 看（支援 Gemini / OpenAI / OpenRouter）" aria-label="擷取螢幕畫面">
-          <span data-icon="monitor" data-size="15"></span>
-        </button>
-        <button id="btn-mute-toggle" class="icon-btn" title="切換語音朗讀 / 純文字靜音" aria-label="語音切換">
-          <span data-icon="volume-2" data-size="15"></span>
-        </button>
+        <div class="toolbar-overflow-wrap">
+          <button id="btn-toolbar-more" type="button" class="icon-btn apple-more-btn" title="更多舞台與語音控制" aria-label="更多操作" aria-expanded="false">
+            <span data-icon="ellipsis" data-size="16"></span>
+          </button>
+          <div id="toolbar-overflow-menu" class="toolbar-overflow-group" role="menu">
+            <button id="btn-camera-preset" class="icon-btn" title="切換鏡頭構圖（全身 / 半身 / 特寫）" aria-label="切換鏡頭構圖">
+              <span data-icon="video" data-size="15"></span>
+              <span class="overflow-label">切換鏡頭構圖</span>
+            </button>
+            <button id="btn-screen-cap" class="icon-btn" title="擷取螢幕畫面給 AI 看（支援 Gemini / OpenAI / OpenRouter）" aria-label="擷取螢幕畫面">
+              <span data-icon="monitor" data-size="15"></span>
+              <span class="overflow-label">擷取螢幕看圖</span>
+            </button>
+            <button id="btn-mute-toggle" class="icon-btn" title="切換語音朗讀 / 純文字靜音" aria-label="語音切換">
+              <span data-icon="volume-2" data-size="15"></span>
+              <span class="overflow-label">語音朗讀切換</span>
+            </button>
+            <a class="icon-btn release-link" href="https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases" target="_blank" rel="noopener noreferrer" title="下載完整 Windows 透明桌寵 / Android 手機版">
+              <span data-icon="download" data-size="15"></span>
+              <span class="btn-label-desktop overflow-label">下載完整版</span>
+            </a>
+          </div>
+        </div>
+        <span class="toolbar-sep" aria-hidden="true"></span>
         <button id="btn-history" class="icon-btn" title="對話紀錄與角色日記" aria-label="對話紀錄">
           <span data-icon="message-square" data-size="15"></span>
         </button>
         <button id="btn-settings" class="icon-btn" title="API Key、語音、人設與模型設定" aria-label="設定中心">
           <span data-icon="settings" data-size="15"></span>
         </button>
-        <a class="icon-btn release-link" href="https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases" target="_blank" rel="noopener noreferrer" title="下載完整 Windows 透明桌寵 / Android 手機版">
-          <span data-icon="download" data-size="15"></span>
-          <span class="btn-label-desktop">完整版</span>
-        </a>
       </div>
     </header>
 
@@ -113,8 +124,9 @@
       </div>
     </footer>
 
-    <!-- History & Journal Drawer -->
+    <!-- History & Journal Drawer / iOS Sheet -->
     <aside id="history-drawer" class="history-drawer">
+      <div class="sheet-grabber" aria-hidden="true"></div>
       <div class="drawer-header">
         <div class="drawer-tabs">
           <button class="drawer-tab active" data-drawer-tab="chat"><span data-icon="message-square" data-size="14"></span>對話紀錄</button>
@@ -138,26 +150,40 @@
       </div>
     </aside>
 
-    <!-- Settings Modal -->
+    <!-- Settings Modal (macOS Split Settings / iOS Bottom Sheet / Classic Modal) -->
     <div id="settings-modal" class="modal-backdrop">
       <div class="modal-card">
+        <div class="sheet-grabber" aria-hidden="true"></div>
         <div class="modal-header">
           <div class="modal-title-group">
-            <h2 class="icon-heading"><span data-icon="settings" data-size="18"></span>線上體驗版設定中心</h2>
+            <h2 class="icon-heading"><span class="classic-only-icon" data-icon="settings" data-size="18"></span><span id="settings-header-title">線上體驗版設定中心</span></h2>
             <p class="modal-subtitle">純靜態瀏覽器運行（BYOK）：你的 API Key 與模型檔案絕不會上傳至本站伺服器</p>
           </div>
           <button id="btn-close-settings" class="icon-btn" aria-label="關閉設定"><span data-icon="x" data-size="16"></span></button>
         </div>
 
-        <nav class="settings-tabs">
-          <button class="tab-btn active" data-tab="ai"><span data-icon="key-round" data-size="14"></span>AI 連線</button>
-          <button class="tab-btn" data-tab="voice"><span data-icon="volume-2" data-size="14"></span>語音朗讀</button>
-          <button class="tab-btn" data-tab="stage"><span data-icon="layers" data-size="14"></span>3D 模型與人設</button>
-          <button class="tab-btn" data-tab="memory"><span data-icon="brain" data-size="14"></span>記憶與備份</button>
-          <button class="tab-btn" data-tab="about"><span data-icon="laptop" data-size="14"></span>完整版下載</button>
-        </nav>
+        <div class="modal-shell">
+          <nav class="settings-tabs">
+            <div class="sidebar-brand">
+              <div class="sidebar-brand-title">線上體驗版</div>
+              <span class="pill-badge accent">BYOK</span>
+            </div>
+            <div class="sidebar-section-label">核心設定</div>
+            <button class="tab-btn active" data-tab="ai"><span data-icon="key-round" data-size="15"></span>AI 連線</button>
+            <button class="tab-btn" data-tab="voice"><span data-icon="volume-2" data-size="15"></span>語音朗讀</button>
+            <button class="tab-btn" data-tab="stage"><span data-icon="layers" data-size="15"></span>外觀與模型</button>
+            <div class="sidebar-section-label">資料與版本</div>
+            <button class="tab-btn" data-tab="memory"><span data-icon="brain" data-size="15"></span>記憶與備份</button>
+            <button class="tab-btn" data-tab="about"><span data-icon="laptop" data-size="15"></span>完整版下載</button>
+          </nav>
 
-        <div class="modal-body">
+          <div class="modal-main-pane">
+            <div class="pane-header" id="settings-pane-header">
+              <h2 id="settings-pane-title">AI 連線</h2>
+              <button id="btn-close-settings-pane" type="button" class="icon-btn" aria-label="關閉設定"><span data-icon="x" data-size="15"></span></button>
+            </div>
+
+            <div class="modal-body">
           <!-- Tab 1: AI Connection -->
           <section class="tab-pane active" data-pane="ai">
             <div class="info-banner">
@@ -277,8 +303,42 @@
             </div>
           </section>
 
-          <!-- Tab 3: 3D Model & Persona -->
+          <!-- Tab 3: 3D Model, UI Theme & Persona -->
           <section class="tab-pane" data-pane="stage">
+            <div class="sub-card">
+              <h3 class="card-heading"><span data-icon="palette" data-size="15"></span>介面外觀風格（點擊即時切換並保存）</h3>
+              <div class="theme-picker-grid">
+                <button type="button" class="theme-card active" data-ui-theme="apple_auto">
+                  <div class="theme-card-top">
+                    <span class="theme-swatch" style="background:linear-gradient(135deg,#f5f5fa 0%,#f5f5fa 50%,#1c1c1e 50%,#1c1c1e 100%);"><span class="theme-swatch-dot" style="background:#cc225e;"></span></span>
+                    <strong>Apple 現代玻璃（自動）</strong>
+                  </div>
+                  <div class="muted-note">懸浮雙島工具列＋「更多」選單、macOS/iOS 分欄與貼底表單，自動跟隨系統淺／深色</div>
+                </button>
+                <button type="button" class="theme-card" data-ui-theme="apple_light">
+                  <div class="theme-card-top">
+                    <span class="theme-swatch" style="background:linear-gradient(135deg,#ffffff 0%,#e9ebf3 100%);"><span class="theme-swatch-dot" style="background:#c41e5a;"></span></span>
+                    <strong>Apple 珍珠淺色</strong>
+                  </div>
+                  <div class="muted-note">完整 Apple 佈局＋明亮珍珠白背景與透亮淺色毛玻璃控制列</div>
+                </button>
+                <button type="button" class="theme-card" data-ui-theme="apple_dark">
+                  <div class="theme-card-top">
+                    <span class="theme-swatch" style="background:linear-gradient(135deg,#26262d 0%,#0b0b0e 100%);"><span class="theme-swatch-dot" style="background:#cc225e;"></span></span>
+                    <strong>Apple 曜石深色</strong>
+                  </div>
+                  <div class="muted-note">完整 Apple 佈局＋中性深灰背景與高對比校準玫瑰紅主按鈕</div>
+                </button>
+                <button type="button" class="theme-card" data-ui-theme="classic_purple_pink">
+                  <div class="theme-card-top">
+                    <span class="theme-swatch" style="background:linear-gradient(135deg,#2c223e 0%,#12101c 100%);"><span class="theme-swatch-dot" style="background:#ff6fa5;"></span></span>
+                    <strong>經典夜紫粉（原版佈局＋風格）</strong>
+                  </div>
+                  <div class="muted-note">還原原本單條全展開工具列、深紫漸層底色與亮粉紅漸層按鈕</div>
+                </button>
+              </div>
+            </div>
+
             <div class="sub-card">
               <h3 class="card-heading"><span data-icon="layers" data-size="15"></span>本機 3D MMD 模型載入（零版權風險・純本機解析）</h3>
               <p class="muted-note">選取你電腦上的 <code>.pmx</code> 模型資料夾或 <code>.zip</code> 壓縮包，即可在瀏覽器中立即開啟 True-2D 賽璐珞動漫著色與表情動作，亦可再載入 <code>.vmd</code> 舞蹈＋配樂。</p>
@@ -294,14 +354,28 @@
                 <label class="checkbox-label"><input id="set-micro" type="checkbox" checked /><span>自然呼吸與微動作</span></label>
               </div>
               <div class="emotion-preview-row">
-                <span class="muted-note">即時預覽表情：</span>
+                <span class="muted-note">即時預覽動作與情緒（21 種開源骨架動作，點選後關閉設定欣賞）：</span>
                 <button type="button" class="chip-btn" data-emo="neutral">一般</button>
                 <button type="button" class="chip-btn" data-emo="happy">開心</button>
+                <button type="button" class="chip-btn" data-emo="excited">元氣加油</button>
+                <button type="button" class="chip-btn" data-emo="wave">揮手</button>
+                <button type="button" class="chip-btn" data-emo="cheer">歡呼</button>
+                <button type="button" class="chip-btn" data-emo="bow">鞠躬</button>
                 <button type="button" class="chip-btn" data-emo="shy">害羞</button>
                 <button type="button" class="chip-btn" data-emo="confident">自信</button>
-                <button type="button" class="chip-btn" data-emo="thinking">思考</button>
-                <button type="button" class="chip-btn" data-emo="surprised">驚訝</button>
+                <button type="button" class="chip-btn" data-emo="proud">自豪</button>
                 <button type="button" class="chip-btn" data-emo="impatient">傲嬌</button>
+                <button type="button" class="chip-btn" data-emo="thinking">思考</button>
+                <button type="button" class="chip-btn" data-emo="eureka">靈光一閃</button>
+                <button type="button" class="chip-btn" data-emo="curious">好奇</button>
+                <button type="button" class="chip-btn" data-emo="surprised">驚訝</button>
+                <button type="button" class="chip-btn" data-emo="sad">難過安慰</button>
+                <button type="button" class="chip-btn" data-emo="stretching">伸展</button>
+                <button type="button" class="chip-btn" data-emo="sleepy">犯睏</button>
+                <button type="button" class="chip-btn" data-emo="hand_raise">舉手</button>
+                <button type="button" class="chip-btn" data-emo="present">展示說明</button>
+                <button type="button" class="chip-btn" data-emo="guard">害羞交手</button>
+                <button type="button" class="chip-btn" data-emo="hair_flip">撩頭髮</button>
               </div>
             </div>
 
@@ -377,6 +451,8 @@
               </div>
             </div>
           </section>
+            </div>
+          </div>
         </div>
       </div>
     </div>

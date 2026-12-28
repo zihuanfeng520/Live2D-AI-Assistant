@@ -6,12 +6,32 @@ import { AI_PROVIDERS } from "./web_storage.js";
  * from the user's browser with zero middleman server.
  */
 
+const VALID_EMOTIONS = new Set([
+  "neutral", "happy", "excited", "shy", "confident", "impatient", "thinking",
+  "stretching", "surprised", "wave", "cheer", "bow", "sad", "eureka", "proud",
+  "curious", "sleepy", "hand_raise", "present", "guard", "hair_flip",
+]);
 const EMOTION_RE = /\[emotion:\s*([a-z_]+)\]/i;
 
 export function parseEmotionPrefix(text) {
-  const match = String(text || "").match(EMOTION_RE);
-  const emotion = match ? match[1].toLowerCase() : null;
-  const cleanText = String(text || "").replace(/\[emotion:\s*[a-z_]+\]\s*/gi, "");
+  const raw = String(text || "");
+  const match = raw.match(EMOTION_RE);
+  const cand = match ? match[1].toLowerCase() : null;
+  let emotion = cand && VALID_EMOTIONS.has(cand) ? cand : null;
+  const cleanText = raw.replace(/\[emotion:\s*[a-z_]+\]\s*/gi, "");
+  if (!emotion && cleanText.length >= 4) {
+    if (/(早安|嗨|哈囉|掰掰|再見|拜拜)/.test(cleanText)) emotion = "wave";
+    else if (/(謝謝|感謝|抱歉|對不起|辛苦了)/.test(cleanText)) emotion = "bow";
+    else if (/(加油|太棒了|一定行|好耶|超讚)/.test(cleanText)) emotion = "excited";
+    else if (/(恭喜|萬歲|慶祝|歡呼)/.test(cleanText)) emotion = "cheer";
+    else if (/(哈哈|開心|高興|太好了)/.test(cleanText)) emotion = "happy";
+    else if (/(難過|可惜|拍拍|沒關係|別傷心)/.test(cleanText)) emotion = "sad";
+    else if (/(想到|靈感|恍然大悟|有辦法了)/.test(cleanText)) emotion = "eureka";
+    else if (/(害羞|臉紅|討厭啦|笨蛋)/.test(cleanText)) emotion = "shy";
+    else if (/(好睏|想睡|晚安|打哈欠)/.test(cleanText)) emotion = "sleepy";
+    else if (/(好奇|那是什麼|找找)/.test(cleanText)) emotion = "curious";
+    else if (/(哇！|真的假的|嚇一跳|天啊)/.test(cleanText)) emotion = "surprised";
+  }
   return { emotion, cleanText };
 }
 

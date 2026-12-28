@@ -5,6 +5,7 @@ import { MMDAnimationHelper } from "/vendor/three/examples/jsm/animation/MMDAnim
 import { OutlineEffect } from "/vendor/three/examples/jsm/effects/OutlineEffect.js";
 import { ANIME_OUTLINE_COLOR, applyTrue2DAnimeMaterials } from "/js/anime_shader.js";
 import { StarterAvatar } from "/js/starter_avatar.js";
+import { loadOpenMotions, buildPMXClipFromOpenMotion, parseVmdBufferToMotionDef } from "/js/open_motion_player.js";
 
 /**
  * Fullscreen composite shader for the MSAA linear-HDR offscreen buffer.
@@ -60,12 +61,23 @@ void main() {
 
 const EMOTION_MORPH_PRESETS = {
   neutral: {},
+  happy: { "笑い": 0.62, "にやり": 0.35, "happy": 0.65, "ω": 0.25 },
+  excited: { "笑い": 0.52, "happy": 0.72, "あ": 0.22 },
   shy: { "笑い": 0.32, "困る": 0.45, "ω": 0.3, "下瞼上げ": 0.35 },
   confident: { "にやり": 0.65, "ウィンク": 0.65, "happy": 0.5 },
   impatient: { "じと目": 0.72, "怒り": 0.45, "怒り目": 0.45, "口角下げ": 0.5, "despise": 0.6 },
   thinking: { "困る": 0.35, "じと目": 0.25, "curious": 0.55, "上": 0.2 },
   stretching: { "なごみ": 0.65, "ω": 0.25 },
   surprised: { "びっくり": 0.78, "びっくり1": 0.7, "瞳小": 0.25, "お": 0.35 },
+  wave: { "笑い": 0.55, "happy": 0.55 },
+  cheer: { "笑い": 0.65, "happy": 0.75, "ω": 0.28 },
+  bow: { "なごみ": 0.55, "笑い": 0.25 },
+  sad: { "困る": 0.68, "悲しい": 0.65, "口角下げ": 0.42 },
+  eureka: { "びっくり": 0.45, "にやり": 0.48, "happy": 0.52 },
+  proud: { "にやり": 0.58, "happy": 0.52, "ω": 0.24 },
+  curious: { "curious": 0.6, "びっくり": 0.25, "上": 0.18 },
+  sleepy: { "なごみ": 0.72, "じと目": 0.35 },
+  hand_raise: { "笑い": 0.58, "happy": 0.65 },
   present: { "笑い": 0.35, "happy": 0.45 },
   guard: { "困る": 0.45, "笑い": 0.22 },
   hair_flip: { "にやり": 0.45, "笑い": 0.28 },
@@ -568,6 +580,7 @@ export class MMDStage {
     this._indexMorphTargets(mesh);
     const bones = mesh.skeleton?.bones || [];
     this.headBone = bones.find((b) => b.name === "頭") || null;
+    this._restBonePositions = bones.map((b) => b.position.clone());
     this.neckBone = bones.find((b) => b.name === "首") || null;
     this.upperBodyBone = bones.find((b) => b.name === "上半身") || null;
     this.upperBody2Bone = bones.find((b) => b.name === "上半身2") || null;
@@ -581,6 +594,9 @@ export class MMDStage {
     });
     this._vmdCatalog = vmdCatalog || [];
     const idleEntry = vmdCatalog.find((v) => v.id === "idle") || vmdCatalog[0];
+    const openPack = await loadOpenMotions("/js/open_motions.json");
+    if (token !== this._loadingToken) return;
+    const openMotions = openPack?.motions || {};
 
     if (idleEntry) {
       try {
@@ -599,9 +615,36 @@ export class MMDStage {
         this.helper.add(mesh, { physics: false });
         this.mixer = new THREE.AnimationMixer(mesh);
       }
+    } else if (openMotions.idle) {
+      const openIdle = buildPMXClipFromOpenMotion("idle", openMotions.idle, mesh, this._restBonePositions);
+      if (openIdle) {
+        this.helper.add(mesh, { animation: openIdle, physics: false });
+        const obj = this.helper.objects.get(mesh);
+        this.mixer = obj ? obj.mixer : new THREE.AnimationMixer(mesh);
+        const idleAction = this.mixer.clipAction(openIdle);
+        idleAction.setLoop(THREE.LoopRepeat, Infinity);
+        idleAction.play();
+        this.actions.set("idle", idleAction);
+        this.currentMotionId = "idle";
+      } else {
+        this.helper.add(mesh, { physics: false });
+        this.mixer = new THREE.AnimationMixer(mesh);
+      }
     } else {
       this.helper.add(mesh, { physics: false });
       this.mixer = new THREE.AnimationMixer(mesh);
+    }
+
+    // Bind remaining open-license fallback clips immediately (local VMDs override when present)
+    for (const [mid, mdef] of Object.entries(openMotions)) {
+      if (this.actions.has(mid)) continue;
+      if (vmdCatalog.some((v) => v.id === mid)) continue;
+      const clip = buildPMXClipFromOpenMotion(mid, mdef, mesh, this._restBonePositions);
+      if (clip && this.mixer) {
+        const act = this.mixer.clipAction(clip);
+        act.setLoop(THREE.LoopRepeat, Infinity);
+        this.actions.set(mid, act);
+      }
     }
 
     // Listen for one-shot action completion so non-idle motions & dances play cleanly and blend back to idle
@@ -722,6 +765,27 @@ export class MMDStage {
    * Plays an external dance VMD file once from start to finish, then smoothly returns to idle.
    */
   async playDanceVmd(danceId, vmdUrl, onComplete = null) {
+    if (this.isStarterMode && this.starterAvatar) {
+      try {
+        const resp = await fetch(vmdUrl);
+        if (!resp.ok) return false;
+        const buf = await resp.arrayBuffer();
+        const def = parseVmdBufferToMotionDef(buf);
+        this._danceState = { id: danceId, action: null, onComplete, routineQueue: [] };
+        this.currentMotionId = `dance:${danceId}`;
+        return this.starterAvatar.playCustomMotionDef(def, {
+          loop: false,
+          onComplete: () => {
+            this._danceState = null;
+            this.currentMotionId = "idle";
+            if (typeof onComplete === "function") onComplete();
+          },
+        });
+      } catch (err) {
+        console.warn("StarterAvatar VMD dance failed:", err);
+        return false;
+      }
+    }
     if (!this.mixer || !this.mesh) return false;
     this.stopDance(false);
     let act = this.danceActions.get(vmdUrl);
@@ -749,7 +813,16 @@ export class MMDStage {
   /**
    * Plays a chained mini-dance showcase routine using built-in action VMDs (works out-of-the-box!).
    */
-  async playDanceRoutine(danceId, sequenceIds = ["hair_flip", "present", "stretching", "shy"], onComplete = null) {
+  async playDanceRoutine(danceId, sequenceIds = ["cheer", "hair_flip", "hand_raise", "wave"], onComplete = null) {
+    if (this.isStarterMode && this.starterAvatar) {
+      this._danceState = { id: danceId, action: null, onComplete, routineQueue: [] };
+      this.currentMotionId = `dance:${danceId}`;
+      return this.starterAvatar.playDanceRoutine(sequenceIds, () => {
+        this._danceState = null;
+        this.currentMotionId = "idle";
+        if (typeof onComplete === "function") onComplete();
+      });
+    }
     if (!this.mixer) return false;
     const validSeq = [];
     for (const id of sequenceIds) {
@@ -782,6 +855,14 @@ export class MMDStage {
     if (!this._danceState) return;
     const ds = this._danceState;
     this._danceState = null;
+    if (this.isStarterMode && this.starterAvatar) {
+      this.starterAvatar.setDancing(false);
+      if (blendToIdle) {
+        this.currentEmotion = "neutral";
+        this.currentMotionId = "idle";
+      }
+      return;
+    }
     try {
       if (ds.action && blendToIdle) {
         const idleAct = this.actions.get("idle");
@@ -862,25 +943,42 @@ export class MMDStage {
       : "neutral";
     this.currentEmotion = valid;
     if (this.isStarterMode && this.starterAvatar) {
-      this.starterAvatar.setEmotion(valid);
-      if (typeof options.onComplete === "function") {
-        setTimeout(() => options.onComplete(), 900);
-      }
+      this.starterAvatar.setEmotion(valid, options);
       return;
     }
     const motionMap = {
       neutral: "idle",
+      happy: "happy",
+      excited: "excited",
       shy: "shy",
       confident: "confident",
       impatient: "impatient",
       thinking: "thinking",
       stretching: "stretching",
       surprised: "surprised",
+      wave: "wave",
+      cheer: "cheer",
+      bow: "bow",
+      sad: "sad",
+      eureka: "eureka",
+      proud: "proud",
+      curious: "curious",
+      sleepy: "sleepy",
+      hand_raise: "hand_raise",
       present: "present",
       guard: "guard",
       hair_flip: "hair_flip",
     };
-    const targetMotion = motionMap[valid] || "idle";
+    const fallbackAliases = {
+      shy: "guard",
+      confident: "proud",
+      impatient: "thinking",
+      stretching: "cheer",
+    };
+    let targetMotion = motionMap[valid] || "idle";
+    if (targetMotion !== "idle" && !this.actions.has(targetMotion) && !this._vmdCatalog?.some((v) => v.id === targetMotion)) {
+      targetMotion = fallbackAliases[targetMotion] || "idle";
+    }
     if (targetMotion === "idle") {
       this.playMotion("idle", 0.55, false);
       return;

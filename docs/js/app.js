@@ -7,12 +7,25 @@ import { generateDailyJournal, sendChatMessage } from "./web_ai.js";
 const EMOTION_LABELS = {
   neutral: "一般",
   happy: "開心",
+  excited: "元氣加油",
   shy: "害羞",
   confident: "自信",
   impatient: "傲嬌",
   thinking: "思考",
-  stretching: "放鬆",
+  stretching: "伸展",
   surprised: "驚訝",
+  wave: "揮手",
+  cheer: "歡呼",
+  bow: "鞠躬",
+  sad: "難過安慰",
+  eureka: "靈光一閃",
+  proud: "自豪",
+  curious: "好奇",
+  sleepy: "犯睏",
+  hand_raise: "舉手",
+  present: "展示說明",
+  guard: "害羞交手",
+  hair_flip: "撩頭髮",
 };
 
 const TOUCH_LINES = {
@@ -62,10 +75,27 @@ function updateKeyBadge() {
   $("key-badge").classList.toggle("hidden", hasKey);
 }
 
+function applyUiTheme(themeId = "apple_auto", persist = false) {
+  const valid = ["apple_auto", "apple_light", "apple_dark", "classic_purple_pink"];
+  const next = valid.includes(themeId) ? themeId : "apple_auto";
+  if (next === "apple_auto") {
+    document.documentElement.removeAttribute("data-theme");
+  } else {
+    document.documentElement.setAttribute("data-theme", next);
+  }
+  document.querySelectorAll("[data-ui-theme]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.uiTheme === next);
+  });
+  if (persist) {
+    storage.saveConfig({ uiTheme: next });
+  }
+}
+
 function updateMuteButton() {
   const muted = storage.config.voiceMode === "mute";
   const btn = $("btn-mute-toggle");
-  btn.innerHTML = icon(muted ? "volume-x" : "volume-2", 15);
+  const label = muted ? "已靜音（點此開啟語音）" : "語音朗讀切換";
+  btn.innerHTML = `${icon(muted ? "volume-x" : "volume-2", 15)}<span class="overflow-label">${label}</span>`;
   btn.classList.toggle("active", muted);
   btn.title = muted ? "目前為純文字靜音（點擊開啟瀏覽器語音朗讀）" : "目前開啟語音朗讀（點擊靜音）";
 }
@@ -428,8 +458,11 @@ function toggleVoiceSubBoxes(mode) {
 
 function openSettings(tab = "ai") {
   syncSettingsUiFromConfig();
+  const tabTitles = { ai: "AI 連線", voice: "語音朗讀", stage: "外觀與模型", memory: "記憶與備份", about: "完整版下載" };
   document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   document.querySelectorAll(".tab-pane").forEach((p) => p.classList.toggle("active", p.dataset.pane === tab));
+  const pt = $("settings-pane-title");
+  if (pt) pt.textContent = tabTitles[tab] || "設定中心";
   $("settings-modal").classList.add("open");
 }
 
@@ -622,13 +655,55 @@ function bindEvents() {
   $("btn-send").addEventListener("click", handleSend);
 
   // Settings Tabs & Controls
+  const tabTitles = {
+    ai: "AI 連線",
+    voice: "語音朗讀",
+    stage: "外觀與模型",
+    memory: "記憶與備份",
+    about: "完整版下載",
+  };
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       const t = btn.dataset.tab;
       document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
       document.querySelectorAll(".tab-pane").forEach((p) => p.classList.toggle("active", p.dataset.pane === t));
+      const paneTitle = $("settings-pane-title");
+      if (paneTitle) paneTitle.textContent = tabTitles[t] || "設定中心";
     });
   });
+
+  $("btn-close-settings-pane")?.addEventListener("click", () => $("settings-modal").classList.remove("open"));
+
+  // Instant UI theme switcher (Apple Glass vs Classic Purple-Pink)
+  document.querySelectorAll("[data-ui-theme]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      applyUiTheme(btn.dataset.uiTheme, true);
+      showToast("已切換介面外觀風格", "success");
+    });
+  });
+
+  // Apple Mode top-bar overflow popover menu
+  const moreBtn = $("btn-toolbar-more");
+  const overflowMenu = $("toolbar-overflow-menu");
+  if (moreBtn && overflowMenu) {
+    const setOverflowOpen = (open) => {
+      overflowMenu.classList.toggle("open", open);
+      moreBtn.classList.toggle("active", open);
+      moreBtn.setAttribute("aria-expanded", String(open));
+    };
+    moreBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setOverflowOpen(!overflowMenu.classList.contains("open"));
+    });
+    overflowMenu.addEventListener("click", () => {
+      if (overflowMenu.classList.contains("open")) setOverflowOpen(false);
+    });
+    document.addEventListener("click", (e) => {
+      if (overflowMenu.classList.contains("open") && !overflowMenu.contains(e.target) && e.target !== moreBtn) {
+        setOverflowOpen(false);
+      }
+    });
+  }
 
   $("set-provider").addEventListener("change", (e) => {
     const pid = e.target.value;
@@ -698,8 +773,9 @@ function bindEvents() {
 
   document.querySelectorAll(".chip-btn[data-emo]").forEach((btn) => {
     btn.addEventListener("click", () => {
+      $("settings-modal").classList.remove("open");
       stage.setEmotion(btn.dataset.emo);
-      showToast(`已切換表情：${btn.textContent}`);
+      showToast(`已播放動作與情緒：${btn.textContent}`);
     });
   });
 
@@ -814,6 +890,7 @@ function bindEvents() {
 
 function init() {
   hydrateIcons(document);
+  applyUiTheme(storage.config.uiTheme || "apple_auto", false);
   populateProviderSelectors();
 
   stage = new WebMMDStage($("mmd-canvas"), voice);

@@ -427,8 +427,10 @@ class MemoryStore(context: Context) {
         val endNum = if (danceHint.isNotEmpty()) "4" else "3"
         parts.add(
             "【情緒、記憶與動作標記格式（務必遵守）】\n" +
-                "1. 每次回覆最開頭請加上一個情緒標籤：\n" +
-                "   [emotion:neutral] 一般/待機 | [emotion:shy] 害羞 | [emotion:confident] 自信得意 | [emotion:impatient] 不耐煩吐槽 | [emotion:thinking] 思考 | [emotion:stretching] 伸展放鬆 | [emotion:surprised] 驚訝\n" +
+                "1. 每次回覆最開頭請加上一個情緒標籤，從以下動作情緒中選擇最適合的一種：\n" +
+                "   [emotion:neutral] 一般/待機 | [emotion:happy] 開心大笑 | [emotion:excited] 興奮加油 | [emotion:wave] 揮手問好道別 | [emotion:cheer] 雙手歡呼 | [emotion:bow] 禮貌鞠躬感謝 | [emotion:shy] 害羞臉紅\n" +
+                "   [emotion:confident] 自信得意 | [emotion:proud] 自豪挺胸 | [emotion:impatient] 不耐煩吐槽 | [emotion:thinking] 思考分析 | [emotion:eureka] 靈光一閃 | [emotion:curious] 好奇張望 | [emotion:surprised] 驚訝\n" +
+                "   [emotion:sad] 難過安慰 | [emotion:stretching] 伸展放鬆 | [emotion:sleepy] 犯睏想睡 | [emotion:hand_raise] 舉手回應 | [emotion:present] 展示說明 | [emotion:guard] 害羞防備 | [emotion:hair_flip] 撩頭髮\n" +
                 "2. 若使用者提到值得長期記住的重要個人資訊，可在結尾加 [remember:簡短記憶內容]（沒有就不要加）。\n" +
                 danceHint +
                 "$endNum. 標籤之外只輸出角色自然說出的繁體中文對話內容，適合語音朗讀。"
