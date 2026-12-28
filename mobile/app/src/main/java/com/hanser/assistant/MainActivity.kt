@@ -156,7 +156,7 @@ class MainActivity : AppCompatActivity(), MobileUiBridge {
         super.onCreate(savedInstanceState)
 
         webView = WebView(this).apply {
-            setBackgroundColor(Color.parseColor("#120F1D"))
+            setBackgroundColor(Color.parseColor("#0B0B0E"))
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false

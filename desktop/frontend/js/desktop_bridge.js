@@ -43,7 +43,7 @@ export class DesktopBridge {
         if (seen.has(el)) return;
         seen.add(el);
         const style = window.getComputedStyle(el);
-        if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) {
+        if (style.display === "none" || style.visibility === "hidden" || style.pointerEvents === "none" || Number(style.opacity) === 0) {
           return;
         }
         const r = el.getBoundingClientRect();

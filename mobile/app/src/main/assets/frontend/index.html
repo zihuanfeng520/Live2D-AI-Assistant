@@ -2,9 +2,16 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Hanser 桌面助理</title>
   <link rel="stylesheet" href="/css/style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/vendor/three/build/three.module.js"
+      }
+    }
+  </script>
 </head>
 <body class="mobile-app">
   <div id="app-root">
@@ -24,20 +31,25 @@
       <span data-icon="sparkles" data-size="13"></span>恢復介面
     </button>
 
-    <!-- Top Floating Action Bar -->
+    <!-- Top Floating Action Bar (Apple Mode: Split Floating Liquid Glass Islands + Pull-Down Menu; Classic Mode: Unified Bar) -->
     <header id="top-bar" class="top-bar">
       <div class="top-bar-left">
         <span id="status-dot" class="status-dot idle"></span>
         <span id="status-label" class="status-label">待機中</span>
       </div>
       <div class="top-bar-actions">
-        <button id="btn-overlay-toggle" class="icon-btn" title="開啟／關閉桌面懸浮 3D 桌寵小窗" aria-label="桌面懸浮桌寵"><span data-icon="layers" data-size="15"></span></button>
-        <button id="btn-minimal-mode" class="icon-btn" title="極簡純角色模式" aria-label="極簡純角色模式"><span data-icon="eye-off" data-size="15"></span></button>
-        <button id="btn-camera-preset" class="icon-btn" title="一鍵切換鏡頭構圖（全身 ／ 半身 ／ 特寫）" aria-label="切換鏡頭構圖"><span data-icon="video" data-size="15"></span></button>
-        <button id="btn-watch-toggle" class="icon-btn" title="陪看／陪玩螢幕主動反應模式" aria-label="陪看主動反應"><span data-icon="scan-eye" data-size="15"></span></button>
-        <button id="btn-mute-toggle" class="icon-btn" title="靜音切換" aria-label="靜音切換"><span data-icon="volume-2" data-size="15"></span></button>
-        <button id="btn-history" class="icon-btn" title="對話紀錄" aria-label="對話紀錄"><span data-icon="message-square" data-size="15"></span></button>
-        <button id="btn-settings" class="icon-btn" title="設定、角色卡與記憶管理" aria-label="設定中心"><span data-icon="settings" data-size="15"></span></button>
+        <div class="toolbar-overflow-wrap">
+          <button id="btn-toolbar-more" type="button" class="icon-btn apple-more-btn" title="更多角色與浮窗控制" aria-label="更多控制" aria-expanded="false"><span data-icon="ellipsis" data-size="18"></span></button>
+          <div id="toolbar-overflow-menu" class="toolbar-overflow-group" role="menu">
+            <button id="btn-overlay-toggle" class="icon-btn" title="開啟／關閉桌面懸浮 3D 桌寵小窗" aria-label="桌面懸浮桌寵"><span data-icon="layers" data-size="16"></span><span class="overflow-label">桌面懸浮 3D 桌寵</span></button>
+            <button id="btn-minimal-mode" class="icon-btn" title="極簡純角色模式" aria-label="極簡純角色模式"><span data-icon="eye-off" data-size="16"></span><span class="overflow-label">極簡純角色模式</span></button>
+            <button id="btn-camera-preset" class="icon-btn" title="一鍵切換鏡頭構圖（全身 ／ 半身 ／ 特寫）" aria-label="切換鏡頭構圖"><span data-icon="video" data-size="16"></span><span class="overflow-label">切換鏡頭構圖</span></button>
+            <button id="btn-watch-toggle" class="icon-btn" title="陪看／陪玩螢幕主動反應模式" aria-label="陪看主動反應"><span data-icon="scan-eye" data-size="16"></span><span class="overflow-label">陪看主動反應</span></button>
+            <button id="btn-mute-toggle" class="icon-btn" title="靜音切換" aria-label="靜音切換"><span data-icon="volume-2" data-size="16"></span><span class="overflow-label">語音靜音切換</span></button>
+          </div>
+        </div>
+        <button id="btn-history" class="icon-btn" title="對話紀錄" aria-label="對話紀錄"><span data-icon="message-square" data-size="17"></span></button>
+        <button id="btn-settings" class="icon-btn" title="設定、角色卡與記憶管理" aria-label="設定中心"><span data-icon="settings" data-size="17"></span></button>
       </div>
     </header>
 
@@ -91,8 +103,9 @@
       </div>
     </footer>
 
-    <!-- Chat History Drawer -->
+    <!-- Chat History Sheet -->
     <aside id="history-drawer" class="history-drawer">
+      <div class="sheet-grabber" aria-hidden="true"></div>
       <div class="drawer-header">
         <h3 class="icon-heading"><span data-icon="message-square" data-size="15"></span>對話紀錄</h3>
         <div class="drawer-actions">
@@ -115,15 +128,16 @@
       </div>
     </div>
 
-    <!-- Settings Modal -->
+    <!-- Settings Modal Sheet -->
     <div id="settings-modal" class="modal-backdrop">
       <div class="modal-card">
+        <div class="sheet-grabber" aria-hidden="true"></div>
         <div class="modal-header">
           <div class="modal-title-group">
-            <h2 class="icon-heading"><span data-icon="settings" data-size="17"></span>設定中心</h2>
+            <h2 class="icon-heading"><span class="classic-only-icon" data-icon="settings" data-size="17"></span><span id="settings-pane-title">AI 與視覺</span></h2>
             <span id="settings-edition-badge" class="pill-badge accent"></span>
           </div>
-          <button id="btn-close-settings" class="icon-btn" aria-label="關閉設定"><span data-icon="x" data-size="14"></span></button>
+          <button id="btn-close-settings" class="icon-btn" aria-label="關閉設定"><span data-icon="x" data-size="16"></span></button>
         </div>
 
         <div class="modal-shell">

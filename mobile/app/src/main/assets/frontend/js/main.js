@@ -117,6 +117,7 @@ class HanserApp {
     this._bindDOM();
     this._bindEngines();
     this._exposeDesktopHooks();
+    this.applyUiTheme(localStorage.getItem("hanser_ui_theme") || "apple_auto", false);
     hydrateIcons(document);
   }
 
@@ -215,6 +216,7 @@ class HanserApp {
     this._applyGhostVisuals(cfg.ghost.enabled);
     this._applyMuteVisuals(Boolean(cfg.tts.muted));
     this._applyWatchVisuals(Boolean(cfg.vision?.watch_mode_enabled && cfg.vision?.enabled));
+    this.applyUiTheme(cfg.system?.ui_theme || "apple_auto", true);
     this._syncHandsFreeFromConfig(cfg);
     this._syncHotkeyTooltips(cfg.hotkeys);
     this._updateVisionDisclosure();
@@ -231,6 +233,19 @@ class HanserApp {
     this._scheduleIdleMotion();
   }
 
+  applyUiTheme(themeId = "apple_auto", persistCache = false) {
+    const valid = ["apple_auto", "apple_light", "apple_dark", "classic_purple_pink"];
+    const next = valid.includes(themeId) ? themeId : "apple_auto";
+    if (next === "apple_auto") {
+      document.documentElement.removeAttribute("data-theme");
+    } else {
+      document.documentElement.setAttribute("data-theme", next);
+    }
+    if (persistCache) {
+      try { localStorage.setItem("hanser_ui_theme", next); } catch (_) {}
+    }
+  }
+
   _applyMinimalModeVisuals(minimal) {
     document.body.classList.toggle("minimal-mode", Boolean(minimal));
     document.getElementById("btn-minimal-mode")?.classList.toggle("active", Boolean(minimal));
@@ -240,7 +255,8 @@ class HanserApp {
   _applyMuteVisuals(muted) {
     const btn = document.getElementById("btn-mute-toggle");
     if (!btn) return;
-    btn.innerHTML = icon(muted ? "volume-x" : "volume-2", 14);
+    const labelText = muted ? "已靜音（點此開啟）" : "語音靜音切換";
+    btn.innerHTML = `${icon(muted ? "volume-x" : "volume-2", 16)}<span class="overflow-label">${labelText}</span>`;
     btn.classList.toggle("muted", Boolean(muted));
     btn.title = muted
       ? "目前為靜音模式（已停用 AI 語音生成與待機語音，點擊恢復聲音）"
@@ -707,6 +723,30 @@ class HanserApp {
     document.getElementById("btn-mute-toggle")?.addEventListener("click", () => this.toggleMute());
     document.getElementById("btn-hands-free")?.addEventListener("click", () => this.toggleHandsFree());
     document.getElementById("btn-stop-dance")?.addEventListener("click", () => this.stopDance(true));
+
+    const moreBtn = document.getElementById("btn-toolbar-more");
+    const overflowMenu = document.getElementById("toolbar-overflow-menu");
+    if (moreBtn && overflowMenu) {
+      const setOverflowOpen = (open) => {
+        overflowMenu.classList.toggle("open", open);
+        moreBtn.classList.toggle("active", open);
+        moreBtn.setAttribute("aria-expanded", String(open));
+      };
+      moreBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        setOverflowOpen(!overflowMenu.classList.contains("open"));
+      });
+      overflowMenu.addEventListener("click", () => {
+        if (overflowMenu.classList.contains("open")) {
+          setOverflowOpen(false);
+        }
+      });
+      document.addEventListener("click", (e) => {
+        if (overflowMenu.classList.contains("open") && !overflowMenu.contains(e.target) && e.target !== moreBtn) {
+          setOverflowOpen(false);
+        }
+      });
+    }
 
     document.getElementById("btn-history").addEventListener("click", () => {
       document.getElementById("history-drawer").classList.toggle("open");

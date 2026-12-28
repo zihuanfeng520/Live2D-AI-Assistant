@@ -26,27 +26,34 @@
       </div>
     </div>
 
-    <!-- Top Floating Action Bar (drag any non-button area or the move button to reposition window) -->
+    <!-- Top Floating Action Bar (Apple Mode: Split Floating Liquid Glass Islands + More Menu; Classic Mode: Unified Bar) -->
     <header id="top-bar" class="top-bar" data-interactive="true" title="按住頂部列空白處或移動按鈕即可拖曳視窗">
-      <div class="top-bar-left" id="drag-handle">
+      <div class="top-bar-left" id="drag-handle" data-interactive="true">
         <span class="drag-grip hidden" id="drag-grip"><span data-icon="grip-vertical" data-size="14"></span></span>
         <span id="status-dot" class="status-dot idle"></span>
         <span id="status-label" class="status-label">待機中</span>
         <span id="ghost-badge" class="pill-badge hidden">虛化 ON</span>
         <span id="lock-badge" class="pill-badge accent hidden">置頂穿透</span>
       </div>
-      <div class="top-bar-actions">
-        <button id="btn-win-move" class="icon-btn hidden" title="按住拖曳移動視窗位置" aria-label="移動視窗"><span data-icon="move" data-size="14"></span></button>
-        <button id="btn-desktop-mode" class="icon-btn" title="切換桌面鎖定置頂穿透／一般視窗模式 (F1)" aria-label="桌面鎖定穿透"><span data-icon="pin" data-size="14"></span></button>
-        <button id="btn-minimal-mode" class="icon-btn" title="極簡純角色模式：隱藏工具列與輸入框，按 F4 隨時呼出" aria-label="極簡純角色模式"><span data-icon="eye-off" data-size="14"></span></button>
-        <button id="btn-camera-preset" class="icon-btn" title="一鍵切換鏡頭構圖（全身 ／ 半身 ／ 特寫）" aria-label="切換鏡頭構圖"><span data-icon="video" data-size="14"></span></button>
-        <button id="btn-vision" class="icon-btn" title="擷取螢幕交由 AI 分析 (F2)" aria-label="螢幕截圖分析"><span data-icon="camera" data-size="14"></span></button>
-        <button id="btn-watch-toggle" class="icon-btn" title="陪看／陪玩主動反應模式（畫面有變化時偶爾主動搭話，預設關閉）" aria-label="陪看主動反應"><span data-icon="scan-eye" data-size="14"></span></button>
-        <button id="btn-ghost" class="icon-btn" title="切換滑鼠虛化挖空＋穿透桌面 (F3 / G)" aria-label="滑鼠虛化模式"><span data-icon="ghost" data-size="14"></span></button>
-        <button id="btn-mute-toggle" class="icon-btn" title="靜音／開啟語音（靜音時停用 AI 語音生成與待機語音）" aria-label="靜音切換"><span data-icon="volume-2" data-size="14"></span></button>
-        <button id="btn-history" class="icon-btn" title="對話紀錄" aria-label="對話紀錄"><span data-icon="message-square" data-size="14"></span></button>
-        <button id="btn-open-browser" class="icon-btn hidden" title="同時在瀏覽器中開啟" aria-label="瀏覽器開啟"><span data-icon="globe" data-size="14"></span></button>
-        <button id="btn-settings" class="icon-btn" title="設定、記憶與模型管理" aria-label="設定中心"><span data-icon="settings" data-size="14"></span></button>
+      <div class="top-bar-actions" data-interactive="true">
+        <button id="btn-win-move" class="icon-btn hidden" title="按住拖曳移動視窗位置" aria-label="移動視窗"><span data-icon="move" data-size="15"></span></button>
+        <div class="toolbar-overflow-wrap">
+          <button id="btn-toolbar-more" type="button" class="icon-btn apple-more-btn" title="更多視窗與鏡頭控制" aria-label="更多操作" aria-expanded="false"><span data-icon="ellipsis" data-size="16"></span></button>
+          <div id="toolbar-overflow-menu" class="toolbar-overflow-group" data-interactive="true" role="menu">
+            <button id="btn-desktop-mode" class="icon-btn" title="切換桌面鎖定置頂穿透／一般視窗模式 (F1)" aria-label="桌面鎖定穿透"><span data-icon="pin" data-size="15"></span><span class="overflow-label">桌面鎖定穿透</span><span class="overflow-kbd">F1</span></button>
+            <button id="btn-minimal-mode" class="icon-btn" title="極簡純角色模式：隱藏工具列與輸入框，按 F4 隨時呼出" aria-label="極簡純角色模式"><span data-icon="eye-off" data-size="15"></span><span class="overflow-label">極簡純角色模式</span><span class="overflow-kbd">F4</span></button>
+            <button id="btn-camera-preset" class="icon-btn" title="一鍵切換鏡頭構圖（全身 ／ 半身 ／ 特寫）" aria-label="切換鏡頭構圖"><span data-icon="video" data-size="15"></span><span class="overflow-label">切換鏡頭構圖</span></button>
+            <button id="btn-ghost" class="icon-btn" title="切換滑鼠虛化挖空＋穿透桌面 (F3 / G)" aria-label="滑鼠虛化模式"><span data-icon="ghost" data-size="15"></span><span class="overflow-label">滑鼠虛化挖空</span><span class="overflow-kbd">F3</span></button>
+            <button id="btn-open-browser" class="icon-btn hidden" title="同時在瀏覽器中開啟" aria-label="瀏覽器開啟"><span data-icon="globe" data-size="15"></span><span class="overflow-label">在瀏覽器開啟</span></button>
+          </div>
+        </div>
+        <span class="toolbar-sep" aria-hidden="true"></span>
+        <button id="btn-vision" class="icon-btn" title="擷取螢幕交由 AI 分析 (F2)" aria-label="螢幕截圖分析"><span data-icon="camera" data-size="15"></span></button>
+        <button id="btn-watch-toggle" class="icon-btn" title="陪看／陪玩主動反應模式（畫面有變化時偶爾主動搭話，預設關閉）" aria-label="陪看主動反應"><span data-icon="scan-eye" data-size="15"></span></button>
+        <button id="btn-mute-toggle" class="icon-btn" title="靜音／開啟語音（靜音時停用 AI 語音生成與待機語音）" aria-label="靜音切換"><span data-icon="volume-2" data-size="15"></span></button>
+        <span class="toolbar-sep" aria-hidden="true"></span>
+        <button id="btn-history" class="icon-btn" title="對話紀錄" aria-label="對話紀錄"><span data-icon="message-square" data-size="15"></span></button>
+        <button id="btn-settings" class="icon-btn" title="設定、記憶與模型管理" aria-label="設定中心"><span data-icon="settings" data-size="15"></span></button>
         <button id="btn-win-min" class="icon-btn win-ctrl hidden" title="最小化" aria-label="最小化"><span data-icon="minus" data-size="14"></span></button>
         <button id="btn-win-close" class="icon-btn win-ctrl close hidden" title="關閉程式" aria-label="關閉程式"><span data-icon="x" data-size="14"></span></button>
       </div>
@@ -145,16 +152,28 @@
 
         <div class="modal-shell">
           <nav class="modal-tabs" id="settings-tabs">
-            <button class="tab-btn active" data-tab="ai"><span data-icon="bot" data-size="14"></span>AI 與視覺</button>
-            <button class="tab-btn" data-tab="voice"><span data-icon="audio-lines" data-size="14"></span>語音與克隆</button>
-            <button class="tab-btn" data-tab="character"><span data-icon="user-round" data-size="14"></span>角色與動作</button>
-            <button class="tab-btn" data-tab="window"><span data-icon="monitor" data-size="14"></span>視窗與系統</button>
-            <button class="tab-btn" data-tab="memory"><span data-icon="brain" data-size="14"></span>人設與記憶</button>
-            <button class="tab-btn" data-tab="models"><span data-icon="layers" data-size="14"></span>版本與模型</button>
+            <div class="sidebar-brand">
+              <div class="sidebar-brand-title">Hanser 助理</div>
+              <span id="settings-sidebar-edition" class="pill-badge accent"></span>
+            </div>
+            <div class="sidebar-section-label">一般設定</div>
+            <button class="tab-btn active" data-tab="ai"><span data-icon="bot" data-size="15"></span>AI 與視覺</button>
+            <button class="tab-btn" data-tab="voice"><span data-icon="audio-lines" data-size="15"></span>語音與克隆</button>
+            <button class="tab-btn" data-tab="character"><span data-icon="user-round" data-size="15"></span>角色與動作</button>
+            <div class="sidebar-section-label">系統與資料</div>
+            <button class="tab-btn" data-tab="window"><span data-icon="monitor" data-size="15"></span>視窗與系統</button>
+            <button class="tab-btn" data-tab="memory"><span data-icon="brain" data-size="15"></span>人設與記憶</button>
+            <button class="tab-btn" data-tab="models"><span data-icon="layers" data-size="15"></span>版本與模型</button>
           </nav>
 
-          <div class="modal-body" id="settings-body">
-            <!-- Populated dynamically by settings_ui.js -->
+          <div class="modal-main-pane">
+            <div class="pane-header" id="settings-pane-header">
+              <h2 id="settings-pane-title">AI 與視覺</h2>
+              <button id="btn-close-settings-pane" type="button" class="icon-btn" aria-label="關閉設定"><span data-icon="x" data-size="15"></span></button>
+            </div>
+            <div class="modal-body" id="settings-body">
+              <!-- Populated dynamically by settings_ui.js -->
+            </div>
           </div>
         </div>
 

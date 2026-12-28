@@ -241,9 +241,9 @@ class OverlayPetService : Service() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(6), dp(3), dp(6), dp(3))
             background = pillBg(
-                fillColor = Color.argb(205, 22, 17, 36),
-                strokeColor = Color.argb(120, 255, 111, 165),
-                radiusDp = 16
+                fillColor = Color.argb(216, 28, 28, 32),
+                strokeColor = Color.argb(46, 255, 255, 255),
+                radiusDp = 18
             )
         }
 
@@ -323,7 +323,7 @@ class OverlayPetService : Service() {
             startActivity(i)
         }
 
-        val closeBtn = pillBtn("關", Color.argb(150, 220, 60, 100)) { stopSelf() }
+        val closeBtn = pillBtn("關", Color.argb(210, 216, 59, 49)) { stopSelf() }
 
         bar.addView(dragGrip)
         bar.addView(chatBtn)
@@ -356,9 +356,9 @@ class OverlayPetService : Service() {
             visibility = View.GONE
             setPadding(dp(8), dp(6), dp(8), dp(6))
             background = pillBg(
-                fillColor = Color.argb(235, 20, 16, 34),
-                strokeColor = Color.argb(165, 255, 111, 165),
-                radiusDp = 15
+                fillColor = Color.argb(238, 28, 28, 32),
+                strokeColor = Color.argb(56, 255, 255, 255),
+                radiusDp = 18
             )
             setOnTouchListener { _, ev ->
                 if (ev.action == MotionEvent.ACTION_OUTSIDE && isChatInputOpen) {
@@ -394,7 +394,7 @@ class OverlayPetService : Service() {
             textSize = 12f
             setTextColor(Color.WHITE)
             setPadding(dp(11), dp(6), dp(11), dp(6))
-            background = pillBg(Color.argb(235, 255, 96, 152), radiusDp = 10)
+            background = pillBg(Color.rgb(204, 34, 94), radiusDp = 12)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT

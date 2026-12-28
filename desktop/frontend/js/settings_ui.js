@@ -29,6 +29,7 @@ export class SettingsUI {
 
   _bindEvents() {
     document.getElementById("btn-close-settings").addEventListener("click", () => this.close());
+    document.getElementById("btn-close-settings-pane")?.addEventListener("click", () => this.close());
     document.getElementById("btn-save-settings").addEventListener("click", () => this.save());
     document.getElementById("btn-reload-settings").addEventListener("click", () => this.reload());
 
@@ -67,6 +68,7 @@ export class SettingsUI {
 
   close() {
     this.modal.classList.remove("open");
+    this.app.applyUiTheme(this.app.config?.system?.ui_theme || "apple_auto", false);
     this.app.stage.setRenderPaused(false);
     this.app.bridge.syncNow();
   }
@@ -78,7 +80,10 @@ export class SettingsUI {
       "remote-voice": "自建節點語音版",
       "full-local": "完整離線本機版",
     };
-    this.editionBadge.textContent = editionLabels[this.draftConfig.edition] || this.draftConfig.edition;
+    const edLabel = editionLabels[this.draftConfig.edition] || this.draftConfig.edition;
+    this.editionBadge.textContent = edLabel;
+    const sbEd = document.getElementById("settings-sidebar-edition");
+    if (sbEd) sbEd.textContent = edLabel;
 
     try {
       const [memRes, modRes, secRes, sovRes, charRes, danceRes, watchRes] = await Promise.all([
@@ -188,6 +193,16 @@ export class SettingsUI {
 
   renderTab() {
     if (!this.draftConfig) return;
+    const tabTitles = {
+      ai: "AI 與視覺",
+      voice: "語音與克隆",
+      character: "角色與動作",
+      window: "視窗與系統",
+      memory: "人設與記憶",
+      models: "版本與模型",
+    };
+    const paneTitle = document.getElementById("settings-pane-title");
+    if (paneTitle) paneTitle.textContent = tabTitles[this.activeTab] || "設定中心";
     if (this.activeTab === "ai") this._renderAiTab();
     else if (this.activeTab === "voice") this._renderVoiceTab();
     else if (this.activeTab === "character") this._renderCharacterTab();
@@ -1272,7 +1287,56 @@ export class SettingsUI {
 
   _renderWindowTab() {
     const c = this.draftConfig;
+    const curTheme = c.system?.ui_theme || "apple_auto";
+    const themeOptions = [
+      {
+        id: "apple_auto",
+        name: "Apple 現代玻璃（自動）",
+        desc: "懸浮雙島工具列＋「更多」選單、macOS 分欄設定頁，跟隨系統淺／深色",
+        swatch: "linear-gradient(135deg, #f5f5fa 0%, #f5f5fa 50%, #1c1c1e 50%, #1c1c1e 100%)",
+        dot: "#cc225e",
+      },
+      {
+        id: "apple_light",
+        name: "Apple 珍珠淺色",
+        desc: "完整 Apple 佈局＋明亮珍珠白背景與透亮淺色毛玻璃控制列",
+        swatch: "linear-gradient(135deg, #ffffff 0%, #e9ebf3 100%)",
+        dot: "#c41e5a",
+      },
+      {
+        id: "apple_dark",
+        name: "Apple 曜石深色",
+        desc: "完整 Apple 佈局＋中性深灰背景、Apple 綠開關與高對比玫瑰紅",
+        swatch: "linear-gradient(135deg, #26262d 0%, #0b0b0e 100%)",
+        dot: "#cc225e",
+      },
+      {
+        id: "classic_purple_pink",
+        name: "經典夜紫粉（原版佈局＋風格）",
+        desc: "還原原本單條全展開工具列、深紫漸層底色與亮粉紅漸層按鈕",
+        swatch: "linear-gradient(135deg, #2c223e 0%, #12101c 100%)",
+        dot: "#ff6fa5",
+      },
+    ];
     this.bodyEl.innerHTML = `
+      <div class="section-card">
+        <h4 class="icon-heading">${icon("palette", 15)}介面外觀風格（點擊即時預覽，儲存後永久生效）</h4>
+        <div class="theme-picker-grid">
+          ${themeOptions
+            .map(
+              (t) => `
+            <button type="button" class="theme-card ${curTheme === t.id ? "active" : ""}" data-ui-theme="${t.id}">
+              <div class="theme-card-top">
+                <span class="theme-swatch" style="background:${t.swatch};"><span class="theme-swatch-dot" style="background:${t.dot};"></span></span>
+                <strong>${t.name}</strong>
+              </div>
+              <div class="resource-desc">${t.desc}</div>
+            </button>`
+            )
+            .join("")}
+        </div>
+      </div>
+
       <div class="section-card">
         <h4 class="icon-heading">${icon("ghost", 15)}桌面視窗與虛化效果</h4>
         <div class="toggle-list">
@@ -1370,6 +1434,19 @@ export class SettingsUI {
       </div>
     `;
     this._wireBindings();
+
+    // Instant UI theme preview & binding
+    this.bodyEl.querySelectorAll("[data-ui-theme]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const themeId = btn.dataset.uiTheme;
+        if (!this.draftConfig.system) this.draftConfig.system = {};
+        this.draftConfig.system.ui_theme = themeId;
+        this.app.applyUiTheme(themeId, false);
+        this.bodyEl.querySelectorAll("[data-ui-theme]").forEach((b) => {
+          b.classList.toggle("active", b.dataset.uiTheme === themeId);
+        });
+      });
+    });
 
     // Hotkey recorder inputs
     if (!this.draftConfig.hotkeys) {
@@ -1500,7 +1577,7 @@ export class SettingsUI {
           已啟用本機 SQLite FTS5 語意關鍵字檢索（0 額外套件）：對話超過 ${c.memory?.auto_summarize_threshold ?? 24} 則會自動壓縮上下文，每次對話只精準撈出最相關的 ${c.memory?.max_retrieved_facts ?? 12} 筆長期記憶送入 AI，省 Token 且記憶量無上限。
         </div>
         <div style="display:flex;gap:8px;">
-          <input type="text" id="mem-search-input" value="${_esc(this.memorySearchQuery)}" style="flex:1;background:rgba(12,10,20,.65);border:1px solid rgba(255,255,255,.14);border-radius:9px;color:#fff;padding:7px 10px;" placeholder="輸入關鍵字測試 SQLite FTS5 記憶檢索（例如：遊戲、拉麵、工作）" />
+          <input type="text" id="mem-search-input" class="inline-text-input" value="${_esc(this.memorySearchQuery)}" placeholder="輸入關鍵字測試 SQLite FTS5 記憶檢索（例如：遊戲、拉麵、工作）" />
           <button type="button" id="btn-search-mem" class="btn-secondary">檢索</button>
           ${this.memorySearchResults ? `<button type="button" id="btn-clear-search" class="text-btn">顯示全部</button>` : ""}
         </div>
@@ -1527,7 +1604,7 @@ export class SettingsUI {
             : ""
         }
         <div style="display:flex;gap:8px;">
-          <input type="text" id="new-fact-input" style="flex:1;background:rgba(12,10,20,.65);border:1px solid rgba(255,255,255,.14);border-radius:9px;color:#fff;padding:7px 10px;" placeholder="新增想讓角色永遠記住的事（例如：我喜歡喝無糖綠茶）" />
+          <input type="text" id="new-fact-input" class="inline-text-input" placeholder="新增想讓角色永遠記住的事（例如：我喜歡喝無糖綠茶）" />
           <button type="button" id="btn-add-fact" class="btn-primary">新增</button>
         </div>
         <div id="facts-list" style="display:flex;flex-direction:column;gap:7px;">

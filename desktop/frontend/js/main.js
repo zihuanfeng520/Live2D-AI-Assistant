@@ -107,6 +107,7 @@ class HanserApp {
     this._bindDOM();
     this._bindEngines();
     this._exposeDesktopHooks();
+    this.applyUiTheme(localStorage.getItem("hanser_ui_theme") || "apple_auto", false);
     hydrateIcons(document);
   }
 
@@ -216,6 +217,7 @@ class HanserApp {
     this._applyGhostVisuals(cfg.ghost.enabled);
     this._applyMuteVisuals(Boolean(cfg.tts.muted));
     this._applyWatchVisuals(Boolean(cfg.vision?.watch_mode_enabled && cfg.vision?.enabled));
+    this.applyUiTheme(cfg.system?.ui_theme || "apple_auto", true);
     this._syncHandsFreeFromConfig(cfg);
     this._syncHotkeyTooltips(cfg.hotkeys);
     this._updateVisionDisclosure();
@@ -230,6 +232,19 @@ class HanserApp {
     // Reschedule idle timers with updated intervals
     this._scheduleIdleVoice();
     this._scheduleIdleMotion();
+  }
+
+  applyUiTheme(themeId = "apple_auto", persistCache = false) {
+    const valid = ["apple_auto", "apple_light", "apple_dark", "classic_purple_pink"];
+    const next = valid.includes(themeId) ? themeId : "apple_auto";
+    if (next === "apple_auto") {
+      document.documentElement.removeAttribute("data-theme");
+    } else {
+      document.documentElement.setAttribute("data-theme", next);
+    }
+    if (persistCache) {
+      try { localStorage.setItem("hanser_ui_theme", next); } catch (_) {}
+    }
   }
 
   _applyMinimalModeVisuals(minimal) {
@@ -588,6 +603,31 @@ class HanserApp {
     document.getElementById("btn-stop-dance")?.addEventListener("click", () => this.stopDance(true));
 
     this._bindDragAndDropImport();
+
+    const moreBtn = document.getElementById("btn-toolbar-more");
+    const overflowMenu = document.getElementById("toolbar-overflow-menu");
+    if (moreBtn && overflowMenu) {
+      const setOverflowOpen = (open) => {
+        overflowMenu.classList.toggle("open", open);
+        moreBtn.classList.toggle("active", open);
+        moreBtn.setAttribute("aria-expanded", String(open));
+        this.bridge.syncNow();
+      };
+      moreBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        setOverflowOpen(!overflowMenu.classList.contains("open"));
+      });
+      overflowMenu.addEventListener("click", () => {
+        if (overflowMenu.classList.contains("open")) {
+          setOverflowOpen(false);
+        }
+      });
+      document.addEventListener("click", (e) => {
+        if (overflowMenu.classList.contains("open") && !overflowMenu.contains(e.target) && e.target !== moreBtn) {
+          setOverflowOpen(false);
+        }
+      });
+    }
 
     document.getElementById("btn-history").addEventListener("click", () => {
       document.getElementById("history-drawer").classList.toggle("open");

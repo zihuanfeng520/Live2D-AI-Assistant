@@ -176,6 +176,7 @@ class SystemConfig(BaseModel):
     streaming_chat: bool = True
     onboarding_completed: bool = False
     download_mirror: Literal["auto", "cn_mirror", "official"] = "auto"
+    ui_theme: Literal["apple_auto", "apple_light", "apple_dark", "classic_purple_pink"] = "apple_auto"
 
 
 class MemoryConfig(BaseModel):
