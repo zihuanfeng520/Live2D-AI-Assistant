@@ -1239,24 +1239,27 @@ body.desktop-mode .top-bar:hover {
   }
   .modal-tabs {
     width: 100%;
-    flex-direction: row;
-    overflow-x: auto;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    overflow: visible;
     border-right: none;
     border-bottom: 0.5px solid var(--separator);
     padding: 10px 12px;
     gap: 6px;
-    scrollbar-width: none;
-  }
-  .modal-tabs::-webkit-scrollbar {
-    display: none;
+    flex-shrink: 0;
   }
   .tab-btn {
-    width: auto;
-    flex-shrink: 0;
+    width: 100%;
+    min-width: 0;
+    justify-content: center;
     min-height: 36px;
-    padding: 7px 12px;
-    border-radius: var(--radius-pill);
-    font-size: 0.8125rem;
+    padding: 7px 8px;
+    border-radius: var(--radius-md);
+    font-size: 0.78rem;
+    gap: 5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .modal-body {
     padding: 14px 16px;
@@ -2483,9 +2486,20 @@ input[type="range"] {
 }
 
 @media (max-width: 659px) {
+  :root:not([data-theme="classic_purple_pink"]) #settings-modal .modal-tabs {
+    width: 100%;
+    padding: 10px 12px;
+  }
   :root:not([data-theme="classic_purple_pink"]) #settings-modal .sidebar-brand,
   :root:not([data-theme="classic_purple_pink"]) #settings-modal .sidebar-section-label {
     display: none;
+  }
+}
+
+@media (max-width: 360px) {
+  .modal-tabs,
+  :root:not([data-theme="classic_purple_pink"]) #settings-modal .modal-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
