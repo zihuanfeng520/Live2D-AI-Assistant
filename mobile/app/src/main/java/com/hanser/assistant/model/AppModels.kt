@@ -16,6 +16,8 @@ data class AIConfig(
     var deepseek_base_url: String = "https://api.deepseek.com/v1",
     var openai_model: String = "gpt-4o-mini",
     var openai_base_url: String = "https://api.openai.com/v1",
+    var local_llm_model: String = "qwen2.5:7b",
+    var local_llm_base_url: String = "http://127.0.0.1:11434/v1",
     var custom_model: String = "local-model",
     var custom_base_url: String = "http://127.0.0.1:11434/v1",
     var temperature: Double = 0.85,
@@ -158,12 +160,14 @@ data class AppConfig(
             "gemini" -> ai.gemini_model
             "deepseek" -> ai.deepseek_model
             "openai" -> ai.openai_model
+            "local_llm" -> ai.local_llm_model
             else -> ai.custom_model
         }
         val label = when (ai.provider) {
             "gemini" -> "Google Gemini"
             "deepseek" -> "DeepSeek"
             "openai" -> "OpenAI"
+            "local_llm" -> "本機離線 LLM (${ai.local_llm_base_url})"
             else -> "自訂服務 (${ai.custom_base_url})"
         }
         return mapOf("provider" to ai.provider, "provider_label" to label, "model" to model)

@@ -28,6 +28,7 @@ class SecretVault(context: Context) {
             "gemini_api_key",
             "deepseek_api_key",
             "openai_api_key",
+            "local_llm_api_key",
             "custom_api_key",
             "remote_tts_token",
             "fish_api_key",

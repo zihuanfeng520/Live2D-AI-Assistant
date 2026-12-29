@@ -1015,14 +1015,49 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="找不到可刪除的自訂角色卡。")
         return {"deleted": True, "cards": [c.model_dump() for c in st.character_mgr.list_cards()]}
 
+    @app.post("/api/ai/local-models")
+    async def list_local_llm_models(req: Request) -> dict:
+        import httpx
+
+        body = await req.json()
+        base_url = str(body.get("base_url") or st.cfg_mgr.config.ai.local_llm_base_url or "http://127.0.0.1:11434/v1").strip().rstrip("/")
+        candidates = [f"{base_url}/models"]
+        if base_url.endswith("/v1"):
+            candidates.append(f"{base_url[:-3]}/api/tags")
+        last_err = "無法連線至本機 LLM 服務"
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            for url in candidates:
+                try:
+                    resp = await client.get(url)
+                    if resp.status_code != 200:
+                        last_err = f"HTTP {resp.status_code}"
+                        continue
+                    data = resp.json()
+                    raw_list = data.get("data") if isinstance(data, dict) else None
+                    if isinstance(raw_list, list):
+                        names = [str(x.get("id") or x.get("name") or "").strip() for x in raw_list if isinstance(x, dict)]
+                    elif isinstance(data, dict) and isinstance(data.get("models"), list):
+                        names = [str(x.get("name") or x.get("model") or x.get("id") or "").strip() for x in data["models"] if isinstance(x, dict)]
+                    else:
+                        names = []
+                    clean = list(dict.fromkeys([n for n in names if n]))
+                    return {"ok": True, "models": clean, "endpoint": url}
+                except Exception as exc:
+                    last_err = str(exc)
+        return {"ok": False, "models": [], "error": last_err}
+
     @app.post("/api/pmx/import")
     async def import_pmx_archive(file: UploadFile = File(...)) -> dict:
         fname = file.filename or "custom_model.zip"
-        if not fname.lower().endswith(".zip"):
-            raise HTTPException(status_code=400, detail="請拖入包含 .pmx 與貼圖的 .zip 壓縮檔。")
+        lower = fname.lower()
+        if not lower.endswith((".zip", ".vrm", ".glb", ".gltf")):
+            raise HTTPException(status_code=400, detail="請選擇 .pmx 壓縮包 (.zip)，或直接匯入 .vrm / .glb / .gltf 模型。")
         try:
             raw = await file.read()
-            res = await asyncio.to_thread(st.character_mgr.import_pmx_zip, raw, fname)
+            if lower.endswith(".zip"):
+                res = await asyncio.to_thread(st.character_mgr.import_pmx_zip, raw, fname)
+            else:
+                res = await asyncio.to_thread(st.character_mgr.import_single_model, raw, fname)
             pmx_models = st.model_mgr.discover_pmx_models()
             cards = [c.model_dump() for c in st.character_mgr.list_cards()]
             await st.ws_hub.broadcast("assets_updated", {"pmx_models": pmx_models, "character_cards": cards})
@@ -1346,8 +1381,10 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
         if target is None:
             raise HTTPException(status_code=404, detail="找不到指定的角色素材或存取被拒絕。")
         mime, _ = mimetypes.guess_type(str(target))
-        if target.suffix.lower() in (".pmx", ".vmd"):
+        if target.suffix.lower() in (".pmx", ".vmd", ".vrm", ".glb", ".bin"):
             mime = "application/octet-stream"
+        elif target.suffix.lower() == ".gltf":
+            mime = "model/gltf+json"
         return FileResponse(str(target), media_type=mime or "application/octet-stream")
 
     # -----------------------------------------------------------------------

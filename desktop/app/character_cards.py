@@ -297,22 +297,46 @@ class CharacterCardManager:
                 )
         return voices
 
+    def import_single_model(self, raw_bytes: bytes, filename: str) -> Dict[str, Any]:
+        """Saves a standalone .vrm / .glb / .gltf 3D character into pmx/<safe_name>/."""
+        ext = Path(filename).suffix.lower()
+        if ext not in (".vrm", ".glb", ".gltf"):
+            raise ValueError("僅支援 .vrm / .glb / .gltf 單檔角色模型。")
+        safe_name = _sanitize_id(Path(filename).stem)
+        pmx_root = (get_assets_root() / "pmx").resolve()
+        dest = (pmx_root / safe_name).resolve()
+        if not dest.is_relative_to(pmx_root):
+            raise ValueError("無效的模型名稱。")
+        dest.mkdir(parents=True, exist_ok=True)
+        out_file = dest / f"{safe_name}{ext}"
+        out_file.write_bytes(raw_bytes)
+        return {
+            "model_id": safe_name,
+            "extracted_files": 1,
+            "message": f"已匯入 {ext.upper()[1:]} 3D 模型：{safe_name}",
+        }
+
     def import_pmx_zip(self, zip_bytes: bytes, folder_name: str) -> Dict[str, Any]:
-        """Safely extracts a user-dropped PMX .zip archive into pmx/<folder_name>/ (blocks path traversal)."""
+        """Safely extracts a user-dropped PMX/VRM/GLB .zip archive into pmx/<folder_name>/ (blocks path traversal)."""
         safe_name = _sanitize_id(Path(folder_name).stem)
         dest = (get_assets_root() / "pmx" / safe_name).resolve()
         pmx_root = (get_assets_root() / "pmx").resolve()
         if not dest.is_relative_to(pmx_root):
             raise ValueError("無效的模型資料夾名稱。")
 
-        allowed_exts = {".pmx", ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".spa", ".sph", ".txt"}
+        allowed_exts = {
+            ".pmx", ".vrm", ".glb", ".gltf", ".bin", ".webp",
+            ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".spa", ".sph", ".txt",
+        }
         import io
 
         with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
             members = [m for m in zf.infolist() if not m.is_dir()]
-            pmx_members = [m for m in members if Path(m.filename).suffix.lower() == ".pmx"]
-            if not pmx_members:
-                raise ValueError("壓縮檔內找不到任何 .pmx 模型檔案。")
+            model_members = [
+                m for m in members if Path(m.filename).suffix.lower() in (".pmx", ".vrm", ".glb", ".gltf")
+            ]
+            if not model_members:
+                raise ValueError("壓縮檔內找不到任何 .pmx / .vrm / .glb / .gltf 模型檔案。")
 
             # Strip single common top-level directory if present
             top_dirs = {Path(m.filename).parts[0] for m in members if len(Path(m.filename).parts) > 1}

@@ -156,8 +156,10 @@ async function streamOpenAICompat({ baseUrl, apiKey, model, systemPrompt, histor
 
   const headers = {
     "Content-Type": "application/json",
-    Authorization: `Bearer ${apiKey}`,
   };
+  if (apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`;
+  }
   if (endpoint.includes("openrouter.ai")) {
     headers["HTTP-Referer"] = window.location.href;
     headers["X-Title"] = "3D MMD AI Web Preview";
@@ -211,14 +213,43 @@ async function streamOpenAICompat({ baseUrl, apiKey, model, systemPrompt, histor
   return fullRaw;
 }
 
+export async function fetchLocalModels(baseUrl = "http://127.0.0.1:11434/v1") {
+  const clean = String(baseUrl || "http://127.0.0.1:11434/v1").trim().replace(/\/+$/, "");
+  const tryUrls = [`${clean}/models`];
+  if (clean.endsWith("/v1")) {
+    tryUrls.push(`${clean.slice(0, -3)}/api/tags`);
+  }
+  let lastErr = "無法連線至本機 LLM 服務";
+  for (const url of tryUrls) {
+    try {
+      const resp = await fetch(url, { method: "GET" });
+      if (!resp.ok) {
+        lastErr = `HTTP ${resp.status}`;
+        continue;
+      }
+      const data = await resp.json();
+      const list = Array.isArray(data?.data)
+        ? data.data.map((m) => m.id || m.name).filter(Boolean)
+        : Array.isArray(data?.models)
+          ? data.models.map((m) => m.name || m.model || m.id).filter(Boolean)
+          : [];
+      return { ok: true, models: [...new Set(list)] };
+    } catch (err) {
+      lastErr = err?.message || String(err);
+    }
+  }
+  return { ok: false, models: [], error: lastErr };
+}
+
 export async function sendChatMessage({ storage, userText, imageBase64 = null, onDelta, signal }) {
   const cfg = storage.config;
+  const providerMeta = AI_PROVIDERS[cfg.provider] || AI_PROVIDERS.gemini;
   const apiKey = storage.getApiKey("ai");
-  if (!apiKey) {
+  const requiresKey = providerMeta.requiresKey !== false;
+  if (requiresKey && !apiKey) {
     throw new Error("尚未填入 AI API Key，請先點右上角「設定」填入你自己的金鑰。");
   }
 
-  const providerMeta = AI_PROVIDERS[cfg.provider] || AI_PROVIDERS.gemini;
   const model = (cfg.model || providerMeta.defaultModel || "").trim();
   if (!model) throw new Error("尚未指定模型名稱");
 
@@ -246,7 +277,11 @@ export async function sendChatMessage({ storage, userText, imageBase64 = null, o
       signal,
     });
   } else {
-    const baseUrl = cfg.provider === "custom" ? cfg.customBaseUrl : providerMeta.baseUrl;
+    const baseUrl = cfg.provider === "local_llm"
+      ? (cfg.localLlmBaseUrl || providerMeta.baseUrl)
+      : cfg.provider === "custom"
+        ? cfg.customBaseUrl
+        : providerMeta.baseUrl;
     rawResult = await streamOpenAICompat({
       baseUrl,
       apiKey,

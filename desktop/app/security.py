@@ -138,6 +138,7 @@ class SecretVault:
         "gemini_api_key",
         "deepseek_api_key",
         "openai_api_key",
+        "local_llm_api_key",
         "custom_api_key",
         "remote_tts_token",
         "fish_api_key",
@@ -220,9 +221,11 @@ class SecretVault:
 # ---------------------------------------------------------------------------
 # Strict Asset Allowlist Path Resolver
 # ---------------------------------------------------------------------------
-ALLOWED_ASSET_ROOTS = ("pmx", "action", "idle_voices", "voice", "dance", "characters")
+ALLOWED_ASSET_ROOTS = ("pmx", "action", "idle_voices", "voice", "dance", "characters", "scenes")
 ALLOWED_ASSET_EXTENSIONS = {
-    ".pmx", ".vmd", ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".spa", ".sph", ".wav", ".mp3", ".ogg", ".m4a", ".flac"
+    ".pmx", ".vrm", ".glb", ".gltf", ".bin", ".webp",
+    ".vmd", ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".spa", ".sph",
+    ".wav", ".mp3", ".ogg", ".m4a", ".flac",
 }
 
 

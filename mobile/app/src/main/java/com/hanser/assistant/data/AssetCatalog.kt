@@ -40,7 +40,8 @@ class AssetCatalog(private val context: Context) {
 
     private val audioExts = setOf(".mp3", ".wav", ".ogg", ".m4a", ".flac")
     private val allowedAssetExts = setOf(
-        ".pmx", ".vmd", ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".spa", ".sph",
+        ".pmx", ".vrm", ".glb", ".gltf", ".bin", ".webp",
+        ".vmd", ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".spa", ".sph",
         ".wav", ".mp3", ".ogg", ".m4a", ".flac"
     )
 
@@ -50,7 +51,7 @@ class AssetCatalog(private val context: Context) {
 
     /** Resolves an asset path under /assets/{category}/{relPath} from user files first, then APK assets. */
     fun openAssetStream(category: String, relPath: String): Pair<InputStream, Long>? {
-        if (category !in setOf("pmx", "action", "idle_voices", "voice", "dance", "characters")) return null
+        if (category !in setOf("pmx", "action", "idle_voices", "voice", "dance", "characters", "scenes")) return null
         val norm = relPath.replace("\\", "/").trimStart('/')
         if (norm.isEmpty() || norm.split("/").any { it == ".." || it.isEmpty() }) return null
         val ext = "." + norm.substringAfterLast('.', "").lowercase()
@@ -117,17 +118,20 @@ class AssetCatalog(private val context: Context) {
             )
         }
 
-        // User-imported custom PMX folders
+        // User-imported custom PMX / VRM / GLB folders
         customPmxDir.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name }?.forEach { folder ->
-            val pmxFiles = folder.listFiles()?.filter { it.isFile && it.extension.equals("pmx", true) }?.sortedBy { it.name }.orEmpty()
-            if (pmxFiles.isEmpty()) return@forEach
-            val primary = pmxFiles.first()
+            val files = folder.listFiles()?.filter { it.isFile }.orEmpty()
+            val primary = files.firstOrNull { it.extension.equals("pmx", true) }
+                ?: files.firstOrNull { it.extension.equals("vrm", true) }
+                ?: files.firstOrNull { it.extension.equals("glb", true) || it.extension.equals("gltf", true) }
+                ?: return@forEach
             val sz = folder.walkTopDown().filter { it.isFile }.sumOf { it.length() }
             models[folder.name] = mapOf(
                 "id" to folder.name,
                 "name" to (pmxDisplayNames[folder.name] ?: folder.name),
                 "url" to "/assets/pmx/${folder.name}/${primary.name}",
                 "file" to primary.name,
+                "format" to primary.extension.lowercase(),
                 "size_label" to fmtSize(sz),
                 "installed" to true,
                 "protected" to false
@@ -313,13 +317,25 @@ class AssetCatalog(private val context: Context) {
         return card
     }
 
+    fun importSingleModel(rawBytes: ByteArray, fileName: String): Map<String, Any> {
+        val ext = "." + fileName.substringAfterLast('.', "").lowercase()
+        require(ext in setOf(".vrm", ".glb", ".gltf")) { "僅支援 .vrm / .glb / .gltf 單檔角色模型。" }
+        val safeName = sanitizeId(fileName.substringBeforeLast('.'))
+        val dest = File(customPmxDir, safeName).canonicalFile
+        val base = customPmxDir.canonicalFile
+        require(dest.path.startsWith(base.path)) { "無效的模型名稱" }
+        dest.mkdirs()
+        File(dest, "$safeName$ext").writeBytes(rawBytes)
+        return mapOf("model_id" to safeName, "extracted_files" to 1, "message" to "已匯入 ${ext.uppercase().drop(1)} 3D 模型：$safeName")
+    }
+
     fun importPmxZip(zipBytes: ByteArray, fileName: String): Map<String, Any> {
         val safeName = sanitizeId(fileName.substringBeforeLast('.'))
         val dest = File(customPmxDir, safeName).canonicalFile
         val base = customPmxDir.canonicalFile
         require(dest.path.startsWith(base.path)) { "無效的模型名稱" }
 
-        val allowed = setOf(".pmx", ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".spa", ".sph", ".txt")
+        val allowed = setOf(".pmx", ".vrm", ".glb", ".gltf", ".bin", ".webp", ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".spa", ".sph", ".txt")
         val entries = ArrayList<Pair<String, ByteArray>>()
         ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
             var entry = zis.nextEntry
@@ -335,7 +351,10 @@ class AssetCatalog(private val context: Context) {
                 entry = zis.nextEntry
             }
         }
-        require(entries.any { it.first.lowercase().endsWith(".pmx") }) { "壓縮檔內找不到任何 .pmx 模型檔案。" }
+        require(entries.any {
+            val l = it.first.lowercase()
+            l.endsWith(".pmx") || l.endsWith(".vrm") || l.endsWith(".glb") || l.endsWith(".gltf")
+        }) { "壓縮檔內找不到任何 .pmx / .vrm / .glb / .gltf 模型檔案。" }
 
         val topDirs = entries.mapNotNull {
             val p = it.first.split("/")

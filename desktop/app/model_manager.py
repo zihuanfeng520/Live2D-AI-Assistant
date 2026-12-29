@@ -132,13 +132,22 @@ class ModelManager:
             if not folder.is_dir():
                 continue
             pmx_files = sorted(folder.glob("*.pmx"))
-            if not pmx_files:
+            vrm_files = sorted(folder.glob("*.vrm"))
+            glb_files = sorted(list(folder.glob("*.glb")) + list(folder.glob("*.gltf")))
+            if pmx_files:
+                primary = next(
+                    (p for p in pmx_files if p.stem.lower() in ("hanser", "hanser_ver1.0", "wolf")),
+                    pmx_files[0],
+                )
+                fmt = "pmx"
+            elif vrm_files:
+                primary = vrm_files[0]
+                fmt = "vrm"
+            elif glb_files:
+                primary = glb_files[0]
+                fmt = "glb"
+            else:
                 continue
-            # Prefer main character pmx (not accessory like 炮.pmx)
-            primary = next(
-                (p for p in pmx_files if p.stem.lower() in ("hanser", "hanser_ver1.0", "wolf")),
-                pmx_files[0],
-            )
             size = _dir_size_bytes(folder)
             rel_pmx = primary.relative_to(pmx_root).as_posix()
             models.append(
@@ -147,11 +156,12 @@ class ModelManager:
                     "name": PMX_DISPLAY_NAMES.get(folder.name, folder.name),
                     "url": f"/assets/pmx/{rel_pmx}",
                     "file": primary.name,
+                    "format": fmt,
                     "size_bytes": size,
                     "size_label": _format_size(size),
                     "installed": True,
-                    "protected": True,
-                    "purpose": "3D MMD 角色模型與貼圖資產（受原始授權保護，不可移除或二次散布）",
+                    "protected": folder.name in PMX_DISPLAY_NAMES,
+                    "purpose": "3D 角色模型與貼圖資產（支援 PMX / VRM / GLB）",
                 }
             )
         return models

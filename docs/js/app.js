@@ -3,7 +3,7 @@ import { applyI18n, initLanguage, setLanguage, setTranslatedText, translateText 
 import { AI_PROVIDERS, PERSONA_PRESETS, WebStorage } from "./web_storage.js";
 import { WebVoiceEngine } from "./web_voice.js";
 import { CAMERA_PRESETS, WebMMDStage } from "./web_stage.js";
-import { generateDailyJournal, sendChatMessage } from "./web_ai.js";
+import { fetchLocalModels, generateDailyJournal, sendChatMessage } from "./web_ai.js";
 
 const EMOTION_LABELS = {
   neutral: "一般",
@@ -72,7 +72,8 @@ function setStatus(state, label) {
 }
 
 function updateKeyBadge() {
-  const hasKey = Boolean(storage.getApiKey("ai"));
+  const meta = AI_PROVIDERS[storage.config.provider] || AI_PROVIDERS.gemini;
+  const hasKey = Boolean(storage.getApiKey("ai")) || meta.requiresKey === false;
   $("key-badge").classList.toggle("hidden", hasKey);
 }
 
@@ -343,6 +344,9 @@ async function handleLocalFilesImport(fileList) {
   try {
     const res = await stage.loadLocalFiles(files);
     $("model-badge").textContent = stage.activeModelName;
+    if (res.type === "scene") {
+      $("btn-clear-scene")?.classList.remove("hidden");
+    }
     if (res.type === "dance" || res.info.includes("播放")) {
       $("dance-banner-title").textContent = `正在播放：${res.name}`;
       $("dance-banner").classList.remove("hidden");
@@ -412,7 +416,14 @@ function populateProviderSelectors() {
 
 function syncProviderFields(providerId) {
   const meta = AI_PROVIDERS[providerId] || AI_PROVIDERS.gemini;
-  $("custom-baseurl-wrap").classList.toggle("hidden", providerId !== "custom");
+  const showBaseUrl = providerId === "custom" || providerId === "local_llm";
+  $("custom-baseurl-wrap").classList.toggle("hidden", !showBaseUrl);
+  $("local-llm-presets")?.classList.toggle("hidden", providerId !== "local_llm");
+  if (providerId === "local_llm") {
+    $("set-custom-url").value = storage.config.localLlmBaseUrl || meta.baseUrl;
+  } else if (providerId === "custom") {
+    $("set-custom-url").value = storage.config.customBaseUrl || meta.baseUrl;
+  }
   $("set-api-key").placeholder = meta.keyPlaceholder || "sk-...";
   $("provider-cors-note").textContent = meta.corsNote || "";
   const link = $("provider-key-link");
@@ -538,6 +549,28 @@ function bindEvents() {
   $("btn-import-model").addEventListener("click", () => openSettings("stage"));
   $("btn-pick-folder").addEventListener("click", () => $("input-model-folder").click());
   $("btn-pick-zip").addEventListener("click", () => $("input-model-files").click());
+  $("btn-pick-scene")?.addEventListener("click", () => $("input-scene-file")?.click());
+  $("btn-clear-scene")?.addEventListener("click", () => {
+    stage.clearBackgroundScene();
+    $("btn-clear-scene")?.classList.add("hidden");
+    showToast("已清除 3D 場景背景");
+  });
+  $("input-scene-file")?.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setStatus("thinking", "載入 Blender 3D 場景...");
+    try {
+      const res = await stage.loadBackgroundSceneFile(file);
+      $("btn-clear-scene")?.classList.remove("hidden");
+      $("settings-modal").classList.remove("open");
+      showToast(res.info, "success");
+    } catch (err) {
+      showToast(`3D 場景載入失敗：${err?.message || err}`, "error");
+    } finally {
+      setStatus("idle", "待機中");
+    }
+  });
   $("input-model-folder").addEventListener("change", (e) => {
     handleLocalFilesImport(e.target.files);
     e.target.value = "";
@@ -738,17 +771,52 @@ function bindEvents() {
     if (meta?.defaultModel) $("set-model").value = meta.defaultModel;
   });
 
+  document.querySelectorAll("[data-local-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $("set-custom-url").value = btn.dataset.localPreset;
+      showToast(`已套用本機位址：${btn.dataset.localPreset}`);
+    });
+  });
+
+  $("btn-scan-local-models")?.addEventListener("click", async () => {
+    const url = $("set-custom-url").value.trim() || "http://127.0.0.1:11434/v1";
+    const btn = $("btn-scan-local-models");
+    btn.disabled = true;
+    try {
+      const res = await fetchLocalModels(url);
+      if (res.ok && res.models.length) {
+        $("model-suggestions").innerHTML = res.models.map((m) => `<option value="${m}"></option>`).join("");
+        $("set-model").value = res.models[0];
+        showToast(`已偵測到 ${res.models.length} 個本機模型，已帶入 ${res.models[0]}`, "success");
+      } else {
+        showToast(`未能連線本機 LLM（${res.error || "請確認已啟動並開啟 CORS"}）`, "error");
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   $("btn-save-ai").addEventListener("click", () => {
     const remember = $("set-remember-key").checked;
+    const provider = $("set-provider").value;
+    const urlVal = $("set-custom-url").value.trim();
     storage.saveConfig({
-      provider: $("set-provider").value,
-      model: $("set-model").value.trim() || AI_PROVIDERS[$("set-provider").value]?.defaultModel,
-      customBaseUrl: $("set-custom-url").value.trim(),
+      provider,
+      model: $("set-model").value.trim() || AI_PROVIDERS[provider]?.defaultModel,
+      localLlmBaseUrl: provider === "local_llm" ? (urlVal || "http://127.0.0.1:11434/v1") : storage.config.localLlmBaseUrl,
+      customBaseUrl: provider === "custom" ? urlVal : storage.config.customBaseUrl,
       rememberKey: remember,
     });
     storage.setApiKey($("set-api-key").value, "ai", remember);
     updateKeyBadge();
-    showToast(remember ? "AI 設定與金鑰已儲存至本機瀏覽器" : "AI 設定已儲存（金鑰僅保留於本次分頁）", "success");
+    showToast(
+      provider === "local_llm"
+        ? "已儲存本機離線 LLM 設定（無需 API Key）"
+        : remember
+          ? "AI 設定與金鑰已儲存至本機瀏覽器"
+          : "AI 設定已儲存（金鑰僅保留於本次分頁）",
+      "success"
+    );
   });
 
   $("btn-clear-keys").addEventListener("click", () => {

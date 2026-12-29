@@ -335,11 +335,48 @@ export class SettingsUI {
         </div>
       `;
     }
+    if (p === "local_llm") {
+      return `
+        <div class="provider-box">
+          <div class="provider-box-head">
+            <div class="icon-heading">
+              ${icon("laptop", 14)}<strong>本機離線 LLM 設定（Ollama / LM Studio）</strong>
+              <span class="pill-badge accent">完全免費・免金鑰・100% 離線隱私</span>
+            </div>
+            <div class="provider-links">
+              <button type="button" class="btn-link" id="btn-scan-local-llm">${icon("refresh-cw", 12)}掃描本機模型</button>
+              <button type="button" class="btn-link" data-open-url="https://ollama.com/download">${icon("external-link", 12)}下載 Ollama</button>
+            </div>
+          </div>
+          <div class="preset-btn-group" style="margin-bottom:10px;">
+            <button type="button" class="btn-secondary mini-btn" data-local-preset="http://127.0.0.1:11434/v1">Ollama (11434)</button>
+            <button type="button" class="btn-secondary mini-btn" data-local-preset="http://127.0.0.1:1234/v1">LM Studio (1234)</button>
+            <button type="button" class="btn-secondary mini-btn" data-local-preset="http://127.0.0.1:8080/v1">llama.cpp (8080)</button>
+            <button type="button" class="btn-secondary mini-btn" data-local-preset="http://127.0.0.1:8000/v1">vLLM (8000)</button>
+          </div>
+          <div class="form-grid">
+            <div class="field" style="grid-column: 1 / -1;">
+              <label>本機 API 位址 (OpenAI 相容 Base URL)</label>
+              <input type="text" id="inp-local-llm-url" value="${_esc(c.ai.local_llm_base_url || "http://127.0.0.1:11434/v1")}" placeholder="http://127.0.0.1:11434/v1" data-bind="ai.local_llm_base_url" />
+            </div>
+            <div class="field">
+              <label>本機模型名稱（例：qwen2.5:7b / llama3.2 / gemma3）</label>
+              <input type="text" id="inp-local-llm-model" value="${_esc(c.ai.local_llm_model || "qwen2.5:7b")}" placeholder="qwen2.5:7b" data-bind="ai.local_llm_model" />
+            </div>
+            <div class="field">
+              <label>API Key（選填）${this._secBadge("local_llm_api_key")}</label>
+              <input type="password" placeholder="本機模型可留空免填" data-secret="local_llm_api_key" />
+            </div>
+          </div>
+          <div id="local-llm-models-row" class="chip-group" style="margin-top:8px;"></div>
+        </div>
+      `;
+    }
     return `
       <div class="provider-box">
         <div class="provider-box-head">
           <div class="icon-heading">
-            ${icon("server", 14)}<strong>自訂 OpenAI 相容端點 (Ollama / OpenRouter)</strong>
+            ${icon("server", 14)}<strong>自訂 OpenAI 相容端點 (OpenRouter / 矽基流動 / 代理)</strong>
           </div>
         </div>
         <div class="form-grid">
@@ -369,10 +406,11 @@ export class SettingsUI {
           <div class="field">
             <label>AI 服務提供者</label>
             ${this._customSelect("ai.provider", c.ai.provider, [
-              { value: "gemini", label: "Google Gemini（推薦，支援截圖視覺）" },
+              { value: "gemini", label: "Google Gemini（推薦，免費額度・支援截圖視覺）" },
               { value: "deepseek", label: "DeepSeek（大陸直連，中文流暢）" },
               { value: "openai", label: "OpenAI（支援截圖視覺）" },
-              { value: "custom", label: "自訂 OpenAI 相容端點 (Ollama / OpenRouter)" },
+              { value: "local_llm", label: "本機離線 LLM（Ollama / LM Studio・免費免金鑰）" },
+              { value: "custom", label: "自訂 OpenAI 相容端點 (OpenRouter / 代理)" },
             ])}
           </div>
           <div class="field">
@@ -477,6 +515,49 @@ export class SettingsUI {
       </div>
     `;
     this._wireBindings();
+
+    // Local LLM presets & live model scanner
+    this.bodyEl.querySelectorAll("[data-local-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const url = btn.dataset.localPreset;
+        this.draftConfig.ai.local_llm_base_url = url;
+        const inp = document.getElementById("inp-local-llm-url");
+        if (inp) inp.value = url;
+        this.app.showToast(`已套用本機位址：${url}`, "info");
+      });
+    });
+    document.getElementById("btn-scan-local-llm")?.addEventListener("click", async () => {
+      const row = document.getElementById("local-llm-models-row");
+      const baseUrl = document.getElementById("inp-local-llm-url")?.value.trim() || this.draftConfig.ai.local_llm_base_url;
+      if (row) row.innerHTML = `<span class="resource-desc">正在掃描 ${baseUrl} ...</span>`;
+      try {
+        const res = await fetch("/api/ai/local-models", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ base_url: baseUrl }),
+        }).then((r) => r.json());
+        if (res.ok && res.models?.length) {
+          if (row) {
+            row.innerHTML = res.models
+              .map((m) => `<button type="button" class="btn-secondary mini-btn" data-pick-local-model="${_esc(m)}">${_esc(m)}</button>`)
+              .join("");
+            row.querySelectorAll("[data-pick-local-model]").forEach((b) => {
+              b.addEventListener("click", () => {
+                const name = b.dataset.pickLocalModel;
+                this.draftConfig.ai.local_llm_model = name;
+                const mi = document.getElementById("inp-local-llm-model");
+                if (mi) mi.value = name;
+                this.app.showToast(`已選擇本機模型：${name}`, "success");
+              });
+            });
+          }
+        } else {
+          if (row) row.innerHTML = `<span class="resource-desc">未偵測到執行中的本機模型（${_esc(res.error || "請確認 Ollama / LM Studio 已啟動")}）</span>`;
+        }
+      } catch (err) {
+        if (row) row.innerHTML = `<span class="resource-desc">掃描失敗：${_esc(err.message)}</span>`;
+      }
+    });
 
     document.getElementById("btn-watch-check-now")?.addEventListener("click", async () => {
       const line = document.getElementById("watch-status-line");
@@ -910,10 +991,15 @@ export class SettingsUI {
     this.bodyEl.innerHTML = `
       <div class="section-card">
         <h4>
-          <span class="icon-heading">${icon("layers", 15)}多角色卡一體化切換（外觀 ＋ 人設 ＋ 語音權重 ＋ 待機語音）</span>
-          <button type="button" id="btn-import-pmx-zip" class="btn-secondary btn-with-icon">${icon("upload", 13)}匯入 PMX (.zip)</button>
+          <span class="icon-heading">${icon("layers", 15)}多角色卡一體化切換（支援 PMX / VRM / Blender GLB）</span>
+          <div class="chip-group">
+            <button type="button" id="btn-import-pmx-zip" class="btn-secondary btn-with-icon">${icon("upload", 13)}匯入 3D 角色 (.zip/.vrm/.glb)</button>
+            <button type="button" id="btn-import-bg-scene" class="btn-secondary btn-with-icon">${icon("monitor", 13)}載入 3D 場景 (.glb)</button>
+            ${this.app.stage?.vrmGlb?.hasBackground ? `<button type="button" id="btn-clear-bg-scene" class="btn-secondary mini-btn">清除場景</button>` : ""}
+          </div>
         </h4>
-        <input type="file" id="inp-pmx-zip" accept=".zip" class="hidden" />
+        <input type="file" id="inp-pmx-zip" accept=".zip,.vrm,.glb,.gltf" class="hidden" />
+        <input type="file" id="inp-bg-scene" accept=".glb,.gltf" class="hidden" />
         <div class="char-card-grid">
           ${cards
             .map((card) => {
@@ -1294,16 +1380,41 @@ export class SettingsUI {
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.detail || "匯入失敗");
         this.app.pmxModels = data.pmx_models || this.app.pmxModels;
-        if (this.app._loadedModelId === "starter_lumi" && this.app.pmxModels.length > 0) {
-          this.draftConfig.character.model_id = this.app.pmxModels[0].id;
-          await this.app.loadSelectedModel();
+        if (data.model_id) {
+          this.draftConfig.character.model_id = data.model_id;
+          await this.app.stage.loadModel(
+            (this.app.pmxModels.find((m) => m.id === data.model_id) || {}).url,
+            this.app.vmdMotions,
+            null,
+            data.model_id
+          );
+          this.app._loadedModelId = data.model_id;
         }
-        this.app.showToast(data.message || "PMX 匯入完成！", "success");
+        this.app.showToast(data.message || "3D 模型匯入完成！", "success");
         await this._refreshAuxData();
         this.renderTab();
       } catch (err) {
         this.app.showToast(err.message, "error");
       }
+    });
+
+    const bgSceneInput = document.getElementById("inp-bg-scene");
+    document.getElementById("btn-import-bg-scene")?.addEventListener("click", () => bgSceneInput?.click());
+    bgSceneInput?.addEventListener("change", async () => {
+      const file = bgSceneInput.files?.[0];
+      if (!file) return;
+      try {
+        const res = await this.app.stage.loadBackgroundSceneFile(file);
+        this.app.showToast(`已載入 Blender 3D 背景場景：${res?.name || file.name}`, "success");
+        this.renderTab();
+      } catch (err) {
+        this.app.showToast(`3D 場景載入失敗：${err.message}`, "error");
+      }
+    });
+    document.getElementById("btn-clear-bg-scene")?.addEventListener("click", () => {
+      this.app.stage.clearBackgroundScene();
+      this.app.showToast("已清除 3D 背景場景", "info");
+      this.renderTab();
     });
   }
 

@@ -6,6 +6,13 @@
   <title>3D MMD AI 角色助理 — 純瀏覽器線上體驗版</title>
   <meta name="description" content="免下載安裝的純瀏覽器 3D MMD AI 角色互動體驗：自填 API Key 直連 Gemini / DeepSeek / OpenAI，支援本機拖放 .pmx / .zip 角色與 .vmd 舞蹈。" />
   <link rel="stylesheet" href="./css/style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three/build/three.module.js"
+      }
+    }
+  </script>
 </head>
 <body>
   <div id="app-root">
@@ -13,7 +20,8 @@
     <canvas id="mmd-canvas"></canvas>
 
     <!-- Hidden File Inputs (pure local memory loading, never uploaded) -->
-    <input id="input-model-files" type="file" accept=".zip,.pmx,.pmd,.vmd,.mp3,.wav,.ogg" multiple hidden />
+    <input id="input-model-files" type="file" accept=".zip,.pmx,.pmd,.vrm,.glb,.gltf,.vmd,.mp3,.wav,.ogg" multiple hidden />
+    <input id="input-scene-file" type="file" accept=".glb,.gltf" hidden />
     <input id="input-model-folder" type="file" webkitdirectory directory multiple hidden />
     <input id="input-vision-file" type="file" accept="image/*" hidden />
     <input id="input-backup-file" type="file" accept="application/json,.json" hidden />
@@ -206,9 +214,16 @@
               </label>
             </div>
 
+            <div id="local-llm-presets" class="action-row wrap hidden" style="margin-bottom:8px;">
+              <button type="button" class="btn-secondary mini-btn" data-local-preset="http://127.0.0.1:11434/v1">Ollama (11434)</button>
+              <button type="button" class="btn-secondary mini-btn" data-local-preset="http://127.0.0.1:1234/v1">LM Studio (1234)</button>
+              <button type="button" class="btn-secondary mini-btn" data-local-preset="http://127.0.0.1:8080/v1">llama.cpp (8080)</button>
+              <button type="button" id="btn-scan-local-models" class="btn-secondary mini-btn">掃描本機模型</button>
+            </div>
+
             <label id="custom-baseurl-wrap" class="field hidden">
-              <span>自訂 OpenAI 相容 Base URL（需支援瀏覽器 CORS）</span>
-              <input id="set-custom-url" type="url" placeholder="https://api.siliconflow.cn/v1" />
+              <span>API Base URL（本機 Ollama / LM Studio 或自訂端點）</span>
+              <input id="set-custom-url" type="url" placeholder="http://127.0.0.1:11434/v1" />
             </label>
 
             <label class="field">
@@ -362,12 +377,14 @@
             </div>
 
             <div class="sub-card">
-              <h3 class="card-heading"><span data-icon="layers" data-size="15"></span>本機 3D MMD 模型載入（零版權風險・純本機解析）</h3>
-              <p class="muted-note">選取你電腦上的 <code>.pmx</code> 模型資料夾或 <code>.zip</code> 壓縮包，即可在瀏覽器中立即開啟 True-2D 賽璐珞動漫著色與表情動作，亦可再載入 <code>.vmd</code> 舞蹈＋配樂。</p>
+              <h3 class="card-heading"><span data-icon="layers" data-size="15"></span>本機 3D 模型與 Blender 場景載入（PMX / VRM / GLB・零上傳）</h3>
+              <p class="muted-note">支援 <code>.pmx</code>/<code>.zip</code>、Blender 匯出的 <code>.glb/.gltf</code>（人物或 3D 房間背景）與 <code>.vrm</code>（內建 21 種動作骨架對應與物理晃動），純瀏覽器本機解析不傳雲端。</p>
               <div class="action-row wrap">
-                <button id="btn-pick-folder" type="button" class="btn-primary"><span data-icon="folder-open" data-size="14"></span>選擇 PMX 模型資料夾</button>
-                <button id="btn-pick-zip" type="button" class="btn-secondary"><span data-icon="upload" data-size="14"></span>選擇 .zip / .vmd 檔案</button>
-                <button id="btn-reset-starter" type="button" class="btn-secondary"><span data-icon="rotate-ccw" data-size="14"></span>切回內建示範角色</button>
+                <button id="btn-pick-folder" type="button" class="btn-primary"><span data-icon="folder-open" data-size="14"></span>選擇 PMX 資料夾</button>
+                <button id="btn-pick-zip" type="button" class="btn-secondary"><span data-icon="upload" data-size="14"></span>選擇 .vrm / .glb / .zip / .vmd</button>
+                <button id="btn-pick-scene" type="button" class="btn-secondary"><span data-icon="monitor" data-size="14"></span>載入 3D 場景背景 (.glb)</button>
+                <button id="btn-clear-scene" type="button" class="btn-secondary hidden"><span data-icon="trash-2" data-size="14"></span>清除 3D 背景</button>
+                <button id="btn-reset-starter" type="button" class="btn-secondary"><span data-icon="rotate-ccw" data-size="14"></span>切回內建 Lumi</button>
               </div>
               <div class="toggle-group">
                 <label class="checkbox-label"><input id="set-outline" type="checkbox" checked /><span>動漫墨色描邊外框 (PMX)</span></label>

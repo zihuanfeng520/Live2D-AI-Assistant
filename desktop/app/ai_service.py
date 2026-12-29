@@ -152,7 +152,7 @@ class AIService:
                 cfg, system_prompt, history, user_text, screenshot, recent_images
             )
             model = cfg.ai.gemini_model
-        elif provider in ("deepseek", "openai", "custom"):
+        elif provider in ("deepseek", "openai", "local_llm", "custom"):
             raw, model = await self._call_openai_compat(
                 cfg, provider, system_prompt, history, user_text, screenshot, recent_images
             )
@@ -188,7 +188,7 @@ class AIService:
                 cfg, system_prompt, history, user_text, screenshot, recent_images
             ):
                 yield chunk
-        elif provider in ("deepseek", "openai", "custom"):
+        elif provider in ("deepseek", "openai", "local_llm", "custom"):
             async for chunk in self._stream_openai_compat(
                 cfg, provider, system_prompt, history, user_text, screenshot, recent_images
             ):
@@ -379,6 +379,10 @@ class AIService:
             model = cfg.ai.openai_model.strip() or "gpt-4o-mini"
             if not api_key:
                 raise AIServiceError("尚未設定 OpenAI API Key，請先到「設定 → AI 模型」輸入金鑰。")
+        elif provider == "local_llm":
+            api_key = self.vault.get("local_llm_api_key") or ""
+            base_url = cfg.ai.local_llm_base_url.rstrip("/") or "http://127.0.0.1:11434/v1"
+            model = cfg.ai.local_llm_model.strip() or "qwen2.5:7b"
         else:
             api_key = self.vault.get("custom_api_key")
             base_url = cfg.ai.custom_base_url.rstrip("/")
@@ -614,6 +618,10 @@ class AIService:
             model = cfg.ai.openai_model.strip() or "gpt-4o-mini"
             if not api_key:
                 raise AIServiceError("尚未設定 OpenAI API Key，請先到「設定 → AI 模型」輸入金鑰。")
+        elif provider == "local_llm":
+            api_key = self.vault.get("local_llm_api_key") or ""
+            base_url = cfg.ai.local_llm_base_url.rstrip("/") or "http://127.0.0.1:11434/v1"
+            model = cfg.ai.local_llm_model.strip() or "qwen2.5:7b"
         else:
             api_key = self.vault.get("custom_api_key")
             base_url = cfg.ai.custom_base_url.rstrip("/")

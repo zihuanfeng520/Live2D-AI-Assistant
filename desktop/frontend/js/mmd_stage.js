@@ -6,6 +6,7 @@ import { OutlineEffect } from "/vendor/three/examples/jsm/effects/OutlineEffect.
 import { ANIME_OUTLINE_COLOR, applyTrue2DAnimeMaterials } from "/js/anime_shader.js";
 import { StarterAvatar } from "/js/starter_avatar.js";
 import { loadOpenMotions, buildPMXClipFromOpenMotion, parseVmdBufferToMotionDef } from "/js/open_motion_player.js";
+import { VrmGlbStageExtension } from "/js/vrm_glb_adapter.js";
 
 /**
  * Fullscreen composite shader for the MSAA linear-HDR offscreen buffer.
@@ -173,6 +174,9 @@ export class MMDStage {
     this.mesh = null;
     this.starterAvatar = null;
     this.isStarterMode = false;
+    this.isVrmGlbMode = false;
+    this.vrmGlb = new VrmGlbStageExtension(this.scene);
+    this._bgBlobUrl = null;
     this.helper = null;
     this.mixer = null;
     this.actions = new Map();
@@ -536,6 +540,8 @@ export class MMDStage {
 
     // Built-in copyright-free 3D original Starter Avatar ("Lumi") — fallback ONLY when no custom PMX skin exists
     if (!pmxUrl || pmxUrl === "builtin://starter_lumi" || modelId === "starter_lumi") {
+      this.vrmGlb.disposeCharacter();
+      this.isVrmGlbMode = false;
       if (this.mesh) {
         this.scene.remove(this.mesh);
         this._disposeMesh(this.mesh);
@@ -557,11 +563,34 @@ export class MMDStage {
       return;
     }
 
-    // Any real PMX skin completely disables the fallback Starter Avatar
+    // Any real custom skin completely disables the fallback Starter Avatar
     if (this.starterAvatar) {
       this.starterAvatar.root.visible = false;
     }
     this.isStarterMode = false;
+
+    // VRM / Blender GLB / GLTF 3D Character support
+    const cleanUrlPath = String(pmxUrl).split("?")[0].toLowerCase();
+    if (cleanUrlPath.endsWith(".vrm") || cleanUrlPath.endsWith(".glb") || cleanUrlPath.endsWith(".gltf")) {
+      if (this.mesh) {
+        this.scene.remove(this.mesh);
+        this._disposeMesh(this.mesh);
+        this.mesh = null;
+        this.helper = null;
+        this.mixer = null;
+        this._activeOneShot = null;
+        this._danceState = null;
+        this.actions.clear();
+        this.danceActions.clear();
+      }
+      const fname = decodeURIComponent(cleanUrlPath.split("/").pop() || "character.vrm");
+      await this.vrmGlb.loadFromUrl(pmxUrl, { filename: fname, forceMode: "character", onProgress });
+      this.isVrmGlbMode = true;
+      return;
+    }
+
+    this.vrmGlb.disposeCharacter();
+    this.isVrmGlbMode = false;
 
     const mesh = await new Promise((resolve, reject) => {
       this.mmdLoader.load(
@@ -968,6 +997,10 @@ export class MMDStage {
       this.starterAvatar.setEmotion(valid, options);
       return;
     }
+    if (this.isVrmGlbMode && this.vrmGlb.hasCharacter) {
+      this.vrmGlb.playEmotion(valid, options);
+      return;
+    }
     const motionMap = {
       neutral: "idle",
       happy: "happy",
@@ -1276,6 +1309,24 @@ export class MMDStage {
         blink: blinkVal,
         isSpeaking: Boolean(this.audioEngine && this.audioEngine.isPlaying),
       });
+    } else if (this.isVrmGlbMode && this.vrmGlb.hasCharacter) {
+      const rect = this.canvas.getBoundingClientRect();
+      let targetYaw = 0;
+      let targetPitch = 0;
+      const cursorRecent = performance.now() - this._lastCursorMoveMs < 4500;
+      if (this.lookAtCursor && cursorRecent && rect.width > 0 && rect.height > 0 && this.cursorCssX > -1000) {
+        targetYaw = Math.max(-1, Math.min(1, ((this.cursorCssX - rect.left) / rect.width) * 2 - 1)) * 0.35;
+        targetPitch = Math.max(-1, Math.min(1, ((this.cursorCssY - rect.top) / rect.height) * 2 - 1)) * 0.22;
+      }
+      this._lookYaw += (targetYaw - this._lookYaw) * Math.min(1, delta * 5);
+      this._lookPitch += (targetPitch - this._lookPitch) * Math.min(1, delta * 5);
+      const mouthLevel = this.audioEngine ? this.audioEngine.getMouthOpenLevel(this.lipSyncGain) : 0;
+      this.vrmGlb.update(delta, {
+        yaw: this._lookYaw,
+        pitch: this._lookPitch,
+        mouthOpen: Math.min(1, mouthLevel * 1.15),
+        autoBlink: this.autoBlink,
+      });
     } else if (this.helper && this.mesh) {
       this.helper.update(delta);
       this._applyProceduralMicroMotion(delta);
@@ -1289,6 +1340,10 @@ export class MMDStage {
         );
       }
       this._updateFacialExpressions(delta);
+    }
+
+    if (!this.isVrmGlbMode && this.vrmGlb.hasBackground) {
+      this.vrmGlb.update(delta, {});
     }
 
     const targetGhost = this.ghostEnabled ? 1.0 : 0.0;
@@ -1311,7 +1366,7 @@ export class MMDStage {
       // Pass 1: render linear HDR 3D character into offscreen MSAA RGBA target
       this.renderer.setRenderTarget(this.renderTarget);
       this.renderer.clear(true, true, true);
-      if (this.enableOutline && !this.isStarterMode) {
+      if (this.enableOutline && !this.isStarterMode && !this.isVrmGlbMode) {
         this.outlineEffect.render(this.scene, this.camera);
       } else {
         this.renderer.render(this.scene, this.camera);
@@ -1323,11 +1378,28 @@ export class MMDStage {
     } else {
       this.renderer.setRenderTarget(null);
       this.renderer.clear(true, true, true);
-      if (this.enableOutline && !this.isStarterMode) {
+      if (this.enableOutline && !this.isStarterMode && !this.isVrmGlbMode) {
         this.outlineEffect.render(this.scene, this.camera);
       } else {
         this.renderer.render(this.scene, this.camera);
       }
+    }
+  }
+
+  async loadBackgroundSceneFile(file) {
+    if (!file) return null;
+    if (this._bgBlobUrl) {
+      try { URL.revokeObjectURL(this._bgBlobUrl); } catch {}
+    }
+    this._bgBlobUrl = URL.createObjectURL(file);
+    return this.vrmGlb.loadFromUrl(this._bgBlobUrl, { filename: file.name, forceMode: "scene" });
+  }
+
+  clearBackgroundScene() {
+    this.vrmGlb.clearBackgroundScene();
+    if (this._bgBlobUrl) {
+      try { URL.revokeObjectURL(this._bgBlobUrl); } catch {}
+      this._bgBlobUrl = null;
     }
   }
 

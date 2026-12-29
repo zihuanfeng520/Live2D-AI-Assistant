@@ -298,6 +298,11 @@ class AiService(private val vault: SecretVault) {
                 cfg.ai.openai_base_url.trimEnd('/'),
                 cfg.ai.openai_model.trim().ifBlank { "gpt-4o-mini" }
             )
+            "local_llm" -> Triple(
+                vault.get("local_llm_api_key"),
+                cfg.ai.local_llm_base_url.trimEnd('/').ifBlank { "http://127.0.0.1:11434/v1" },
+                cfg.ai.local_llm_model.trim().ifBlank { "qwen2.5:7b" }
+            )
             else -> Triple(
                 vault.get("custom_api_key"),
                 cfg.ai.custom_base_url.trimEnd('/'),

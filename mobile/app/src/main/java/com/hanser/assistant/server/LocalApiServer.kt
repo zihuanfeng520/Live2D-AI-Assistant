@@ -818,6 +818,58 @@ class LocalApiServer(
                     call.respondJson(mapOf("card" to saved, "cards" to app.assetCatalog.listCards()))
                 }
 
+                post("/api/ai/local-models") {
+                    val body = try {
+                        gson.fromJson(call.receiveText(), JsonObject::class.java) ?: JsonObject()
+                    } catch (_: Exception) {
+                        JsonObject()
+                    }
+                    val baseUrl = body.get("base_url")?.asString?.trim()?.trimEnd('/')
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: app.configStore.config.ai.local_llm_base_url.trimEnd('/')
+                    val urls = mutableListOf("$baseUrl/models")
+                    if (baseUrl.endsWith("/v1")) urls.add("${baseUrl.removeSuffix("/v1")}/api/tags")
+                    val probeClient = okhttp3.OkHttpClient.Builder()
+                        .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+                        .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+                        .build()
+                    var lastErr = "無法連線至本機/區網 LLM 服務"
+                    var found: List<String>? = null
+                    for (u in urls) {
+                        try {
+                            val req = okhttp3.Request.Builder().url(u).get().build()
+                            probeClient.newCall(req).execute().use { resp ->
+                                if (!resp.isSuccessful) {
+                                    lastErr = "HTTP ${resp.code}"
+                                } else {
+                                    val txt = resp.body?.string().orEmpty()
+                                    val obj = gson.fromJson(txt, JsonObject::class.java)
+                                    val names = LinkedHashSet<String>()
+                                    obj?.getAsJsonArray("data")?.forEach { el ->
+                                        val o = el.asJsonObject
+                                        val id = o.get("id")?.asString ?: o.get("name")?.asString
+                                        if (!id.isNullOrBlank()) names.add(id.trim())
+                                    }
+                                    obj?.getAsJsonArray("models")?.forEach { el ->
+                                        val o = el.asJsonObject
+                                        val id = o.get("name")?.asString ?: o.get("model")?.asString ?: o.get("id")?.asString
+                                        if (!id.isNullOrBlank()) names.add(id.trim())
+                                    }
+                                    found = names.toList()
+                                }
+                            }
+                            if (found != null) break
+                        } catch (e: Exception) {
+                            lastErr = e.message ?: e.javaClass.simpleName
+                        }
+                    }
+                    if (found != null) {
+                        call.respondJson(mapOf("ok" to true, "models" to found!!))
+                    } else {
+                        call.respondJson(mapOf("ok" to false, "models" to emptyList<String>(), "error" to lastErr))
+                    }
+                }
+
                 post("/api/pmx/import") {
                     val multipart = call.receiveMultipart()
                     var fname = "custom.zip"
@@ -830,11 +882,16 @@ class LocalApiServer(
                         part.dispose()
                     }
                     val raw = bytes ?: run {
-                        call.respondJson(mapOf("detail" to "未收到壓縮檔"), HttpStatusCode.BadRequest)
+                        call.respondJson(mapOf("detail" to "未收到檔案"), HttpStatusCode.BadRequest)
                         return@post
                     }
                     try {
-                        val res = app.assetCatalog.importPmxZip(raw, fname).toMutableMap()
+                        val lower = fname.lowercase()
+                        val res = (if (lower.endsWith(".zip")) {
+                            app.assetCatalog.importPmxZip(raw, fname)
+                        } else {
+                            app.assetCatalog.importSingleModel(raw, fname)
+                        }).toMutableMap()
                         val pmx = app.assetCatalog.discoverPmxModels()
                         val cards = app.assetCatalog.listCards()
                         res["pmx_models"] = pmx

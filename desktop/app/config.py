@@ -16,12 +16,14 @@ logger = logging.getLogger(__name__)
 
 
 class AIConfig(BaseModel):
-    provider: Literal["gemini", "deepseek", "openai", "custom"] = "gemini"
+    provider: Literal["gemini", "deepseek", "openai", "local_llm", "custom"] = "gemini"
     gemini_model: str = "gemini-2.5-flash"
     deepseek_model: str = "deepseek-chat"
     deepseek_base_url: str = "https://api.deepseek.com/v1"
     openai_model: str = "gpt-4o-mini"
     openai_base_url: str = "https://api.openai.com/v1"
+    local_llm_model: str = "qwen2.5:7b"
+    local_llm_base_url: str = "http://127.0.0.1:11434/v1"
     custom_model: str = "local-model"
     custom_base_url: str = "http://127.0.0.1:11434/v1"
     temperature: float = Field(default=0.85, ge=0.0, le=2.0)
@@ -211,12 +213,14 @@ class AppConfig(BaseModel):
             "gemini": self.ai.gemini_model,
             "deepseek": self.ai.deepseek_model,
             "openai": self.ai.openai_model,
+            "local_llm": self.ai.local_llm_model,
             "custom": self.ai.custom_model,
         }
         label_map = {
             "gemini": "Google Gemini",
             "deepseek": "DeepSeek",
             "openai": "OpenAI",
+            "local_llm": f"本機離線 LLM ({self.ai.local_llm_base_url})",
             "custom": f"自訂服務 ({self.ai.custom_base_url})",
         }
         return {

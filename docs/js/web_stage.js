@@ -7,6 +7,7 @@ import { ANIME_OUTLINE_COLOR, applyTrue2DAnimeMaterials } from "./anime_shader.j
 import { StarterAvatar } from "./starter_avatar.js";
 import { loadOpenMotions, buildPMXClipFromOpenMotion, parseVmdBufferToMotionDef } from "./open_motion_player.js";
 import { extractZipEntries } from "./zip_reader.js";
+import { VrmGlbStageExtension } from "./vrm_glb_adapter.js";
 
 const EMOTION_MORPH_PRESETS = {
   neutral: {},
@@ -117,11 +118,17 @@ export class WebMMDStage {
     this.microMotionEnabled = true;
     this.lipSyncGain = 2.6;
 
-    // Mode: 'starter' or 'pmx'
+    // Mode: 'starter', 'pmx', or 'vrm_glb'
     this.mode = "starter";
     this.activeModelName = "Lumi（內建開源 3D 骨架角色）";
     this.starter = new StarterAvatar({ motionsUrl: "./js/open_motions.json" });
     this.scene.add(this.starter.root);
+    this.vrmGlb = new VrmGlbStageExtension(this.scene, {
+      dracoPath: "./vendor/three/examples/jsm/libs/draco/gltf/",
+      motionsUrl: "./js/open_motions.json",
+    });
+    this._bgBlobUrl = null;
+    this._charBlobUrl = null;
 
     // PMX runtime state
     this.mesh = null;
@@ -264,6 +271,10 @@ export class WebMMDStage {
       this.starter.setEmotion(next, options);
       return;
     }
+    if (this.mode === "vrm_glb" && this.vrmGlb.hasCharacter) {
+      this.vrmGlb.playEmotion(next, options);
+      return;
+    }
     if (!this._danceAction && this.mixer && this.actions.size) {
       let target = this.actions.has(next) ? next : (PMX_MOTION_FALLBACK[next] || "idle");
       if (!this.actions.has(target)) target = "idle";
@@ -316,10 +327,33 @@ export class WebMMDStage {
   resetToStarter() {
     this.stopDance();
     this._disposePMX();
+    this.vrmGlb.disposeCharacter();
+    if (this._charBlobUrl) {
+      try { URL.revokeObjectURL(this._charBlobUrl); } catch {}
+      this._charBlobUrl = null;
+    }
     this.mode = "starter";
     this.activeModelName = "Lumi（內建開源示範角色）";
     this.starter.root.visible = true;
     this.applyCameraPreset("full");
+  }
+
+  async loadBackgroundSceneFile(file) {
+    if (!file) throw new Error("未選擇 3D 場景檔案");
+    if (this._bgBlobUrl) {
+      try { URL.revokeObjectURL(this._bgBlobUrl); } catch {}
+    }
+    this._bgBlobUrl = URL.createObjectURL(file);
+    const res = await this.vrmGlb.loadFromUrl(this._bgBlobUrl, { filename: file.name, forceMode: "scene" });
+    return { type: "scene", name: res.name, info: `已載入 Blender 3D 場景背景：${file.name}` };
+  }
+
+  clearBackgroundScene() {
+    this.vrmGlb.clearBackgroundScene();
+    if (this._bgBlobUrl) {
+      try { URL.revokeObjectURL(this._bgBlobUrl); } catch {}
+      this._bgBlobUrl = null;
+    }
   }
 
   _disposePMX() {
@@ -397,14 +431,51 @@ export class WebMMDStage {
       const l = e.name.toLowerCase();
       return l.endsWith(".pmx") || l.endsWith(".pmd");
     });
+    const vrmGlbEntries = entries.filter((e) => /\.(vrm|glb|gltf)$/i.test(e.name));
 
     const vmdEntries = entries.filter((e) => e.name.toLowerCase().endsWith(".vmd"));
     const audioEntries = entries.filter((e) => /\.(mp3|wav|ogg|m4a)$/i.test(e.name));
     if (vmdEntries.length) vmdEntry = vmdEntries[0];
     if (audioEntries.length) audioFile = audioEntries[0];
 
+    // If user dropped a VRM or Blender GLB/GLTF file -> load as character OR 3D background scene!
+    if (!pmxEntries.length && vrmGlbEntries.length) {
+      vrmGlbEntries.sort((a, b) => (b.blob.size || 0) - (a.blob.size || 0));
+      const mainAsset = vrmGlbEntries[0];
+      const blobUrl = URL.createObjectURL(mainAsset.blob);
+      const res = await this.vrmGlb.loadFromUrl(blobUrl, { filename: mainAsset.name, forceMode: "auto" });
+      if (res.kind === "glb_scene") {
+        if (this._bgBlobUrl) { try { URL.revokeObjectURL(this._bgBlobUrl); } catch {} }
+        this._bgBlobUrl = blobUrl;
+        return {
+          type: "scene",
+          name: res.name,
+          info: `已載入 Blender 3D 背景場景：${mainAsset.name}`,
+        };
+      }
+      // Loaded as VRM or GLB Character
+      if (this._charBlobUrl) { try { URL.revokeObjectURL(this._charBlobUrl); } catch {} }
+      this._charBlobUrl = blobUrl;
+      this.stopDance();
+      this._disposePMX();
+      this.starter.root.visible = false;
+      this.mode = "vrm_glb";
+      this.activeModelName = `${res.name} (${res.kind === "vrm" ? "VRM" : "GLB"})`;
+      this.applyCameraPreset("full");
+      if (vmdEntry && res.kind === "vrm") {
+        const def = parseVmdBufferToMotionDef(await vmdEntry.blob.arrayBuffer());
+        this.vrmGlb.playCustomVmdDef(def);
+      }
+      return {
+        type: "model",
+        name: res.name,
+        info: `已於本機記憶體載入 ${res.kind === "vrm" ? "VRM" : "Blender GLB"} 角色：${mainAsset.name}`,
+      };
+    }
+
     // If user dropped a PMX/PMD package -> load new 3D model
     if (pmxEntries.length) {
+      this.vrmGlb.disposeCharacter();
       // Pick the largest PMX if multiple exist (avoids tiny prop PMX files)
       pmxEntries.sort((a, b) => (b.blob.size || 0) - (a.blob.size || 0));
       const mainPmx = pmxEntries[0];
@@ -800,6 +871,13 @@ export class WebMMDStage {
         this.mixer.update(dt);
       }
       this._updatePMXMorphsAndMicroMotion(dt, blinkVal, mouthLevel, isSpeaking);
+    } else if (this.mode === "vrm_glb" && this.vrmGlb.hasCharacter) {
+      this.vrmGlb.update(dt, {
+        yaw: this._lookYaw,
+        pitch: this._lookPitch,
+        mouthOpen: THREE.MathUtils.clamp(mouthLevel * 1.35, 0, 1),
+        autoBlink: this.autoBlink,
+      });
     } else {
       this.starter.update(dt, {
         yaw: this._lookYaw,
@@ -808,6 +886,9 @@ export class WebMMDStage {
         blink: blinkVal,
         isSpeaking,
       });
+    }
+    if (this.mode !== "vrm_glb" && this.vrmGlb.hasBackground) {
+      this.vrmGlb.update(dt, {});
     }
 
     if (this.mode === "pmx" && this.enableOutline) {
