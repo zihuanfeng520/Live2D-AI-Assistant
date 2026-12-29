@@ -172,6 +172,7 @@ class HotkeysConfig(BaseModel):
     vision_capture: str = "F2"
     toggle_ghost: str = "F3"
     toggle_minimal: str = "F4"
+    toggle_fullscreen: str = "F11"
 
 
 class SystemConfig(BaseModel):

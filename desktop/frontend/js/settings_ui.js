@@ -1668,7 +1668,7 @@ export class SettingsUI {
       <div class="section-card">
         <h4>
           <span class="icon-heading">${icon("settings", 15)}全域快捷鍵自訂（點擊輸入框後直接按下想設定的按鍵組合）</span>
-          <button type="button" id="btn-reset-hotkeys" class="btn-secondary">恢復預設 F1–F4</button>
+          <button type="button" id="btn-reset-hotkeys" class="btn-secondary">恢復預設 F1–F4 / F11</button>
         </h4>
         <div class="form-grid">
           <div class="field">
@@ -1686,6 +1686,10 @@ export class SettingsUI {
           <div class="field">
             <label>切換極簡純角色模式／呼出輸入框</label>
             <input type="text" readonly class="hotkey-input" data-hotkey-field="toggle_minimal" value="${_esc(c.hotkeys?.toggle_minimal ?? "F4")}" placeholder="點此按下快捷鍵（BackSpace 清除）" />
+          </div>
+          <div class="field">
+            <label>無邊框全螢幕切換</label>
+            <input type="text" readonly class="hotkey-input" data-hotkey-field="toggle_fullscreen" value="${_esc(c.hotkeys?.toggle_fullscreen ?? "F11")}" placeholder="點此按下快捷鍵（BackSpace 清除）" />
           </div>
         </div>
         <div class="resource-desc">
@@ -1760,6 +1764,7 @@ export class SettingsUI {
         vision_capture: "F2",
         toggle_ghost: "F3",
         toggle_minimal: "F4",
+        toggle_fullscreen: "F11",
       };
     }
     this.bodyEl.querySelectorAll(".hotkey-input").forEach((inp) => {
@@ -1785,9 +1790,10 @@ export class SettingsUI {
         vision_capture: "F2",
         toggle_ghost: "F3",
         toggle_minimal: "F4",
+        toggle_fullscreen: "F11",
       };
       this._renderWindowTab();
-      this.app.showToast("已重設為預設快捷鍵 F1–F4（點擊儲存並套用生效）", "info");
+      this.app.showToast("已重設為預設快捷鍵 F1–F4 / F11（點擊儲存並套用生效）", "info");
     });
 
     document.getElementById("btn-reset-camera")?.addEventListener("click", () => {

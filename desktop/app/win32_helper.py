@@ -10,6 +10,7 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 GWL_EXSTYLE = -20
+WS_EX_TOPMOST = 0x00000008
 WS_EX_LAYERED = 0x00080000
 WS_EX_TRANSPARENT = 0x00000020
 
@@ -20,11 +21,12 @@ MOD_SHIFT = 0x0004
 MOD_WIN = 0x0008
 MOD_NOREPEAT = 0x4000
 
-HWND_TOPMOST = -1
-HWND_NOTOPMOST = -2
+HWND_TOPMOST = ctypes.c_void_p(-1)
+HWND_NOTOPMOST = ctypes.c_void_p(-2)
 SWP_NOSIZE = 0x0001
 SWP_NOMOVE = 0x0002
 SWP_NOACTIVATE = 0x0010
+SWP_NOOWNERZORDER = 0x0200
 
 WDA_NONE = 0x00000000
 WDA_EXCLUDEFROMCAPTURE = 0x00000011
@@ -36,6 +38,47 @@ VK_F1 = 0x70
 VK_F2 = 0x71
 VK_F3 = 0x72
 VK_F4 = 0x73
+VK_F11 = 0x7A
+
+
+def _configure_user32():
+    if sys.platform != "win32":
+        return None
+    u32 = ctypes.WinDLL("user32", use_last_error=True)
+    u32.SetWindowPos.argtypes = [
+        wintypes.HWND,
+        wintypes.HWND,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.UINT,
+    ]
+    u32.SetWindowPos.restype = wintypes.BOOL
+    u32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    u32.GetWindowLongW.restype = ctypes.c_long
+    u32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+    u32.SetWindowLongW.restype = ctypes.c_long
+    u32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
+    u32.RegisterHotKey.restype = wintypes.BOOL
+    u32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+    u32.UnregisterHotKey.restype = wintypes.BOOL
+    u32.GetForegroundWindow.argtypes = []
+    u32.GetForegroundWindow.restype = wintypes.HWND
+    u32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    u32.GetWindowRect.restype = wintypes.BOOL
+    u32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    u32.GetClassNameW.restype = ctypes.c_int
+    u32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+    u32.MonitorFromWindow.restype = wintypes.HMONITOR
+    u32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+    u32.SetWindowDisplayAffinity.restype = wintypes.BOOL
+    u32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+    u32.GetAsyncKeyState.restype = ctypes.c_short
+    return u32
+
+
+_USER32 = _configure_user32()
 
 _NAMED_VKS = {
     "SPACE": 0x20,
@@ -141,16 +184,37 @@ def set_window_exclude_from_capture(hwnd: int, exclude: bool) -> bool:
         return False
 
 
+def is_window_topmost(hwnd: int) -> bool:
+    """Checks whether the Win32 WS_EX_TOPMOST extended style flag is currently active."""
+    if sys.platform != "win32" or not hwnd or _USER32 is None:
+        return False
+    try:
+        style = _USER32.GetWindowLongW(wintypes.HWND(hwnd), GWL_EXSTYLE)
+        return bool(style & WS_EX_TOPMOST)
+    except Exception:
+        return False
+
+
 def set_window_topmost(hwnd: int, topmost: bool) -> bool:
-    """Instant, flicker-free Win32 always-on-top toggle without recreating the HWND."""
-    if sys.platform != "win32" or not hwnd:
+    """Instant, flicker-free 64-bit-safe Win32 always-on-top toggle without recreating the HWND."""
+    if sys.platform != "win32" or not hwnd or _USER32 is None:
         return False
     try:
         z_order = HWND_TOPMOST if topmost else HWND_NOTOPMOST
-        ctypes.windll.user32.SetWindowPos(
-            hwnd, z_order, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
+        ok = bool(
+            _USER32.SetWindowPos(
+                wintypes.HWND(hwnd),
+                z_order,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            )
         )
-        return True
+        if not ok:
+            logger.debug("set_window_topmost SetWindowPos returned False (err=%s)", ctypes.get_last_error())
+        return ok
     except Exception as exc:
         logger.debug("set_window_topmost failed: %s", exc)
         return False
@@ -158,17 +222,17 @@ def set_window_topmost(hwnd: int, topmost: bool) -> bool:
 
 def set_window_click_through(hwnd: int, enable: bool) -> bool:
     """Toggles WS_EX_TRANSPARENT on a Windows HWND so mouse events pass through to desktop apps."""
-    if sys.platform != "win32" or not hwnd:
+    if sys.platform != "win32" or not hwnd or _USER32 is None:
         return False
     try:
-        user32 = ctypes.windll.user32
-        style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        h = wintypes.HWND(hwnd)
+        style = _USER32.GetWindowLongW(h, GWL_EXSTYLE)
         if enable:
             new_style = style | WS_EX_LAYERED | WS_EX_TRANSPARENT
         else:
             new_style = (style | WS_EX_LAYERED) & ~WS_EX_TRANSPARENT
         if new_style != style:
-            user32.SetWindowLongW(hwnd, GWL_EXSTYLE, new_style)
+            _USER32.SetWindowLongW(h, GWL_EXSTYLE, new_style)
         return True
     except Exception as exc:
         logger.debug("set_window_click_through failed: %s", exc)
@@ -177,10 +241,10 @@ def set_window_click_through(hwnd: int, enable: bool) -> bool:
 
 def is_ctrl_pressed() -> bool:
     """Returns True if either Left or Right Ctrl key is currently held down."""
-    if sys.platform != "win32":
+    if sys.platform != "win32" or _USER32 is None:
         return False
     try:
-        return bool(ctypes.windll.user32.GetAsyncKeyState(VK_CONTROL) & 0x8000)
+        return bool(_USER32.GetAsyncKeyState(VK_CONTROL) & 0x8000)
     except Exception:
         return False
 
@@ -286,10 +350,10 @@ def set_autostart_enabled(enable: bool, assets_root: Path) -> bool:
 
 def register_global_hotkey(hwnd: int, hotkey_id: int, vk_code: int, modifiers: int = 0) -> bool:
     """Registers a Windows global hotkey without requiring administrator privileges."""
-    if sys.platform != "win32" or not hwnd:
+    if sys.platform != "win32" or not hwnd or _USER32 is None:
         return False
     try:
-        ok = bool(ctypes.windll.user32.RegisterHotKey(hwnd, hotkey_id, modifiers | MOD_NOREPEAT, vk_code))
+        ok = bool(_USER32.RegisterHotKey(wintypes.HWND(hwnd), hotkey_id, modifiers | MOD_NOREPEAT, vk_code))
         if not ok:
             logger.warning("RegisterHotKey failed for id=%d vk=0x%X (may already be in use)", hotkey_id, vk_code)
         return ok
@@ -299,9 +363,9 @@ def register_global_hotkey(hwnd: int, hotkey_id: int, vk_code: int, modifiers: i
 
 
 def unregister_global_hotkey(hwnd: int, hotkey_id: int) -> None:
-    if sys.platform != "win32" or not hwnd:
+    if sys.platform != "win32" or not hwnd or _USER32 is None:
         return
     try:
-        ctypes.windll.user32.UnregisterHotKey(hwnd, hotkey_id)
+        _USER32.UnregisterHotKey(wintypes.HWND(hwnd), hotkey_id)
     except Exception:
         pass

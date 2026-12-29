@@ -129,6 +129,7 @@ class DesktopBridgeHooks:
         self.toggle_desktop_mode: Optional[Callable[[Optional[bool]], None]] = None
         self.toggle_ghost_mode: Optional[Callable[[Optional[bool]], None]] = None
         self.toggle_minimal_mode: Optional[Callable[[Optional[bool]], None]] = None
+        self.toggle_fullscreen: Optional[Callable[[Optional[bool]], None]] = None
         self.set_always_on_top: Optional[Callable[[bool], None]] = None
         self.update_hit_rects: Optional[Callable[[List[dict]], None]] = None
         self.open_in_browser: Optional[Callable[[], None]] = None
@@ -1274,6 +1275,13 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
             st.config_mgr.update({"window": {"minimal_mode": new_state}})
             await st.ws_hub.broadcast("minimal_mode_changed", {"minimal_mode": new_state, "focus_input": not new_state})
         return {"minimal_mode": new_state}
+
+    @app.post("/api/desktop/toggle-fullscreen")
+    async def desktop_toggle_fullscreen() -> dict:
+        if st.desktop.is_desktop_app and st.desktop.toggle_fullscreen:
+            st.desktop.toggle_fullscreen(None)
+            return {"ok": True, "desktop_app": True}
+        return {"ok": False, "desktop_app": False}
 
     @app.post("/api/desktop/hit-rects")
     async def desktop_hit_rects(payload: HitRectsUpdate) -> dict:

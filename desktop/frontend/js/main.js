@@ -376,15 +376,26 @@ class HanserApp {
   }
 
   _syncHotkeyTooltips(hotkeys) {
-    const hk = hotkeys || { toggle_mode: "F1", vision_capture: "F2", toggle_ghost: "F3", toggle_minimal: "F4" };
+    const hk = hotkeys || { toggle_mode: "F1", vision_capture: "F2", toggle_ghost: "F3", toggle_minimal: "F4", toggle_fullscreen: "F11" };
+    const fsKey = hk.toggle_fullscreen || "F11";
     const setT = (id, text) => {
       const el = document.getElementById(id);
       if (el) el.title = text;
+    };
+    const setKbd = (id, text) => {
+      const kbd = document.querySelector(`#${id} .overflow-kbd`);
+      if (kbd) kbd.textContent = text || "未設";
     };
     setT("btn-desktop-mode", `切換桌面鎖定置頂穿透／一般視窗模式 (${hk.toggle_mode || "未設"})`);
     setT("btn-minimal-mode", `極簡純角色模式：隱藏工具列與輸入框，按 ${hk.toggle_minimal || "F4"} 隨時呼出`);
     setT("btn-vision", `擷取螢幕交由 AI 分析 (${hk.vision_capture || "未設"})`);
     setT("btn-ghost", `切換滑鼠虛化挖空＋穿透桌面 (${hk.toggle_ghost || "未設"} / G)`);
+    setT("btn-win-fullscreen", `無邊框全螢幕切換 (${fsKey})`);
+    setT("btn-fullscreen-menu", `無邊框全螢幕切換 (${fsKey})`);
+    setKbd("btn-desktop-mode", hk.toggle_mode || "F1");
+    setKbd("btn-minimal-mode", hk.toggle_minimal || "F4");
+    setKbd("btn-ghost", hk.toggle_ghost || "F3");
+    setKbd("btn-fullscreen-menu", fsKey);
     const timing = this.config?.vision?.capture_timing || "on_click";
     setT(
       "btn-attach-shot",
@@ -575,7 +586,7 @@ class HanserApp {
         this.toggleGhostMode();
       }
       if (!this.isDesktopApp && !typing) {
-        const hk = this.config?.hotkeys || { toggle_mode: "F1", vision_capture: "F2", toggle_ghost: "F3", toggle_minimal: "F4" };
+        const hk = this.config?.hotkeys || { toggle_mode: "F1", vision_capture: "F2", toggle_ghost: "F3", toggle_minimal: "F4", toggle_fullscreen: "F11" };
         if (matchHotkey(e, hk.toggle_mode)) {
           e.preventDefault();
           this.toggleDesktopMode();
@@ -588,6 +599,9 @@ class HanserApp {
         } else if (matchHotkey(e, hk.toggle_minimal)) {
           e.preventDefault();
           this.toggleMinimalMode();
+        } else if (matchHotkey(e, hk.toggle_fullscreen || "F11")) {
+          e.preventDefault();
+          this.toggleBorderlessFullscreen();
         }
       }
     });
@@ -635,6 +649,11 @@ class HanserApp {
 
     document.getElementById("btn-desktop-mode").addEventListener("click", () => this.toggleDesktopMode());
     document.getElementById("btn-minimal-mode").addEventListener("click", () => this.toggleMinimalMode());
+    document.getElementById("btn-win-fullscreen")?.addEventListener("click", () => this.toggleBorderlessFullscreen());
+    document.getElementById("btn-fullscreen-menu")?.addEventListener("click", () => this.toggleBorderlessFullscreen());
+    document.addEventListener("fullscreenchange", () => {
+      if (!this.isDesktopApp) this._applyFullscreenVisuals(Boolean(document.fullscreenElement));
+    });
     document.getElementById("btn-camera-preset")?.addEventListener("click", () => this.cycleCameraPreset());
     document.getElementById("btn-vision").addEventListener("click", () => this.triggerVisionCapture());
     document.getElementById("btn-watch-toggle")?.addEventListener("click", () => this.toggleWatchMode());
@@ -901,6 +920,16 @@ class HanserApp {
       } else if (payload.focus_input) {
         setTimeout(() => document.getElementById("chat-input")?.focus(), 60);
       }
+    } else if (type === "fullscreen_changed") {
+      const on = Boolean(payload.fullscreen);
+      this._applyFullscreenVisuals(on);
+      const fsKey = this.config?.hotkeys?.toggle_fullscreen || "F11";
+      this.showToast(
+        on ? `已進入無邊框全螢幕（再按 ${fsKey} 還原視窗）` : "已還原視窗大小",
+        "info",
+        2400,
+        on ? "maximize-2" : "minimize-2"
+      );
     } else if (type === "game_mode_changed") {
       const active = Boolean(payload.active);
       this.inGameMode = active;
@@ -961,6 +990,43 @@ class HanserApp {
     this.showSpeechBubble(payload.text, emotion, "陪看主動反應", 12000);
     if (willSpeak) {
       this.audio.speakSegments(payload.tts_segments);
+    }
+  }
+
+  _applyFullscreenVisuals(on) {
+    this._isFullscreen = Boolean(on);
+    const btn = document.getElementById("btn-win-fullscreen");
+    const menuBtn = document.getElementById("btn-fullscreen-menu");
+    const iconName = this._isFullscreen ? "minimize-2" : "maximize-2";
+    if (btn) {
+      btn.classList.toggle("active", this._isFullscreen);
+      btn.innerHTML = icon(iconName, 14);
+    }
+    if (menuBtn) {
+      menuBtn.classList.toggle("active", this._isFullscreen);
+      const svg = menuBtn.querySelector("svg.ui-icon");
+      if (svg) svg.outerHTML = icon(iconName, 15);
+    }
+    this.bridge.syncNow();
+  }
+
+  async toggleBorderlessFullscreen() {
+    if (this.isDesktopApp) {
+      try {
+        await fetch("/api/desktop/toggle-fullscreen", { method: "POST" });
+      } catch (err) {
+        this.showToast(`切換全螢幕失敗：${err.message}`, "error");
+      }
+      return;
+    }
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch (err) {
+      this.showToast(`瀏覽器切換全螢幕失敗：${err.message}`, "error");
     }
   }
 

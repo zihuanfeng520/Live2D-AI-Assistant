@@ -8,7 +8,7 @@ import sys
 import webbrowser
 from typing import List, Optional
 
-from PyQt6.QtCore import QAbstractNativeEventFilter, QObject, Qt, QTimer, QUrl, pyqtSignal
+from PyQt6.QtCore import QAbstractNativeEventFilter, QEvent, QObject, QRect, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QAction, QColor, QCursor, QIcon, QPainter, QPixmap
 from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
 from PyQt6.QtWebEngineWidgets import QWebEngineView
@@ -21,9 +21,11 @@ from app.win32_helper import (
     VK_F2,
     VK_F3,
     VK_F4,
+    VK_F11,
     WM_HOTKEY,
     is_ctrl_pressed,
     is_fullscreen_app_active,
+    is_window_topmost,
     parse_hotkey_string,
     register_assistant_hwnd,
     register_global_hotkey,
@@ -38,6 +40,7 @@ HOTKEY_F1_MODE = 1001
 HOTKEY_F2_VISION = 1002
 HOTKEY_F3_GHOST = 1003
 HOTKEY_F4_MINIMAL = 1004
+HOTKEY_F11_FULLSCREEN = 1005
 
 
 class _WinMsg(ctypes.Structure):
@@ -97,6 +100,7 @@ class ThreadBridge(QObject):
     toggle_mode_sig = pyqtSignal(object)
     toggle_ghost_sig = pyqtSignal(object)
     toggle_minimal_sig = pyqtSignal(object)
+    toggle_fullscreen_sig = pyqtSignal(object)
     always_on_top_sig = pyqtSignal(bool)
     hit_rects_sig = pyqtSignal(list)
     open_browser_sig = pyqtSignal()
@@ -146,6 +150,8 @@ class HanserDesktopWindow(QMainWindow):
         self._minimal_mode: bool = bool(cfg.window.minimal_mode)
         self._always_on_top: bool = bool(cfg.window.always_on_top)
         self._ghost_enabled: bool = bool(cfg.ghost.enabled)
+        self._borderless_fullscreen: bool = False
+        self._pre_fullscreen_geom: Optional[QRect] = None
         self._click_through_active: bool = False
         self._game_mode_active: bool = False
         self._interactive_rects: List[dict] = []
@@ -210,6 +216,7 @@ class HanserDesktopWindow(QMainWindow):
         self.bridge.toggle_mode_sig.connect(self.set_desktop_mode)
         self.bridge.toggle_ghost_sig.connect(self.set_ghost_mode)
         self.bridge.toggle_minimal_sig.connect(self.set_minimal_mode)
+        self.bridge.toggle_fullscreen_sig.connect(self.set_borderless_fullscreen)
         self.bridge.always_on_top_sig.connect(self.set_always_on_top)
         self.bridge.hit_rects_sig.connect(self._set_interactive_rects)
         self.bridge.open_browser_sig.connect(self.open_in_browser)
@@ -224,6 +231,7 @@ class HanserDesktopWindow(QMainWindow):
         self.state.desktop.toggle_desktop_mode = lambda val=None: self.bridge.toggle_mode_sig.emit(val)
         self.state.desktop.toggle_ghost_mode = lambda val=None: self.bridge.toggle_ghost_sig.emit(val)
         self.state.desktop.toggle_minimal_mode = lambda val=None: self.bridge.toggle_minimal_sig.emit(val)
+        self.state.desktop.toggle_fullscreen = lambda val=None: self.bridge.toggle_fullscreen_sig.emit(val)
         self.state.desktop.set_always_on_top = lambda val: self.bridge.always_on_top_sig.emit(val)
         self.state.desktop.update_hit_rects = lambda rects: self.bridge.hit_rects_sig.emit(rects)
         self.state.desktop.open_in_browser = lambda: self.bridge.open_browser_sig.emit()
@@ -256,6 +264,16 @@ class HanserDesktopWindow(QMainWindow):
         QTimer.singleShot(120, self._register_hotkeys)
         QTimer.singleShot(140, self._sync_topmost_and_click_through)
 
+    def _want_topmost(self) -> bool:
+        return bool(self._desktop_mode or self._always_on_top)
+
+    def _enforce_topmost_if_needed(self) -> None:
+        if not self.isVisible() or not self._want_topmost():
+            return
+        hwnd = int(self.winId())
+        if hwnd:
+            set_window_topmost(hwnd, True)
+
     def _sync_topmost_and_click_through(self) -> None:
         """
         Enforces strict desktop/normal mode semantics:
@@ -266,11 +284,21 @@ class HanserDesktopWindow(QMainWindow):
         if not hwnd:
             return
         register_assistant_hwnd(hwnd)
-        want_topmost = True if self._desktop_mode else self._always_on_top
+        want_topmost = self._want_topmost()
         set_window_topmost(hwnd, want_topmost)
         if not self._desktop_mode:
             set_window_click_through(hwnd, False)
             self._click_through_active = False
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event is None:
+            return
+        et = event.type()
+        if et in (QEvent.Type.ActivationChange, QEvent.Type.WindowStateChange):
+            if self._want_topmost():
+                self._enforce_topmost_if_needed()
+                QTimer.singleShot(30, self._enforce_topmost_if_needed)
 
     def _setup_tray(self) -> None:
         self.tray = QSystemTrayIcon(_create_tray_icon(), self)
@@ -296,6 +324,10 @@ class HanserDesktopWindow(QMainWindow):
         self._act_minimal = QAction("極簡純角色模式／呼出輸入框 (F4)", self)
         self._act_minimal.triggered.connect(lambda: self.set_minimal_mode(None))
         menu.addAction(self._act_minimal)
+
+        self._act_fullscreen = QAction("無邊框全螢幕切換 (F11)", self)
+        self._act_fullscreen.triggered.connect(lambda: self.set_borderless_fullscreen(None))
+        menu.addAction(self._act_fullscreen)
 
         menu.addSeparator()
         act_browser = QAction("在瀏覽器開啟介面", self)
@@ -352,6 +384,7 @@ class HanserDesktopWindow(QMainWindow):
             (HOTKEY_F2_VISION, hk.vision_capture, VK_F2, 0),
             (HOTKEY_F3_GHOST, hk.toggle_ghost, VK_F3, 0),
             (HOTKEY_F4_MINIMAL, hk.toggle_minimal, VK_F4, 0),
+            (HOTKEY_F11_FULLSCREEN, getattr(hk, "toggle_fullscreen", "F11"), VK_F11, 0),
         ]
         failed = []
         for hid, key_str, fallback_vk, fallback_mod in bindings:
@@ -372,8 +405,11 @@ class HanserDesktopWindow(QMainWindow):
             self._act_vision.setText(f"擷取螢幕 AI 分析 ({hk.vision_capture or '未設'})")
             self._act_ghost.setText(f"切換滑鼠虛化挖空 ({hk.toggle_ghost or '未設'})")
             self._act_minimal.setText(f"極簡純角色模式／呼出輸入框 ({hk.toggle_minimal or '未設'})")
+            if hasattr(self, "_act_fullscreen"):
+                fs_hk = getattr(hk, "toggle_fullscreen", "F11") or "未設"
+                self._act_fullscreen.setText(f"無邊框全螢幕切換 ({fs_hk})")
             self.tray.setToolTip(
-                f"Hanser 桌面角色助理 ({hk.toggle_mode}穿透 / {hk.vision_capture}截圖 / {hk.toggle_ghost}虛化 / {hk.toggle_minimal}極簡)"
+                f"Hanser 桌面角色助理 ({hk.toggle_mode}穿透 / {hk.vision_capture}截圖 / {hk.toggle_ghost}虛化 / {hk.toggle_minimal}極簡 / {getattr(hk, 'toggle_fullscreen', 'F11')}全螢幕)"
             )
         if failed:
             self.state.ws_hub.broadcast_threadsafe(
@@ -390,6 +426,7 @@ class HanserDesktopWindow(QMainWindow):
             unregister_global_hotkey(hwnd, HOTKEY_F2_VISION)
             unregister_global_hotkey(hwnd, HOTKEY_F3_GHOST)
             unregister_global_hotkey(hwnd, HOTKEY_F4_MINIMAL)
+            unregister_global_hotkey(hwnd, HOTKEY_F11_FULLSCREEN)
         self._hotkeys_registered = False
 
     def _on_global_hotkey(self, hotkey_id: int) -> None:
@@ -401,6 +438,8 @@ class HanserDesktopWindow(QMainWindow):
             self.set_ghost_mode(None)
         elif hotkey_id == HOTKEY_F4_MINIMAL:
             self.set_minimal_mode(None)
+        elif hotkey_id == HOTKEY_F11_FULLSCREEN:
+            self.set_borderless_fullscreen(None)
 
     def _trigger_vision(self) -> None:
         self.state.ws_hub.broadcast_threadsafe("hotkey_vision_trigger", {})
@@ -447,7 +486,40 @@ class HanserDesktopWindow(QMainWindow):
             "minimal_mode_changed", {"minimal_mode": target, "focus_input": not target}
         )
 
+    def set_borderless_fullscreen(self, enabled: Optional[bool] = None) -> None:
+        """
+        Toggles crisp borderless fullscreen spanning the active monitor without recreating the HWND
+        or breaking WA_TranslucentBackground / topmost semantics.
+        """
+        target = (not self._borderless_fullscreen) if enabled is None else bool(enabled)
+        if target == self._borderless_fullscreen:
+            return
+        if target:
+            self._pre_fullscreen_geom = QRect(self.geometry())
+            screen = self.screen() or QApplication.primaryScreen()
+            if screen is not None:
+                self.setGeometry(screen.geometry())
+            self._borderless_fullscreen = True
+        else:
+            self._borderless_fullscreen = False
+            if self._pre_fullscreen_geom is not None and self._pre_fullscreen_geom.isValid():
+                self.setGeometry(self._pre_fullscreen_geom)
+            else:
+                cfg = self.state.config_mgr.config
+                self.setGeometry(cfg.window.x, cfg.window.y, cfg.window.width, cfg.window.height)
+        self._sync_topmost_and_click_through()
+        QTimer.singleShot(40, self._enforce_topmost_if_needed)
+        self.state.ws_hub.broadcast_threadsafe(
+            "fullscreen_changed", {"fullscreen": self._borderless_fullscreen}
+        )
+
     def _poll_fullscreen_game(self) -> None:
+        # Watchdog: ensure WS_EX_TOPMOST never silently drops when other apps take focus
+        if self.isVisible() and self._want_topmost():
+            hwnd = int(self.winId())
+            if hwnd and not is_window_topmost(hwnd):
+                set_window_topmost(hwnd, True)
+
         cfg = self.state.config_mgr.config
         if not cfg.system.game_mode_enabled:
             if self._game_mode_active:
@@ -506,18 +578,22 @@ class HanserDesktopWindow(QMainWindow):
                 hwnd = int(self.winId())
                 if set_window_click_through(hwnd, want_pass_through):
                     self._click_through_active = want_pass_through
+                    if self._want_topmost() and not is_window_topmost(hwnd):
+                        set_window_topmost(hwnd, True)
 
     def moveEvent(self, event) -> None:
         super().moveEvent(event)
-        if hasattr(self, "_geo_timer"):
+        if hasattr(self, "_geo_timer") and not self._borderless_fullscreen:
             self._geo_timer.start()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        if hasattr(self, "_geo_timer"):
+        if hasattr(self, "_geo_timer") and not self._borderless_fullscreen:
             self._geo_timer.start()
 
     def _persist_geometry(self) -> None:
+        if self._borderless_fullscreen:
+            return
         try:
             g = self.geometry()
             if g.width() >= 300 and g.height() >= 400:
@@ -532,6 +608,7 @@ class HanserDesktopWindow(QMainWindow):
         self.state.desktop.toggle_desktop_mode = None
         self.state.desktop.toggle_ghost_mode = None
         self.state.desktop.toggle_minimal_mode = None
+        self.state.desktop.toggle_fullscreen = None
         self.state.desktop.set_always_on_top = None
         self.state.desktop.update_hit_rects = None
         self.state.desktop.open_in_browser = None
