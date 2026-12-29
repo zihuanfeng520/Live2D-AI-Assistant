@@ -3,6 +3,7 @@
  */
 import { icon } from "/js/icons.js";
 import { applyI18n, getLanguage, renderLanguagePickerHtml, setTranslatedText } from "/js/i18n.js";
+import { BUNDLED_BACKGROUNDS, BG_TINT_PRESETS } from "/js/background_manager.js";
 
 export class SettingsUI {
   constructor(app) {
@@ -948,6 +949,146 @@ export class SettingsUI {
     `;
   }
 
+  _renderBackgroundSectionHtml() {
+    const bg = this.app.stage?.getBackgroundState ? this.app.stage.getBackgroundState() : { presetId: "none", kind: "none", rotationDeg: 180, scale: 1.0, offsetY: 0, lighting: 1.0, blur: 0, tint: "neutral" };
+    const hasBg = bg.kind && bg.kind !== "none";
+    return `
+      <div class="section-card">
+        <h4>
+          <span class="icon-heading">${icon("monitor", 15)}舞台背景與實景燈光（360° 全景 / 3D 場景 / 圖片 / 影片）</span>
+          <div class="chip-group">
+            <button type="button" id="btn-import-any-bg" class="btn-secondary btn-with-icon">${icon("upload", 13)}匯入自訂背景</button>
+            ${hasBg ? `<button type="button" id="btn-reset-bg-adj" class="btn-secondary mini-btn">重設參數</button>` : ""}
+          </div>
+        </h4>
+        <input type="file" id="inp-any-bg" accept=".glb,.gltf,.hdr,.png,.jpg,.jpeg,.webp,.mp4,.webm" class="hidden" />
+        <div class="resource-desc">
+          內建 5 款 Poly Haven CC0 高人氣 360° 實景，亦可自行匯入 <code>.glb/.gltf</code> 3D 房間、<code>.hdr</code> 全景、圖片或 <code>.mp4/.webm</code> 動態影片。
+        </div>
+        <div class="bg-preset-grid">
+          ${BUNDLED_BACKGROUNDS.map((p) => {
+            const active = bg.presetId === p.id;
+            return `
+              <button type="button" class="bg-preset-card ${active ? "active" : ""}" data-bg-preset="${p.id}">
+                ${p.thumb
+                  ? `<img class="bg-preset-thumb" src="${p.thumb}" alt="${_esc(p.name)}" loading="lazy" />`
+                  : `<div class="bg-preset-none-thumb">${icon("eye-off", 20)}</div>`}
+                <div class="bg-preset-meta">
+                  <div class="bg-preset-name">${_esc(p.name)}</div>
+                  <div class="bg-preset-sub">${_esc(p.subtitle)}</div>
+                </div>
+              </button>`;
+          }).join("")}
+        </div>
+        ${hasBg ? `
+          <div class="provider-box" style="margin-top:12px;">
+            <div class="provider-box-head">
+              <strong>目前背景微調：${_esc(bg.customName || bg.presetId)}</strong>
+              <span class="pill-badge accent">${_esc(bg.kind.toUpperCase())}</span>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label>水平角度／旋轉 (<span id="lbl-bg-rot">${Math.round(bg.rotationDeg)}°</span>)</label>
+                <input type="range" id="rng-bg-rot" min="0" max="360" step="1" value="${Math.round(bg.rotationDeg)}" />
+              </div>
+              <div class="field">
+                <label>背景大小／縮放 (<span id="lbl-bg-scale">${Number(bg.scale).toFixed(2)}x</span>)</label>
+                <input type="range" id="rng-bg-scale" min="0.25" max="3.0" step="0.05" value="${Number(bg.scale).toFixed(2)}" />
+              </div>
+              <div class="field">
+                <label>垂直高度偏移 (<span id="lbl-bg-y">${Number(bg.offsetY).toFixed(1)}</span>)</label>
+                <input type="range" id="rng-bg-y" min="-12" max="12" step="0.2" value="${Number(bg.offsetY).toFixed(1)}" />
+              </div>
+              <div class="field">
+                <label>背景光照／亮度 (<span id="lbl-bg-lit">${Math.round(Number(bg.lighting) * 100)}%</span>)</label>
+                <input type="range" id="rng-bg-lit" min="0.2" max="2.2" step="0.05" value="${Number(bg.lighting).toFixed(2)}" />
+              </div>
+              <div class="field" style="grid-column: 1 / -1;">
+                <label>景深虛化 Bokeh (<span id="lbl-bg-blur">${Math.round(bg.blur)} px</span>)</label>
+                <input type="range" id="rng-bg-blur" min="0" max="20" step="1" value="${Math.round(bg.blur)}" />
+              </div>
+            </div>
+            <div class="field" style="margin-top:6px;">
+              <label>場景氛圍光色溫</label>
+              <div class="bg-tint-row">
+                ${Object.entries(BG_TINT_PRESETS).map(([tid, info]) => {
+                  const hexCss = "#" + info.hex.toString(16).padStart(6, "0");
+                  return `<button type="button" class="bg-tint-chip ${bg.tint === tid ? "active" : ""}" data-bg-tint="${tid}"><span class="bg-tint-dot" style="background:${hexCss};"></span>${_esc(info.label)}</button>`;
+                }).join("")}
+              </div>
+            </div>
+          </div>
+        ` : ""}
+      </div>
+    `;
+  }
+
+  _bindBackgroundSectionEvents() {
+    this.bodyEl.querySelectorAll("[data-bg-preset]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const pid = btn.dataset.bgPreset;
+        try {
+          await this.app.stage.applyBackgroundPreset(pid);
+          this.app.showToast(pid === "none" ? "已切換為純色／透明背景" : "已套用 360° 實景背景", "success");
+          this.renderTab();
+        } catch (err) {
+          this.app.showToast(`背景套用失敗：${err.message}`, "error");
+        }
+      });
+    });
+
+    const anyBgInput = document.getElementById("inp-any-bg");
+    document.getElementById("btn-import-any-bg")?.addEventListener("click", () => anyBgInput?.click());
+    anyBgInput?.addEventListener("change", async () => {
+      const file = anyBgInput.files?.[0];
+      if (!file) return;
+      try {
+        const res = await this.app.stage.importBackgroundFile(file);
+        this.app.showToast(`已載入${res.label || file.name}`, "success");
+        this.renderTab();
+      } catch (err) {
+        this.app.showToast(err.message, "error");
+      }
+    });
+
+    document.getElementById("btn-reset-bg-adj")?.addEventListener("click", () => {
+      const cur = this.app.stage.getBackgroundState();
+      const preset = BUNDLED_BACKGROUNDS.find((p) => p.id === cur.presetId);
+      this.app.stage.updateBackgroundSettings({
+        rotationDeg: preset?.defaultRotDeg ?? 180,
+        scale: 1.0,
+        offsetY: 0.0,
+        lighting: preset?.defaultLighting ?? 1.0,
+        blur: preset?.defaultBlur ?? 0,
+        tint: "neutral",
+      });
+      this.renderTab();
+    });
+
+    const bindRange = (id, lblId, key, fmt) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.addEventListener("input", () => {
+        const val = Number(el.value);
+        const lbl = document.getElementById(lblId);
+        if (lbl) lbl.textContent = fmt(val);
+        this.app.stage.updateBackgroundSettings({ [key]: val });
+      });
+    };
+    bindRange("rng-bg-rot",   "lbl-bg-rot",   "rotationDeg", (v) => `${Math.round(v)}°`);
+    bindRange("rng-bg-scale", "lbl-bg-scale", "scale",       (v) => `${v.toFixed(2)}x`);
+    bindRange("rng-bg-y",     "lbl-bg-y",     "offsetY",     (v) => v.toFixed(1));
+    bindRange("rng-bg-lit",   "lbl-bg-lit",   "lighting",    (v) => `${Math.round(v * 100)}%`);
+    bindRange("rng-bg-blur",  "lbl-bg-blur",  "blur",        (v) => `${Math.round(v)} px`);
+
+    this.bodyEl.querySelectorAll("[data-bg-tint]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this.app.stage.updateBackgroundSettings({ tint: btn.dataset.bgTint });
+        this.bodyEl.querySelectorAll("[data-bg-tint]").forEach((b) => b.classList.toggle("active", b === btn));
+      });
+    });
+  }
+
   _renderCharacterTab() {
     const c = this.draftConfig;
     const pmxList = this.app.pmxModels || [];
@@ -1115,6 +1256,8 @@ export class SettingsUI {
         </div>
       </div>
 
+      ${this._renderBackgroundSectionHtml()}
+
       <div class="section-card">
         <h4>
           <span class="icon-heading">${icon("music", 15)}桌面 VMD 舞蹈表演（支援直接拖放 .vmd ＋ 配樂至視窗）</span>
@@ -1197,6 +1340,7 @@ export class SettingsUI {
       </div>
     `;
     this._wireBindings();
+    this._bindBackgroundSectionEvents();
 
     this.bodyEl.querySelectorAll("[data-preview-emotion]").forEach((btn) => {
       btn.addEventListener("click", () => {

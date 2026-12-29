@@ -1422,6 +1422,16 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
             mime = "text/css; charset=utf-8"
         elif target.suffix.lower() == ".wasm":
             mime = "application/wasm"
+        elif target.suffix.lower() == ".webp":
+            mime = "image/webp"
+        elif target.suffix.lower() == ".glb":
+            mime = "model/gltf-binary"
+        elif target.suffix.lower() == ".gltf":
+            mime = "model/gltf+json"
+        elif target.suffix.lower() == ".mp4":
+            mime = "video/mp4"
+        elif target.suffix.lower() == ".webm":
+            mime = "video/webm"
         headers = {"Cache-Control": "no-store"} if target.suffix.lower() in (".js", ".css", ".html") else {}
         return FileResponse(str(target), media_type=mime or "application/octet-stream", headers=headers)
 

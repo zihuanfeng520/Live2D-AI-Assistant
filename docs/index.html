@@ -21,7 +21,7 @@
 
     <!-- Hidden File Inputs (pure local memory loading, never uploaded) -->
     <input id="input-model-files" type="file" accept=".zip,.pmx,.pmd,.vrm,.glb,.gltf,.vmd,.mp3,.wav,.ogg" multiple hidden />
-    <input id="input-scene-file" type="file" accept=".glb,.gltf" hidden />
+    <input id="input-scene-file" type="file" accept=".glb,.gltf,.hdr,.png,.jpg,.jpeg,.webp,.mp4,.webm" hidden />
     <input id="input-model-folder" type="file" webkitdirectory directory multiple hidden />
     <input id="input-vision-file" type="file" accept="image/*" hidden />
     <input id="input-backup-file" type="file" accept="application/json,.json" hidden />
@@ -377,13 +377,50 @@
             </div>
 
             <div class="sub-card">
-              <h3 class="card-heading"><span data-icon="layers" data-size="15"></span>本機 3D 模型與 Blender 場景載入（PMX / VRM / GLB・零上傳）</h3>
-              <p class="muted-note">支援 <code>.pmx</code>/<code>.zip</code>、Blender 匯出的 <code>.glb/.gltf</code>（人物或 3D 房間背景）與 <code>.vrm</code>（內建 21 種動作骨架對應與物理晃動），純瀏覽器本機解析不傳雲端。</p>
+              <h3 class="card-heading"><span data-icon="monitor" data-size="15"></span>舞台背景與實景燈光（360° 全景 / 3D 房間 / 圖片 / 影片）</h3>
+              <p class="muted-note">內建 5 款 Poly Haven CC0 高人氣 360° 實景，亦可自由匯入 <code>.glb/.gltf</code> 3D 場景、<code>.hdr</code> HDRI、圖片或 <code>.mp4/.webm</code> 動態影片，並即時微調角度、大小與光照。</p>
+              <div id="web-bg-preset-grid" class="bg-preset-grid"></div>
+              <div class="action-row wrap" style="margin-top:10px;">
+                <button id="btn-pick-scene" type="button" class="btn-primary"><span data-icon="upload" data-size="14"></span>匯入自訂背景 (.glb / .hdr / 圖片 / 影片)</button>
+                <button id="btn-reset-bg-adj" type="button" class="btn-secondary hidden">重設角度與光照</button>
+                <button id="btn-clear-scene" type="button" class="btn-secondary hidden"><span data-icon="trash-2" data-size="14"></span>恢復純色背景</button>
+              </div>
+              <div id="web-bg-controls" class="hidden" style="margin-top:12px;">
+                <div class="form-grid">
+                  <label class="field">
+                    <span>水平角度／旋轉：<strong id="val-bg-rot">180°</strong></span>
+                    <input id="set-bg-rot" type="range" min="0" max="360" step="1" value="180" />
+                  </label>
+                  <label class="field">
+                    <span>背景大小／縮放：<strong id="val-bg-scale">1.00x</strong></span>
+                    <input id="set-bg-scale" type="range" min="0.25" max="3.0" step="0.05" value="1.00" />
+                  </label>
+                  <label class="field">
+                    <span>垂直高度偏移：<strong id="val-bg-y">0.0</strong></span>
+                    <input id="set-bg-y" type="range" min="-12" max="12" step="0.2" value="0" />
+                  </label>
+                  <label class="field">
+                    <span>背景光照／亮度：<strong id="val-bg-lit">100%</strong></span>
+                    <input id="set-bg-lit" type="range" min="0.2" max="2.2" step="0.05" value="1.0" />
+                  </label>
+                  <label class="field" style="grid-column: 1 / -1;">
+                    <span>景深虛化 Bokeh：<strong id="val-bg-blur">0 px</strong></span>
+                    <input id="set-bg-blur" type="range" min="0" max="20" step="1" value="0" />
+                  </label>
+                </div>
+                <div class="field" style="margin-top:6px;">
+                  <span>場景氛圍光色溫</span>
+                  <div id="web-bg-tint-row" class="bg-tint-row"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="sub-card">
+              <h3 class="card-heading"><span data-icon="layers" data-size="15"></span>本機 3D 模型與角色載入（PMX / VRM / GLB・零上傳）</h3>
+              <p class="muted-note">支援 <code>.pmx</code>/<code>.zip</code>、Blender 匯出的 <code>.glb/.gltf</code> 與 <code>.vrm</code>（內建 21 種動作骨架對應與物理晃動），純瀏覽器本機解析不傳雲端。</p>
               <div class="action-row wrap">
                 <button id="btn-pick-folder" type="button" class="btn-primary"><span data-icon="folder-open" data-size="14"></span>選擇 PMX 資料夾</button>
                 <button id="btn-pick-zip" type="button" class="btn-secondary"><span data-icon="upload" data-size="14"></span>選擇 .vrm / .glb / .zip / .vmd</button>
-                <button id="btn-pick-scene" type="button" class="btn-secondary"><span data-icon="monitor" data-size="14"></span>載入 3D 場景背景 (.glb)</button>
-                <button id="btn-clear-scene" type="button" class="btn-secondary hidden"><span data-icon="trash-2" data-size="14"></span>清除 3D 背景</button>
                 <button id="btn-reset-starter" type="button" class="btn-secondary"><span data-icon="rotate-ccw" data-size="14"></span>切回內建 Lumi</button>
               </div>
               <div class="toggle-group">

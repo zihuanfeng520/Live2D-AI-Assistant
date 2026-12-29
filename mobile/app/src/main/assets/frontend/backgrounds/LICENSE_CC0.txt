@@ -1,0 +1,8 @@
+Bundled 360-degree Equirectangular Environments — CC0 1.0 Public Domain
+Source: Poly Haven (https://polyhaven.com/)
+All bundled backgrounds below are released under CC0 (Public Domain):
+- cozy_studio.webp  <- brown_photostudio_02
+- cyber_night.webp  <- shanghai_bund
+- sunset_glow.webp  <- the_sky_is_on_fire
+- photo_stage.webp  <- studio_small_09
+- anime_sky.webp    <- kloofendal_48d_partly_cloudy_puresky

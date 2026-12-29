@@ -7,6 +7,7 @@ import { ANIME_OUTLINE_COLOR, applyTrue2DAnimeMaterials } from "/js/anime_shader
 import { StarterAvatar } from "/js/starter_avatar.js";
 import { loadOpenMotions, buildPMXClipFromOpenMotion, parseVmdBufferToMotionDef } from "/js/open_motion_player.js";
 import { VrmGlbStageExtension } from "/js/vrm_glb_adapter.js";
+import { StageBackgroundManager } from "/js/background_manager.js";
 
 /**
  * Fullscreen composite shader for the MSAA linear-HDR offscreen buffer.
@@ -176,7 +177,9 @@ export class MMDStage {
     this.isStarterMode = false;
     this.isVrmGlbMode = false;
     this.vrmGlb = new VrmGlbStageExtension(this.scene);
+    this.bgManager = new StageBackgroundManager(this.scene, this.vrmGlb, { baseUrlPrefix: "" });
     this._bgBlobUrl = null;
+    this._restoreSavedBackground();
     this.helper = null;
     this.mixer = null;
     this.actions = new Map();
@@ -1360,21 +1363,68 @@ export class MMDStage {
     }
   }
 
-  async loadBackgroundSceneFile(file) {
-    if (!file) return null;
-    if (this._bgBlobUrl) {
-      try { URL.revokeObjectURL(this._bgBlobUrl); } catch {}
+  _restoreSavedBackground() {
+    try {
+      const raw = localStorage.getItem("hanser_bg_state_v1");
+      if (!raw) return;
+      const saved = JSON.parse(raw);
+      if (saved && saved.presetId && saved.presetId !== "none" && saved.presetId !== "custom") {
+        this.bgManager.applyPreset(saved.presetId, saved).catch(() => {});
+      }
+    } catch {}
+  }
+
+  _persistBackgroundState() {
+    try {
+      const st = this.bgManager.getState();
+      if (st.presetId !== "custom") {
+        localStorage.setItem("hanser_bg_state_v1", JSON.stringify(st));
+      }
+    } catch {}
+  }
+
+  async applyBackgroundPreset(presetId, overrides = {}) {
+    const st = await this.bgManager.applyPreset(presetId, overrides);
+    this._persistBackgroundState();
+    this.renderSingleFrame();
+    return st;
+  }
+
+  async importBackgroundFile(file) {
+    const res = await this.bgManager.importFile(file);
+    this.renderSingleFrame();
+    return res;
+  }
+
+  updateBackgroundSettings(patch) {
+    this.bgManager.updateAdjustments(patch);
+    this._persistBackgroundState();
+    this.renderSingleFrame();
+  }
+
+  getBackgroundState() {
+    return this.bgManager.getState();
+  }
+
+  renderSingleFrame() {
+    if (!this._renderPaused) return;
+    this.renderer.setRenderTarget(null);
+    this.renderer.clear(true, true, true);
+    if (this.enableOutline && !this.isStarterMode && !this.isVrmGlbMode) {
+      this.outlineEffect.render(this.scene, this.camera);
+    } else {
+      this.renderer.render(this.scene, this.camera);
     }
-    this._bgBlobUrl = URL.createObjectURL(file);
-    return this.vrmGlb.loadFromUrl(this._bgBlobUrl, { filename: file.name, forceMode: "scene" });
+  }
+
+  async loadBackgroundSceneFile(file) {
+    return this.importBackgroundFile(file);
   }
 
   clearBackgroundScene() {
-    this.vrmGlb.clearBackgroundScene();
-    if (this._bgBlobUrl) {
-      try { URL.revokeObjectURL(this._bgBlobUrl); } catch {}
-      this._bgBlobUrl = null;
-    }
+    this.bgManager.clear();
+    this._persistBackgroundState();
+    this.renderSingleFrame();
   }
 
   _disposeMesh(mesh) {

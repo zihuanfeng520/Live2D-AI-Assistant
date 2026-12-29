@@ -3,6 +3,7 @@ import { applyI18n, initLanguage, setLanguage, setTranslatedText, translateText 
 import { AI_PROVIDERS, PERSONA_PRESETS, WebStorage } from "./web_storage.js";
 import { WebVoiceEngine } from "./web_voice.js";
 import { CAMERA_PRESETS, WebMMDStage } from "./web_stage.js";
+import { BUNDLED_BACKGROUNDS, BG_TINT_PRESETS } from "./background_manager.js";
 import { fetchLocalModels, generateDailyJournal, sendChatMessage } from "./web_ai.js";
 
 const EMOTION_LABELS = {
@@ -345,7 +346,7 @@ async function handleLocalFilesImport(fileList) {
     const res = await stage.loadLocalFiles(files);
     $("model-badge").textContent = stage.activeModelName;
     if (res.type === "scene") {
-      $("btn-clear-scene")?.classList.remove("hidden");
+      renderBackgroundUi();
     }
     if (res.type === "dance" || res.info.includes("播放")) {
       $("dance-banner-title").textContent = `正在播放：${res.name}`;
@@ -448,6 +449,79 @@ function populateBrowserVoices() {
   select.value = storage.config.voiceName || "";
 }
 
+function renderBackgroundUi() {
+  if (!stage) return;
+  const bg = stage.getBackgroundState();
+  const hasBg = Boolean(bg.kind && bg.kind !== "none");
+
+  const grid = $("web-bg-preset-grid");
+  if (grid) {
+    grid.innerHTML = BUNDLED_BACKGROUNDS.map((p) => {
+      const active = bg.presetId === p.id;
+      const thumbSrc = p.thumb ? `.${p.thumb}` : "";
+      return `
+        <button type="button" class="bg-preset-card ${active ? "active" : ""}" data-bg-preset="${p.id}">
+          ${thumbSrc
+            ? `<img class="bg-preset-thumb" src="${thumbSrc}" alt="${p.name}" loading="lazy" />`
+            : `<div class="bg-preset-none-thumb">${icon("eye-off", 20)}</div>`}
+          <div class="bg-preset-meta">
+            <div class="bg-preset-name">${p.name}</div>
+            <div class="bg-preset-sub">${p.subtitle}</div>
+          </div>
+        </button>`;
+    }).join("");
+
+    grid.querySelectorAll("[data-bg-preset]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const pid = btn.dataset.bgPreset;
+        setStatus("thinking", "載入舞台背景...");
+        try {
+          await stage.applyBackgroundPreset(pid);
+          renderBackgroundUi();
+          showToast(pid === "none" ? "已恢復純色背景" : "已套用 360° 實景背景", "success");
+        } catch (err) {
+          showToast(`背景載入失敗：${err?.message || err}`, "error");
+        } finally {
+          setStatus("idle", "待機中");
+        }
+      });
+    });
+  }
+
+  $("btn-reset-bg-adj")?.classList.toggle("hidden", !hasBg);
+  $("btn-clear-scene")?.classList.toggle("hidden", !hasBg);
+  $("web-bg-controls")?.classList.toggle("hidden", !hasBg);
+
+  if (hasBg) {
+    if ($("set-bg-rot")) $("set-bg-rot").value = String(Math.round(bg.rotationDeg));
+    if ($("val-bg-rot")) $("val-bg-rot").textContent = `${Math.round(bg.rotationDeg)}°`;
+    if ($("set-bg-scale")) $("set-bg-scale").value = Number(bg.scale).toFixed(2);
+    if ($("val-bg-scale")) $("val-bg-scale").textContent = `${Number(bg.scale).toFixed(2)}x`;
+    if ($("set-bg-y")) $("set-bg-y").value = Number(bg.offsetY).toFixed(1);
+    if ($("val-bg-y")) $("val-bg-y").textContent = Number(bg.offsetY).toFixed(1);
+    if ($("set-bg-lit")) $("set-bg-lit").value = Number(bg.lighting).toFixed(2);
+    if ($("val-bg-lit")) $("val-bg-lit").textContent = `${Math.round(Number(bg.lighting) * 100)}%`;
+    if ($("set-bg-blur")) $("set-bg-blur").value = String(Math.round(bg.blur));
+    if ($("val-bg-blur")) $("val-bg-blur").textContent = `${Math.round(bg.blur)} px`;
+
+    const tintRow = $("web-bg-tint-row");
+    if (tintRow) {
+      tintRow.innerHTML = Object.entries(BG_TINT_PRESETS)
+        .map(([tid, info]) => {
+          const hexCss = "#" + info.hex.toString(16).padStart(6, "0");
+          return `<button type="button" class="bg-tint-chip ${bg.tint === tid ? "active" : ""}" data-bg-tint="${tid}"><span class="bg-tint-dot" style="background:${hexCss};"></span>${info.label}</button>`;
+        })
+        .join("");
+      tintRow.querySelectorAll("[data-bg-tint]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          stage.updateBackgroundSettings({ tint: btn.dataset.bgTint });
+          tintRow.querySelectorAll("[data-bg-tint]").forEach((b) => b.classList.toggle("active", b === btn));
+        });
+      });
+    }
+  }
+}
+
 function syncSettingsUiFromConfig() {
   const c = storage.config;
   $("set-provider").value = c.provider;
@@ -477,6 +551,7 @@ function syncSettingsUiFromConfig() {
   $("set-char-name").value = c.charName || "Lumi";
   $("set-system-prompt").value = c.systemPrompt || PERSONA_PRESETS.lively.prompt;
 
+  renderBackgroundUi();
   renderMemories();
 }
 
@@ -550,27 +625,54 @@ function bindEvents() {
   $("btn-pick-folder").addEventListener("click", () => $("input-model-folder").click());
   $("btn-pick-zip").addEventListener("click", () => $("input-model-files").click());
   $("btn-pick-scene")?.addEventListener("click", () => $("input-scene-file")?.click());
+  $("btn-reset-bg-adj")?.addEventListener("click", () => {
+    const cur = stage.getBackgroundState();
+    const preset = BUNDLED_BACKGROUNDS.find((p) => p.id === cur.presetId);
+    stage.updateBackgroundSettings({
+      rotationDeg: preset?.defaultRotDeg ?? 180,
+      scale: 1.0,
+      offsetY: 0.0,
+      lighting: preset?.defaultLighting ?? 1.0,
+      blur: preset?.defaultBlur ?? 0,
+      tint: "neutral",
+    });
+    renderBackgroundUi();
+    showToast("已重設背景角度與光照");
+  });
   $("btn-clear-scene")?.addEventListener("click", () => {
     stage.clearBackgroundScene();
-    $("btn-clear-scene")?.classList.add("hidden");
-    showToast("已清除 3D 場景背景");
+    renderBackgroundUi();
+    showToast("已恢復純色背景");
   });
   $("input-scene-file")?.addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
-    setStatus("thinking", "載入 Blender 3D 場景...");
+    setStatus("thinking", "載入自訂舞台背景...");
     try {
       const res = await stage.loadBackgroundSceneFile(file);
-      $("btn-clear-scene")?.classList.remove("hidden");
-      $("settings-modal").classList.remove("open");
+      renderBackgroundUi();
       showToast(res.info, "success");
     } catch (err) {
-      showToast(`3D 場景載入失敗：${err?.message || err}`, "error");
+      showToast(`背景載入失敗：${err?.message || err}`, "error");
     } finally {
       setStatus("idle", "待機中");
     }
   });
+  const bindWebBgRange = (id, valId, key, fmt) => {
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener("input", () => {
+      const v = Number(el.value);
+      if ($(valId)) $(valId).textContent = fmt(v);
+      stage.updateBackgroundSettings({ [key]: v });
+    });
+  };
+  bindWebBgRange("set-bg-rot",   "val-bg-rot",   "rotationDeg", (v) => `${Math.round(v)}°`);
+  bindWebBgRange("set-bg-scale", "val-bg-scale", "scale",       (v) => `${v.toFixed(2)}x`);
+  bindWebBgRange("set-bg-y",     "val-bg-y",     "offsetY",     (v) => v.toFixed(1));
+  bindWebBgRange("set-bg-lit",   "val-bg-lit",   "lighting",    (v) => `${Math.round(v * 100)}%`);
+  bindWebBgRange("set-bg-blur",  "val-bg-blur",  "blur",        (v) => `${Math.round(v)} px`);
   $("input-model-folder").addEventListener("change", (e) => {
     handleLocalFilesImport(e.target.files);
     e.target.value = "";
@@ -991,6 +1093,7 @@ function init() {
 
   stage = new WebMMDStage($("mmd-canvas"), voice);
   applyStageConfig();
+  renderBackgroundUi();
   updateKeyBadge();
   updateMuteButton();
   bindEvents();

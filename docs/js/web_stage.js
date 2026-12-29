@@ -8,6 +8,7 @@ import { StarterAvatar } from "./starter_avatar.js";
 import { loadOpenMotions, buildPMXClipFromOpenMotion, parseVmdBufferToMotionDef } from "./open_motion_player.js";
 import { extractZipEntries } from "./zip_reader.js";
 import { VrmGlbStageExtension } from "./vrm_glb_adapter.js";
+import { StageBackgroundManager } from "./background_manager.js";
 
 const EMOTION_MORPH_PRESETS = {
   neutral: {},
@@ -127,8 +128,10 @@ export class WebMMDStage {
       dracoPath: "./vendor/three/examples/jsm/libs/draco/gltf/",
       motionsUrl: "./js/open_motions.json",
     });
+    this.bgManager = new StageBackgroundManager(this.scene, this.vrmGlb, { baseUrlPrefix: "." });
     this._bgBlobUrl = null;
     this._charBlobUrl = null;
+    this._restoreSavedBackground();
 
     // PMX runtime state
     this.mesh = null;
@@ -338,22 +341,54 @@ export class WebMMDStage {
     this.applyCameraPreset("full");
   }
 
+  _restoreSavedBackground() {
+    try {
+      const raw = localStorage.getItem("hanser_bg_state_v1");
+      if (!raw) return;
+      const saved = JSON.parse(raw);
+      if (saved && saved.presetId && saved.presetId !== "none" && saved.presetId !== "custom") {
+        this.bgManager.applyPreset(saved.presetId, saved).catch(() => {});
+      }
+    } catch {}
+  }
+
+  _persistBackgroundState() {
+    try {
+      const st = this.bgManager.getState();
+      if (st.presetId !== "custom") {
+        localStorage.setItem("hanser_bg_state_v1", JSON.stringify(st));
+      }
+    } catch {}
+  }
+
+  async applyBackgroundPreset(presetId, overrides = {}) {
+    const st = await this.bgManager.applyPreset(presetId, overrides);
+    this._persistBackgroundState();
+    return st;
+  }
+
+  async importBackgroundFile(file) {
+    return this.bgManager.importFile(file);
+  }
+
+  updateBackgroundSettings(patch) {
+    this.bgManager.updateAdjustments(patch);
+    this._persistBackgroundState();
+  }
+
+  getBackgroundState() {
+    return this.bgManager.getState();
+  }
+
   async loadBackgroundSceneFile(file) {
-    if (!file) throw new Error("未選擇 3D 場景檔案");
-    if (this._bgBlobUrl) {
-      try { URL.revokeObjectURL(this._bgBlobUrl); } catch {}
-    }
-    this._bgBlobUrl = URL.createObjectURL(file);
-    const res = await this.vrmGlb.loadFromUrl(this._bgBlobUrl, { filename: file.name, forceMode: "scene" });
-    return { type: "scene", name: res.name, info: `已載入 Blender 3D 場景背景：${file.name}` };
+    if (!file) throw new Error("未選擇背景檔案");
+    const res = await this.bgManager.importFile(file);
+    return { type: "scene", name: res.name, info: `已載入背景：${res.label || file.name}` };
   }
 
   clearBackgroundScene() {
-    this.vrmGlb.clearBackgroundScene();
-    if (this._bgBlobUrl) {
-      try { URL.revokeObjectURL(this._bgBlobUrl); } catch {}
-      this._bgBlobUrl = null;
-    }
+    this.bgManager.clear();
+    this._persistBackgroundState();
   }
 
   _disposePMX() {
@@ -432,11 +467,24 @@ export class WebMMDStage {
       return l.endsWith(".pmx") || l.endsWith(".pmd");
     });
     const vrmGlbEntries = entries.filter((e) => /\.(vrm|glb|gltf)$/i.test(e.name));
+    const bgMediaEntries = entries.filter((e) => /\.(hdr|mp4|webm)$/i.test(e.name));
 
     const vmdEntries = entries.filter((e) => e.name.toLowerCase().endsWith(".vmd"));
     const audioEntries = entries.filter((e) => /\.(mp3|wav|ogg|m4a)$/i.test(e.name));
     if (vmdEntries.length) vmdEntry = vmdEntries[0];
     if (audioEntries.length) audioFile = audioEntries[0];
+
+    // If user dropped an HDRI panorama or looping MP4/WebM video -> apply directly as stage background!
+    if (!pmxEntries.length && !vrmGlbEntries.length && bgMediaEntries.length) {
+      const bgEntry = bgMediaEntries[0];
+      const fileObj = bgEntry.blob instanceof File ? bgEntry.blob : new File([bgEntry.blob], bgEntry.name);
+      const res = await this.bgManager.importFile(fileObj);
+      return {
+        type: "scene",
+        name: res.name || bgEntry.name,
+        info: `已載入舞台背景：${res.label || bgEntry.name}`,
+      };
+    }
 
     // If user dropped a VRM or Blender GLB/GLTF file -> load as character OR 3D background scene!
     if (!pmxEntries.length && vrmGlbEntries.length) {
@@ -447,6 +495,21 @@ export class WebMMDStage {
       if (res.kind === "glb_scene") {
         if (this._bgBlobUrl) { try { URL.revokeObjectURL(this._bgBlobUrl); } catch {} }
         this._bgBlobUrl = blobUrl;
+        this.bgManager._clearDome();
+        this.bgManager._clearDomMedia();
+        this.bgManager.state = {
+          ...this.bgManager.state,
+          presetId: "custom",
+          kind: "glb_scene",
+          customName: mainAsset.name.replace(/\.[^.]+$/, ""),
+          rotationDeg: 0,
+          scale: 1.0,
+          offsetY: 0.0,
+          lighting: 1.0,
+          blur: 0,
+        };
+        this.bgManager.updateAdjustments(this.bgManager.state);
+        this.bgManager._syncVisibility();
         return {
           type: "scene",
           name: res.name,

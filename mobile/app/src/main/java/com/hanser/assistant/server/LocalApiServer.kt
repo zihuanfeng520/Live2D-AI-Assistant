@@ -1176,7 +1176,13 @@ class LocalApiServer(
         "svg" -> ContentType.Image.SVG
         "png" -> ContentType.Image.PNG
         "jpg", "jpeg" -> ContentType.Image.JPEG
+        "webp" -> ContentType("image", "webp")
         "bmp" -> ContentType("image", "bmp")
+        "wasm" -> ContentType("application", "wasm")
+        "glb" -> ContentType("model", "gltf-binary")
+        "gltf" -> ContentType("model", "gltf+json")
+        "mp4" -> ContentType("video", "mp4")
+        "webm" -> ContentType("video", "webm")
         "wav" -> ContentType("audio", "wav")
         "mp3" -> ContentType("audio", "mpeg")
         "ogg" -> ContentType("audio", "ogg")

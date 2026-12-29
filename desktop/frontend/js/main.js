@@ -304,6 +304,7 @@ class HanserApp {
     document.getElementById("lock-badge").classList.toggle("hidden", !isDesktopMode);
     document.getElementById("btn-desktop-mode").classList.toggle("active", Boolean(isDesktopMode));
     this.stage.setControlsEnabled(!isDesktopMode);
+    this.stage.bgManager?.setTransparentDesktopMode(Boolean(isDesktopMode));
     this.bridge.syncNow();
   }
 
