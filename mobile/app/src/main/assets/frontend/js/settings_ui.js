@@ -950,20 +950,21 @@ export class SettingsUI {
   }
 
   _renderBackgroundSectionHtml() {
-    const bg = this.app.stage?.getBackgroundState ? this.app.stage.getBackgroundState() : { presetId: "none", kind: "none", rotationDeg: 180, scale: 1.0, offsetY: 0, lighting: 1.0, blur: 0, tint: "neutral" };
+    const bg = this.app.stage?.getBackgroundState ? this.app.stage.getBackgroundState() : { presetId: "none", kind: "none", rotationDeg: 0, scale: 1.0, offsetX: 0, offsetY: 0, offsetZ: 0, lighting: 1.0, blur: 0, tint: "neutral" };
     const hasBg = bg.kind && bg.kind !== "none";
+    const is3DStage = bg.kind === "glb_stage" || bg.kind === "pmx_stage" || bg.kind === "x_stage";
     return `
       <div class="section-card">
         <h4>
-          <span class="icon-heading">${icon("monitor", 15)}舞台背景與實景燈光（360° 全景 / 3D 場景 / 圖片 / 影片）</span>
+          <span class="icon-heading">${icon("monitor", 15)}3D 舞台場景（MMD .pmx / .x / .zip / Blender .glb）</span>
           <div class="chip-group">
-            <button type="button" id="btn-import-any-bg" class="btn-secondary btn-with-icon">${icon("upload", 13)}匯入自訂背景</button>
-            ${hasBg ? `<button type="button" id="btn-reset-bg-adj" class="btn-secondary mini-btn">重設參數</button>` : ""}
+            <button type="button" id="btn-import-any-bg" class="btn-secondary btn-with-icon">${icon("upload", 13)}匯入 3D 舞台 (.pmx/.x/.zip/.glb)</button>
+            ${hasBg ? `<button type="button" id="btn-reset-bg-adj" class="btn-secondary mini-btn">重設位置與光照</button>` : ""}
           </div>
         </h4>
-        <input type="file" id="inp-any-bg" accept=".glb,.gltf,.hdr,.png,.jpg,.jpeg,.webp,.mp4,.webm" class="hidden" />
+        <input type="file" id="inp-any-bg" accept=".pmx,.pmd,.x,.zip,.glb,.gltf,.hdr,.png,.jpg,.jpeg,.webp,.mp4,.webm" multiple class="hidden" />
         <div class="resource-desc">
-          內建 5 款 Poly Haven CC0 高人氣 360° 實景，亦可自行匯入 <code>.glb/.gltf</code> 3D 房間、<code>.hdr</code> 全景、圖片或 <code>.mp4/.webm</code> 動態影片。
+          預設維持純色背景，亦可一鍵切換 4 款開源 3D 動畫舞台（Three.js CC-BY 4.0），或匯入你的 <strong>MMD 舞台 <code>.pmx / .pmd / .x / .zip</code></strong>（含貼圖）與 <strong>Blender <code>.glb / .gltf</code></strong>。
         </div>
         <div class="bg-preset-grid">
           ${BUNDLED_BACKGROUNDS.map((p) => {
@@ -983,7 +984,7 @@ export class SettingsUI {
         ${hasBg ? `
           <div class="provider-box" style="margin-top:12px;">
             <div class="provider-box-head">
-              <strong>目前背景微調：${_esc(bg.customName || bg.presetId)}</strong>
+              <strong>目前舞台微調：${_esc(bg.customName || bg.presetId)}</strong>
               <span class="pill-badge accent">${_esc(bg.kind.toUpperCase())}</span>
             </div>
             <div class="form-grid">
@@ -992,21 +993,31 @@ export class SettingsUI {
                 <input type="range" id="rng-bg-rot" min="0" max="360" step="1" value="${Math.round(bg.rotationDeg)}" />
               </div>
               <div class="field">
-                <label>背景大小／縮放 (<span id="lbl-bg-scale">${Number(bg.scale).toFixed(2)}x</span>)</label>
+                <label>舞台大小／縮放 (<span id="lbl-bg-scale">${Number(bg.scale).toFixed(2)}x</span>)</label>
                 <input type="range" id="rng-bg-scale" min="0.25" max="3.0" step="0.05" value="${Number(bg.scale).toFixed(2)}" />
               </div>
               <div class="field">
-                <label>垂直高度偏移 (<span id="lbl-bg-y">${Number(bg.offsetY).toFixed(1)}</span>)</label>
-                <input type="range" id="rng-bg-y" min="-12" max="12" step="0.2" value="${Number(bg.offsetY).toFixed(1)}" />
+                <label>前後距離 Z (<span id="lbl-bg-z">${Number(bg.offsetZ || 0).toFixed(1)}</span>)</label>
+                <input type="range" id="rng-bg-z" min="-90" max="40" step="0.5" value="${Number(bg.offsetZ || 0).toFixed(1)}" />
               </div>
               <div class="field">
-                <label>背景光照／亮度 (<span id="lbl-bg-lit">${Math.round(Number(bg.lighting) * 100)}%</span>)</label>
+                <label>左右偏移 X (<span id="lbl-bg-x">${Number(bg.offsetX || 0).toFixed(1)}</span>)</label>
+                <input type="range" id="rng-bg-x" min="-40" max="40" step="0.5" value="${Number(bg.offsetX || 0).toFixed(1)}" />
+              </div>
+              <div class="field">
+                <label>垂直高度 Y (<span id="lbl-bg-y">${Number(bg.offsetY || 0).toFixed(1)}</span>)</label>
+                <input type="range" id="rng-bg-y" min="-20" max="20" step="0.2" value="${Number(bg.offsetY || 0).toFixed(1)}" />
+              </div>
+              <div class="field">
+                <label>舞台光照／亮度 (<span id="lbl-bg-lit">${Math.round(Number(bg.lighting) * 100)}%</span>)</label>
                 <input type="range" id="rng-bg-lit" min="0.2" max="2.2" step="0.05" value="${Number(bg.lighting).toFixed(2)}" />
               </div>
-              <div class="field" style="grid-column: 1 / -1;">
-                <label>景深虛化 Bokeh (<span id="lbl-bg-blur">${Math.round(bg.blur)} px</span>)</label>
-                <input type="range" id="rng-bg-blur" min="0" max="20" step="1" value="${Math.round(bg.blur)}" />
-              </div>
+              ${!is3DStage ? `
+                <div class="field" style="grid-column: 1 / -1;">
+                  <label>景深虛化 Bokeh (<span id="lbl-bg-blur">${Math.round(bg.blur)} px</span>)</label>
+                  <input type="range" id="rng-bg-blur" min="0" max="20" step="1" value="${Math.round(bg.blur)}" />
+                </div>
+              ` : ""}
             </div>
             <div class="field" style="margin-top:6px;">
               <label>場景氛圍光色溫</label>
@@ -1029,10 +1040,10 @@ export class SettingsUI {
         const pid = btn.dataset.bgPreset;
         try {
           await this.app.stage.applyBackgroundPreset(pid);
-          this.app.showToast(pid === "none" ? "已切換為純色／透明背景" : "已套用 360° 實景背景", "success");
+          this.app.showToast(pid === "none" ? "已切換回純色背景" : "已套用 3D 舞台場景", "success");
           this.renderTab();
         } catch (err) {
-          this.app.showToast(`背景套用失敗：${err.message}`, "error");
+          this.app.showToast(`3D 舞台載入失敗：${err.message}`, "error");
         }
       });
     });
@@ -1040,11 +1051,11 @@ export class SettingsUI {
     const anyBgInput = document.getElementById("inp-any-bg");
     document.getElementById("btn-import-any-bg")?.addEventListener("click", () => anyBgInput?.click());
     anyBgInput?.addEventListener("change", async () => {
-      const file = anyBgInput.files?.[0];
-      if (!file) return;
+      const files = anyBgInput.files;
+      if (!files || !files.length) return;
       try {
-        const res = await this.app.stage.importBackgroundFile(file);
-        this.app.showToast(`已載入${res.label || file.name}`, "success");
+        const res = await this.app.stage.importBackgroundFile(files);
+        this.app.showToast(`已載入${res.label || files[0].name}`, "success");
         this.renderTab();
       } catch (err) {
         this.app.showToast(err.message, "error");
@@ -1055,11 +1066,13 @@ export class SettingsUI {
       const cur = this.app.stage.getBackgroundState();
       const preset = BUNDLED_BACKGROUNDS.find((p) => p.id === cur.presetId);
       this.app.stage.updateBackgroundSettings({
-        rotationDeg: preset?.defaultRotDeg ?? 180,
-        scale: 1.0,
-        offsetY: 0.0,
+        rotationDeg: preset?.defaultRotDeg ?? 0,
+        scale: preset?.defaultScale ?? 1.0,
+        offsetX: preset?.defaultX ?? 0.0,
+        offsetY: preset?.defaultY ?? 0.0,
+        offsetZ: preset?.defaultZ ?? 0.0,
         lighting: preset?.defaultLighting ?? 1.0,
-        blur: preset?.defaultBlur ?? 0,
+        blur: 0,
         tint: "neutral",
       });
       this.renderTab();
@@ -1077,6 +1090,8 @@ export class SettingsUI {
     };
     bindRange("rng-bg-rot",   "lbl-bg-rot",   "rotationDeg", (v) => `${Math.round(v)}°`);
     bindRange("rng-bg-scale", "lbl-bg-scale", "scale",       (v) => `${v.toFixed(2)}x`);
+    bindRange("rng-bg-z",     "lbl-bg-z",     "offsetZ",     (v) => v.toFixed(1));
+    bindRange("rng-bg-x",     "lbl-bg-x",     "offsetX",     (v) => v.toFixed(1));
     bindRange("rng-bg-y",     "lbl-bg-y",     "offsetY",     (v) => v.toFixed(1));
     bindRange("rng-bg-lit",   "lbl-bg-lit",   "lighting",    (v) => `${Math.round(v * 100)}%`);
     bindRange("rng-bg-blur",  "lbl-bg-blur",  "blur",        (v) => `${Math.round(v)} px`);

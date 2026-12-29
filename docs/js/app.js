@@ -474,13 +474,13 @@ function renderBackgroundUi() {
     grid.querySelectorAll("[data-bg-preset]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const pid = btn.dataset.bgPreset;
-        setStatus("thinking", "載入舞台背景...");
+        setStatus("thinking", "載入 3D 舞台...");
         try {
           await stage.applyBackgroundPreset(pid);
           renderBackgroundUi();
-          showToast(pid === "none" ? "已恢復純色背景" : "已套用 360° 實景背景", "success");
+          showToast(pid === "none" ? "已恢復純色背景" : "已套用 3D 舞台場景", "success");
         } catch (err) {
-          showToast(`背景載入失敗：${err?.message || err}`, "error");
+          showToast(`3D 舞台載入失敗：${err?.message || err}`, "error");
         } finally {
           setStatus("idle", "待機中");
         }
@@ -497,12 +497,14 @@ function renderBackgroundUi() {
     if ($("val-bg-rot")) $("val-bg-rot").textContent = `${Math.round(bg.rotationDeg)}°`;
     if ($("set-bg-scale")) $("set-bg-scale").value = Number(bg.scale).toFixed(2);
     if ($("val-bg-scale")) $("val-bg-scale").textContent = `${Number(bg.scale).toFixed(2)}x`;
-    if ($("set-bg-y")) $("set-bg-y").value = Number(bg.offsetY).toFixed(1);
-    if ($("val-bg-y")) $("val-bg-y").textContent = Number(bg.offsetY).toFixed(1);
+    if ($("set-bg-z")) $("set-bg-z").value = Number(bg.offsetZ || 0).toFixed(1);
+    if ($("val-bg-z")) $("val-bg-z").textContent = Number(bg.offsetZ || 0).toFixed(1);
+    if ($("set-bg-x")) $("set-bg-x").value = Number(bg.offsetX || 0).toFixed(1);
+    if ($("val-bg-x")) $("val-bg-x").textContent = Number(bg.offsetX || 0).toFixed(1);
+    if ($("set-bg-y")) $("set-bg-y").value = Number(bg.offsetY || 0).toFixed(1);
+    if ($("val-bg-y")) $("val-bg-y").textContent = Number(bg.offsetY || 0).toFixed(1);
     if ($("set-bg-lit")) $("set-bg-lit").value = Number(bg.lighting).toFixed(2);
     if ($("val-bg-lit")) $("val-bg-lit").textContent = `${Math.round(Number(bg.lighting) * 100)}%`;
-    if ($("set-bg-blur")) $("set-bg-blur").value = String(Math.round(bg.blur));
-    if ($("val-bg-blur")) $("val-bg-blur").textContent = `${Math.round(bg.blur)} px`;
 
     const tintRow = $("web-bg-tint-row");
     if (tintRow) {
@@ -629,15 +631,17 @@ function bindEvents() {
     const cur = stage.getBackgroundState();
     const preset = BUNDLED_BACKGROUNDS.find((p) => p.id === cur.presetId);
     stage.updateBackgroundSettings({
-      rotationDeg: preset?.defaultRotDeg ?? 180,
-      scale: 1.0,
-      offsetY: 0.0,
+      rotationDeg: preset?.defaultRotDeg ?? 0,
+      scale: preset?.defaultScale ?? 1.0,
+      offsetX: preset?.defaultX ?? 0.0,
+      offsetY: preset?.defaultY ?? 0.0,
+      offsetZ: preset?.defaultZ ?? 0.0,
       lighting: preset?.defaultLighting ?? 1.0,
-      blur: preset?.defaultBlur ?? 0,
+      blur: 0,
       tint: "neutral",
     });
     renderBackgroundUi();
-    showToast("已重設背景角度與光照");
+    showToast("已重設 3D 舞台位置與光照");
   });
   $("btn-clear-scene")?.addEventListener("click", () => {
     stage.clearBackgroundScene();
@@ -645,16 +649,16 @@ function bindEvents() {
     showToast("已恢復純色背景");
   });
   $("input-scene-file")?.addEventListener("change", async (e) => {
-    const file = e.target.files?.[0];
+    const files = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = "";
-    if (!file) return;
-    setStatus("thinking", "載入自訂舞台背景...");
+    if (!files.length) return;
+    setStatus("thinking", "載入 3D 舞台...");
     try {
-      const res = await stage.loadBackgroundSceneFile(file);
+      const res = await stage.loadBackgroundSceneFile(files);
       renderBackgroundUi();
       showToast(res.info, "success");
     } catch (err) {
-      showToast(`背景載入失敗：${err?.message || err}`, "error");
+      showToast(`舞台載入失敗：${err?.message || err}`, "error");
     } finally {
       setStatus("idle", "待機中");
     }
@@ -670,9 +674,10 @@ function bindEvents() {
   };
   bindWebBgRange("set-bg-rot",   "val-bg-rot",   "rotationDeg", (v) => `${Math.round(v)}°`);
   bindWebBgRange("set-bg-scale", "val-bg-scale", "scale",       (v) => `${v.toFixed(2)}x`);
+  bindWebBgRange("set-bg-z",     "val-bg-z",     "offsetZ",     (v) => v.toFixed(1));
+  bindWebBgRange("set-bg-x",     "val-bg-x",     "offsetX",     (v) => v.toFixed(1));
   bindWebBgRange("set-bg-y",     "val-bg-y",     "offsetY",     (v) => v.toFixed(1));
   bindWebBgRange("set-bg-lit",   "val-bg-lit",   "lighting",    (v) => `${Math.round(v * 100)}%`);
-  bindWebBgRange("set-bg-blur",  "val-bg-blur",  "blur",        (v) => `${Math.round(v)} px`);
   $("input-model-folder").addEventListener("change", (e) => {
     handleLocalFilesImport(e.target.files);
     e.target.value = "";

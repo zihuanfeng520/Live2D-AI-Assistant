@@ -136,7 +136,7 @@ export class MMDStage {
     this.audioEngine = audioEngine;
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(35, 1, 0.5, 500);
+    this.camera = new THREE.PerspectiveCamera(35, 1, 0.5, 1000);
     this.camera.position.set(0, 10.2, 37.5);
 
     this.renderer = new THREE.WebGLRenderer({
@@ -1246,6 +1246,7 @@ export class MMDStage {
     const delta = Math.min(this._clock.getDelta(), 0.05);
     this._updateCameraTransition();
     this.controls.update();
+    this.bgManager?.update(delta);
 
     if (this.isStarterMode && this.starterAvatar) {
       // Update auto-blink, gaze, and real-time voice lip-sync on the original 3D Starter Avatar

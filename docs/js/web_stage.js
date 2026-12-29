@@ -84,7 +84,7 @@ export class WebMMDStage {
     this.voiceEngine = voiceEngine;
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(35, 1, 0.4, 500);
+    this.camera = new THREE.PerspectiveCamera(35, 1, 0.4, 1000);
     this.camera.position.set(0, 10.2, 34.5);
 
     this.renderer = new THREE.WebGLRenderer({
@@ -380,10 +380,10 @@ export class WebMMDStage {
     return this.bgManager.getState();
   }
 
-  async loadBackgroundSceneFile(file) {
-    if (!file) throw new Error("未選擇背景檔案");
-    const res = await this.bgManager.importFile(file);
-    return { type: "scene", name: res.name, info: `已載入背景：${res.label || file.name}` };
+  async loadBackgroundSceneFile(fileOrList) {
+    if (!fileOrList) throw new Error("未選擇舞台檔案");
+    const res = await this.bgManager.importFile(fileOrList);
+    return { type: "scene", name: res.name, info: `已載入${res.label || res.name}` };
   }
 
   clearBackgroundScene() {
@@ -467,12 +467,23 @@ export class WebMMDStage {
       return l.endsWith(".pmx") || l.endsWith(".pmd");
     });
     const vrmGlbEntries = entries.filter((e) => /\.(vrm|glb|gltf)$/i.test(e.name));
+    const xStageEntries = entries.filter((e) => /\.x$/i.test(e.name));
     const bgMediaEntries = entries.filter((e) => /\.(hdr|mp4|webm)$/i.test(e.name));
 
     const vmdEntries = entries.filter((e) => e.name.toLowerCase().endsWith(".vmd"));
     const audioEntries = entries.filter((e) => /\.(mp3|wav|ogg|m4a)$/i.test(e.name));
     if (vmdEntries.length) vmdEntry = vmdEntries[0];
     if (audioEntries.length) audioFile = audioEntries[0];
+
+    // If user dropped a DirectX .x MMD stage (or .zip containing .x) -> load into 3D stage background!
+    if (!pmxEntries.length && !vrmGlbEntries.length && xStageEntries.length) {
+      const res = await this.bgManager.importFile(files);
+      return {
+        type: "scene",
+        name: res.name,
+        info: `已載入${res.label}`,
+      };
+    }
 
     // If user dropped an HDRI panorama or looping MP4/WebM video -> apply directly as stage background!
     if (!pmxEntries.length && !vrmGlbEntries.length && bgMediaEntries.length) {
@@ -493,27 +504,13 @@ export class WebMMDStage {
       const blobUrl = URL.createObjectURL(mainAsset.blob);
       const res = await this.vrmGlb.loadFromUrl(blobUrl, { filename: mainAsset.name, forceMode: "auto" });
       if (res.kind === "glb_scene") {
-        if (this._bgBlobUrl) { try { URL.revokeObjectURL(this._bgBlobUrl); } catch {} }
-        this._bgBlobUrl = blobUrl;
-        this.bgManager._clearDome();
-        this.bgManager._clearDomMedia();
-        this.bgManager.state = {
-          ...this.bgManager.state,
-          presetId: "custom",
-          kind: "glb_scene",
-          customName: mainAsset.name.replace(/\.[^.]+$/, ""),
-          rotationDeg: 0,
-          scale: 1.0,
-          offsetY: 0.0,
-          lighting: 1.0,
-          blur: 0,
-        };
-        this.bgManager.updateAdjustments(this.bgManager.state);
-        this.bgManager._syncVisibility();
+        this.vrmGlb.clearBackgroundScene();
+        try { URL.revokeObjectURL(blobUrl); } catch {}
+        const bgRes = await this.bgManager.importFile(files);
         return {
           type: "scene",
-          name: res.name,
-          info: `已載入 Blender 3D 背景場景：${mainAsset.name}`,
+          name: bgRes.name,
+          info: `已載入${bgRes.label || mainAsset.name}`,
         };
       }
       // Loaded as VRM or GLB Character
@@ -907,6 +904,7 @@ export class WebMMDStage {
 
     this._updateCameraAnim(nowMs);
     this.controls.update();
+    this.bgManager?.update(dt);
 
     // Cursor gaze vs autonomous idle gaze shift
     const cursorFresh = this.lookAtCursor && (nowMs - this._lastCursorMs < 4000);

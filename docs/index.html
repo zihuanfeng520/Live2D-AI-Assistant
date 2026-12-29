@@ -21,7 +21,7 @@
 
     <!-- Hidden File Inputs (pure local memory loading, never uploaded) -->
     <input id="input-model-files" type="file" accept=".zip,.pmx,.pmd,.vrm,.glb,.gltf,.vmd,.mp3,.wav,.ogg" multiple hidden />
-    <input id="input-scene-file" type="file" accept=".glb,.gltf,.hdr,.png,.jpg,.jpeg,.webp,.mp4,.webm" hidden />
+    <input id="input-scene-file" type="file" accept=".pmx,.pmd,.x,.zip,.glb,.gltf,.hdr,.png,.jpg,.jpeg,.webp,.mp4,.webm" multiple hidden />
     <input id="input-model-folder" type="file" webkitdirectory directory multiple hidden />
     <input id="input-vision-file" type="file" accept="image/*" hidden />
     <input id="input-backup-file" type="file" accept="application/json,.json" hidden />
@@ -377,35 +377,39 @@
             </div>
 
             <div class="sub-card">
-              <h3 class="card-heading"><span data-icon="monitor" data-size="15"></span>舞台背景與實景燈光（360° 全景 / 3D 房間 / 圖片 / 影片）</h3>
-              <p class="muted-note">內建 5 款 Poly Haven CC0 高人氣 360° 實景，亦可自由匯入 <code>.glb/.gltf</code> 3D 場景、<code>.hdr</code> HDRI、圖片或 <code>.mp4/.webm</code> 動態影片，並即時微調角度、大小與光照。</p>
+              <h3 class="card-heading"><span data-icon="monitor" data-size="15"></span>3D 舞台場景（MMD .pmx / .x / .zip / Blender .glb）</h3>
+              <p class="muted-note">預設維持純色背景，亦可一鍵切換 4 款開源 3D 動畫舞台（Three.js CC-BY 4.0），或自由匯入 <strong>MMD 舞台 <code>.pmx / .pmd / .x / .zip</code></strong>（含貼圖）與 <strong>Blender <code>.glb / .gltf</code></strong>，並即時微調角度、大小、位置與光照。</p>
               <div id="web-bg-preset-grid" class="bg-preset-grid"></div>
               <div class="action-row wrap" style="margin-top:10px;">
-                <button id="btn-pick-scene" type="button" class="btn-primary"><span data-icon="upload" data-size="14"></span>匯入自訂背景 (.glb / .hdr / 圖片 / 影片)</button>
-                <button id="btn-reset-bg-adj" type="button" class="btn-secondary hidden">重設角度與光照</button>
+                <button id="btn-pick-scene" type="button" class="btn-primary"><span data-icon="upload" data-size="14"></span>匯入 3D 舞台 (.pmx / .x / .zip / .glb)</button>
+                <button id="btn-reset-bg-adj" type="button" class="btn-secondary hidden">重設位置與光照</button>
                 <button id="btn-clear-scene" type="button" class="btn-secondary hidden"><span data-icon="trash-2" data-size="14"></span>恢復純色背景</button>
               </div>
               <div id="web-bg-controls" class="hidden" style="margin-top:12px;">
                 <div class="form-grid">
                   <label class="field">
-                    <span>水平角度／旋轉：<strong id="val-bg-rot">180°</strong></span>
-                    <input id="set-bg-rot" type="range" min="0" max="360" step="1" value="180" />
+                    <span>水平角度／旋轉：<strong id="val-bg-rot">0°</strong></span>
+                    <input id="set-bg-rot" type="range" min="0" max="360" step="1" value="0" />
                   </label>
                   <label class="field">
-                    <span>背景大小／縮放：<strong id="val-bg-scale">1.00x</strong></span>
+                    <span>舞台大小／縮放：<strong id="val-bg-scale">1.00x</strong></span>
                     <input id="set-bg-scale" type="range" min="0.25" max="3.0" step="0.05" value="1.00" />
                   </label>
                   <label class="field">
-                    <span>垂直高度偏移：<strong id="val-bg-y">0.0</strong></span>
-                    <input id="set-bg-y" type="range" min="-12" max="12" step="0.2" value="0" />
+                    <span>前後距離 Z：<strong id="val-bg-z">0.0</strong></span>
+                    <input id="set-bg-z" type="range" min="-90" max="40" step="0.5" value="0" />
                   </label>
                   <label class="field">
-                    <span>背景光照／亮度：<strong id="val-bg-lit">100%</strong></span>
-                    <input id="set-bg-lit" type="range" min="0.2" max="2.2" step="0.05" value="1.0" />
+                    <span>左右偏移 X：<strong id="val-bg-x">0.0</strong></span>
+                    <input id="set-bg-x" type="range" min="-40" max="40" step="0.5" value="0" />
                   </label>
-                  <label class="field" style="grid-column: 1 / -1;">
-                    <span>景深虛化 Bokeh：<strong id="val-bg-blur">0 px</strong></span>
-                    <input id="set-bg-blur" type="range" min="0" max="20" step="1" value="0" />
+                  <label class="field">
+                    <span>垂直高度 Y：<strong id="val-bg-y">0.0</strong></span>
+                    <input id="set-bg-y" type="range" min="-20" max="20" step="0.2" value="0" />
+                  </label>
+                  <label class="field">
+                    <span>舞台光照／亮度：<strong id="val-bg-lit">100%</strong></span>
+                    <input id="set-bg-lit" type="range" min="0.2" max="2.2" step="0.05" value="1.0" />
                   </label>
                 </div>
                 <div class="field" style="margin-top:6px;">

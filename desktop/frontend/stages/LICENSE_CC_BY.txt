@@ -1,0 +1,25 @@
+Bundled 3D Stage Assets — Open-Source Creative Commons Attribution (CC-BY 4.0)
+================================================================================
+
+All 4 bundled 3D stage .glb models are sourced from the official Three.js repository
+(https://github.com/mrdoob/three.js/tree/dev/examples/models/gltf) under CC-BY 4.0:
+
+1. littlest_tokyo.glb — "Littlest Tokyo"
+   Author: Glen Fox (glenatron, https://sketchfab.com/glenatron)
+   Source: https://sketchfab.com/models/94b24a60dc1b48248de50bf087c0f042
+   License: CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/)
+
+2. forest_house.glb — "Forest House"
+   Author: peachyroyalty (https://sketchfab.com/peachyroyalty)
+   Source: https://github.com/mrdoob/three.js/tree/dev/examples/models/gltf/AVIFTest
+   License: CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/)
+
+3. bath_day.glb — "Bath day"
+   Author: StanSt (https://sketchfab.com/stanst)
+   Source: https://sketchfab.com/3d-models/bath-day-c1b0d6edd934423d965e3cd032eb358e
+   License: CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/)
+
+4. space_hallway.glb — "Space Ship Hallway"
+   Author: yeeyeeman (https://sketchfab.com/yeeyeeman)
+   Source: https://sketchfab.com/3d-models/space-ship-hallway-e97dce00ae5549a8a3795e06bc2cfc96
+   License: CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/)
