@@ -500,13 +500,14 @@ class HanserApp {
 
   renderHistory() {
     const list = document.getElementById("history-list");
+    const charName = this.persona?.name || "助理";
     if (!this.recentMessages.length) {
-      list.innerHTML = `<div class="resource-desc" style="text-align:center;margin-top:24px;">還沒有對話紀錄，快跟 Hanser 打招呼吧！</div>`;
+      list.innerHTML = `<div class="resource-desc" style="text-align:center;margin-top:24px;">還沒有對話紀錄，快跟 ${escapeHtml(charName)} 打招呼吧！</div>`;
       return;
     }
     list.innerHTML = this.recentMessages
       .map((m) => {
-        const who = m.role === "user" ? "你" : "Hanser";
+        const who = m.role === "user" ? "你" : escapeHtml(charName);
         const extra = m.has_screenshot
           ? ` · <span class="inline-icon-text">${icon("camera", 11)}附帶截圖</span>`
           : m.role === "assistant"
@@ -904,6 +905,7 @@ class HanserApp {
       if (payload.active_character_id) this.activeCharacterId = payload.active_character_id;
       if (Array.isArray(payload.idle_voices)) this.idleVoices = payload.idle_voices;
       this._syncPersonaLabels();
+      this.renderHistory();
       if (payload.config) this.applyConfig(payload.config);
       this.showToast(`已切換角色卡：${payload.card?.name || this.persona.name}`, "success", 3400, "user-round");
     } else if (type === "watch_mode_changed") {
@@ -1318,7 +1320,8 @@ class HanserApp {
 
   async sendChat(message, includeScreenshot = false, confirmedVision = false, stagedScreenshotId = null) {
     if (this.isThinking) {
-      this.showToast("Hanser 正在思考上一句話，請等她說完再傳送喔！", "info");
+      const charName = this.persona?.name || "助理";
+      this.showToast(`${charName} 正在思考上一句話，請等她說完再傳送喔！`, "info");
       return;
     }
 
@@ -1385,7 +1388,8 @@ class HanserApp {
       this.showSpeechBubble(replyText, emotion, srcInfo, 14000);
 
       if (data.remembered_facts && data.remembered_facts.length > 0) {
-        this.showToast(`Hanser 記住了：${data.remembered_facts[0].content}`, "success", 3600, "brain");
+        const charName = this.persona?.name || "助理";
+        this.showToast(`${charName} 記住了：${data.remembered_facts[0].content}`, "success", 3600, "brain");
       }
 
       if (willSpeak) {
@@ -1569,7 +1573,8 @@ class HanserApp {
           this.showSpeechBubble(finalText, finalEmotion, srcInfo, 14000);
 
           if (payload.remembered_facts && payload.remembered_facts.length > 0) {
-            this.showToast(`Hanser 記住了：${payload.remembered_facts[0].content}`, "success", 3600, "brain");
+            const charName = this.persona?.name || "助理";
+            this.showToast(`${charName} 記住了：${payload.remembered_facts[0].content}`, "success", 3600, "brain");
           }
           if (!speakingActive) {
             this._setStatus("idle", "待機中");

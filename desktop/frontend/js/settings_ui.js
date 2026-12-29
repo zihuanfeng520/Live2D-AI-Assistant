@@ -1183,6 +1183,11 @@ export class SettingsUI {
           const data = await resp.json();
           if (!resp.ok) throw new Error(data.detail || "切換角色失敗");
           this.draftConfig = structuredClone(data.config);
+          if (data.persona) this.app.persona = data.persona;
+          else if (data.card?.persona) this.app.persona = data.card.persona;
+          this.app.activeCharacterId = cardId;
+          this.app._syncPersonaLabels();
+          this.app.renderHistory();
           await this._refreshAuxData();
           this.renderTab();
         } catch (err) {

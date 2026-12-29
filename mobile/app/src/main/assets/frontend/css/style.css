@@ -1225,7 +1225,11 @@ body.overlay-pet-mode #speech-bubble {
 .modal-body {
   flex: 1;
   min-width: 0;
+  max-width: 100%;
   overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior-x: none;
+  touch-action: pan-y;
   padding: 16px 16px 24px;
   display: flex;
   flex-direction: column;
@@ -1233,6 +1237,11 @@ body.overlay-pet-mode #speech-bubble {
   user-select: text;
   background: var(--bg-grouped);
   -webkit-overflow-scrolling: touch;
+}
+
+.modal-body > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .modal-footer {
@@ -1333,6 +1342,10 @@ body.overlay-pet-mode #speech-bubble {
 
 /* ==================== 12. iOS GROUPED LIST CARDS & CONTROLS ==================== */
 .section-card {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   background: var(--bg-cell);
   border-radius: var(--radius-lg);
   padding: 16px;
@@ -1545,24 +1558,33 @@ body.overlay-pet-mode #speech-bubble {
 }
 
 .form-grid {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
 }
 
 @media (min-width: 560px) {
   .form-grid {
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
   }
 }
 
 .field {
+  min-width: 0;
+  max-width: 100%;
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
 .field label {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   font-size: 0.8125rem;
   font-weight: 500;
   color: var(--label-2);
@@ -1579,6 +1601,10 @@ body.overlay-pet-mode #speech-bubble {
 .field select,
 .field textarea,
 .inline-text-input {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   min-height: 44px;
   background: var(--fill-2);
   border: none;
@@ -1688,9 +1714,14 @@ body.overlay-pet-mode #speech-bubble {
 
 /* ==================== 14. RESOURCE ROWS, CARDS & POP-UP SELECT ==================== */
 .resource-row {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
   padding: 12px 14px;
   border-radius: var(--radius-md);
@@ -1723,15 +1754,18 @@ body.overlay-pet-mode #speech-bubble {
 
 .edition-grid,
 .char-card-grid {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
 }
 
 @media (min-width: 600px) {
   .edition-grid,
   .char-card-grid {
-    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
   }
 }
 
@@ -1786,10 +1820,15 @@ body.overlay-pet-mode #speech-bubble {
 .cselect {
   position: relative;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .cselect-btn {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   min-height: 44px;
   display: flex;
   align-items: center;
@@ -1804,6 +1843,13 @@ body.overlay-pet-mode #speech-bubble {
   font-family: inherit;
   text-align: left;
   cursor: pointer;
+}
+
+.cselect-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .cselect.open .cselect-btn {
@@ -1859,6 +1905,10 @@ body.overlay-pet-mode #speech-bubble {
 
 /* Provider Box */
 .provider-box {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   margin-top: 4px;
   padding: 14px;
   border-radius: var(--radius-md);
@@ -1869,11 +1919,18 @@ body.overlay-pet-mode #speech-bubble {
 }
 
 .provider-box-head {
+  min-width: 0;
+  max-width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.provider-box-head .icon-heading {
+  flex-wrap: wrap;
+  max-width: 100%;
 }
 
 .provider-box-head strong {
