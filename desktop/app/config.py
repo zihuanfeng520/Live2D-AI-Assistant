@@ -85,7 +85,7 @@ class TTSConfig(BaseModel):
     api_style: Literal["gptsovits_v2", "gptsovits_v1"] = "gptsovits_v2"
     ref_audio_path: str = "voice/ref.wav"
     remote_ref_audio_path: str = ""
-    prompt_text: str = "大家好，我是你們最喜歡的 Hanser 喔！"
+    prompt_text: str = "就我一個人，怎麼?你想一起來?"
     prompt_lang: str = "zh"
     text_lang: str = "zh"
     local_sovits_dir: str = ""
@@ -347,6 +347,9 @@ def _migrate_legacy_ai_models(cfg: AppConfig) -> bool:
     gem = (cfg.ai.gemini_model or "").strip().lower()
     if gem in gem_map:
         cfg.ai.gemini_model = gem_map[gem]
+        changed = True
+    if (cfg.tts.prompt_text or "").strip() == "大家好，我是你們最喜歡的 Hanser 喔！":
+        cfg.tts.prompt_text = "就我一個人，怎麼?你想一起來?"
         changed = True
     return changed
 

@@ -124,6 +124,7 @@ class HanserMobileApp : Application() {
             }
             obj.get("fish_model")?.asString?.trim()?.takeIf { it.isNotEmpty() }?.let { cfg.tts.fish_model = it }
             obj.get("fish_reference_id")?.asString?.trim()?.takeIf { it.isNotEmpty() }?.let { cfg.tts.fish_reference_id = it }
+            obj.get("prompt_text")?.asString?.trim()?.takeIf { it.isNotEmpty() }?.let { cfg.tts.prompt_text = it }
             cfg.system.onboarding_completed = true
             configStore.save(cfg)
             prefs.edit().putBoolean("private_seed_v1_applied", true).apply()

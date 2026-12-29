@@ -257,7 +257,7 @@ class TtsService(
                 val body = MultipartBody.Builder().setType(MultipartBody.FORM)
                     .addFormDataPart("model", cfg.tts.siliconflow_model.ifBlank { "FunAudioLLM/CosyVoice2-0.5B" })
                     .addFormDataPart("customName", "hanser_mobile_${System.currentTimeMillis() % 100000}")
-                    .addFormDataPart("text", cfg.tts.prompt_text.ifBlank { "大家好，我是你們最喜歡的 Hanser 喔！" })
+                    .addFormDataPart("text", cfg.tts.prompt_text.ifBlank { "就我一個人，怎麼?你想一起來?" })
                     .addFormDataPart("file", fname, wavBytes.toRequestBody("audio/wav".toMediaType()))
                     .build()
                 val req = Request.Builder()

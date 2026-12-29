@@ -141,14 +141,24 @@
         </div>
 
         <div class="modal-shell">
-          <nav class="modal-tabs" id="settings-tabs">
-            <button class="tab-btn active" data-tab="ai"><span data-icon="bot" data-size="14"></span>AI 與視覺</button>
-            <button class="tab-btn" data-tab="voice"><span data-icon="audio-lines" data-size="14"></span>語音與克隆</button>
-            <button class="tab-btn" data-tab="character"><span data-icon="user-round" data-size="14"></span>角色與動作</button>
-            <button class="tab-btn" data-tab="window"><span data-icon="monitor" data-size="14"></span>浮窗與系統</button>
-            <button class="tab-btn" data-tab="memory"><span data-icon="brain" data-size="14"></span>人設與日記</button>
-            <button class="tab-btn" data-tab="models"><span data-icon="layers" data-size="14"></span>版本與資產</button>
-          </nav>
+          <div class="modal-tabs-wrap" id="settings-tabs-wrap">
+            <div class="modal-tabs-rail">
+              <button type="button" id="btn-tabs-prev" class="tabs-scroll-btn left hidden" aria-label="向左捲動分頁"><span data-icon="chevron-left" data-size="15"></span></button>
+              <nav class="modal-tabs" id="settings-tabs">
+                <button class="tab-btn active" data-tab="ai"><span data-icon="bot" data-size="14"></span>AI 與視覺</button>
+                <button class="tab-btn" data-tab="voice"><span data-icon="audio-lines" data-size="14"></span>語音與克隆</button>
+                <button class="tab-btn" data-tab="character"><span data-icon="user-round" data-size="14"></span>角色與動作</button>
+                <button class="tab-btn" data-tab="window"><span data-icon="monitor" data-size="14"></span>浮窗與系統</button>
+                <button class="tab-btn" data-tab="memory"><span data-icon="brain" data-size="14"></span>人設與日記</button>
+                <button class="tab-btn" data-tab="models"><span data-icon="layers" data-size="14"></span>版本與資產</button>
+              </nav>
+              <button type="button" id="btn-tabs-next" class="tabs-scroll-btn right hidden" aria-label="向右捲動查看更多分頁"><span data-icon="chevron-right" data-size="15"></span></button>
+            </div>
+            <button type="button" class="tabs-scroll-guide" id="tabs-scroll-guide" aria-label="向右滑動查看更多設定分頁">
+              <span class="tabs-guide-label">左右滑動查看更多分頁（浮窗、人設、版本）</span>
+              <span class="tabs-guide-arrows" aria-hidden="true"><span data-icon="chevron-right" data-size="13"></span></span>
+            </button>
+          </div>
 
           <div class="modal-body" id="settings-body"></div>
         </div>

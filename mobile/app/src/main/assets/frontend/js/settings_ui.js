@@ -45,8 +45,43 @@ export class SettingsUI {
       this.tabsEl.querySelectorAll(".tab-btn").forEach((b) => {
         b.classList.toggle("active", b === btn);
       });
+      try {
+        btn.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+      } catch {}
       this.renderTab();
     });
+
+    const prevBtn = document.getElementById("btn-tabs-prev");
+    const nextBtn = document.getElementById("btn-tabs-next");
+    const guideBtn = document.getElementById("tabs-scroll-guide");
+    const scrollTabsBy = (deltaX) => {
+      this.tabsEl.scrollBy({ left: deltaX, behavior: "smooth" });
+    };
+    prevBtn?.addEventListener("click", () => scrollTabsBy(-180));
+    nextBtn?.addEventListener("click", () => scrollTabsBy(180));
+    guideBtn?.addEventListener("click", () => {
+      const atEnd = this.tabsEl.scrollLeft + this.tabsEl.clientWidth >= this.tabsEl.scrollWidth - 8;
+      scrollTabsBy(atEnd ? -360 : 220);
+    });
+    this.tabsEl.addEventListener("scroll", () => this._updateTabsScrollCue(), { passive: true });
+    window.addEventListener("resize", () => this._updateTabsScrollCue());
+  }
+
+  _updateTabsScrollCue() {
+    if (!this.tabsEl) return;
+    const prevBtn = document.getElementById("btn-tabs-prev");
+    const nextBtn = document.getElementById("btn-tabs-next");
+    const guideBtn = document.getElementById("tabs-scroll-guide");
+    const maxScroll = Math.max(0, this.tabsEl.scrollWidth - this.tabsEl.clientWidth);
+    const scrollable = maxScroll > 6;
+    const canLeft = scrollable && this.tabsEl.scrollLeft > 4;
+    const canRight = scrollable && this.tabsEl.scrollLeft < maxScroll - 4;
+    prevBtn?.classList.toggle("hidden", !canLeft);
+    nextBtn?.classList.toggle("hidden", !canRight);
+    if (guideBtn) {
+      guideBtn.classList.toggle("hidden", !scrollable);
+      guideBtn.classList.toggle("scrolled", this.tabsEl.scrollLeft > 12);
+    }
   }
 
   async open(tab = null) {
@@ -63,8 +98,11 @@ export class SettingsUI {
     // prevent Chromium/QtWebEngine DWM compositor flicker and save GPU power.
     this.app.stage.setRenderPaused(true);
     this.app.bridge.syncNow();
+    requestAnimationFrame(() => this._updateTabsScrollCue());
+    setTimeout(() => this._updateTabsScrollCue(), 180);
     await this._refreshAuxData();
     this.renderTab();
+    requestAnimationFrame(() => this._updateTabsScrollCue());
   }
 
   close() {

@@ -1170,22 +1170,104 @@ body.overlay-pet-mode #speech-bubble {
   overflow: hidden;
 }
 
-/* Smooth Horizontal Scrollable iOS Pill Tab Rail */
+/* Smooth Horizontal Scrollable iOS Pill Tab Rail + Visual Swipe Guide */
+.modal-tabs-wrap {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  background: var(--bg-grouped);
+  border-bottom: 0.5px solid var(--separator);
+}
+
+.modal-tabs-rail {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
 .modal-tabs {
   display: flex;
   flex-direction: row;
   align-items: center;
   gap: 6px;
-  padding: 10px 14px;
+  padding: 10px 14px 6px;
   overflow-x: auto;
-  flex-shrink: 0;
-  background: var(--bg-grouped);
-  border-bottom: 0.5px solid var(--separator);
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border-bottom: none;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
 }
 .modal-tabs::-webkit-scrollbar {
   display: none;
+}
+
+.tabs-scroll-btn {
+  position: absolute;
+  top: 50%;
+  transform: translateY(calc(-50% + 2px));
+  z-index: 4;
+  width: 30px;
+  height: 36px;
+  border: none;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  color: var(--accent-text);
+  background: linear-gradient(90deg, transparent 0%, var(--bg-grouped) 42%, var(--bg-grouped) 100%);
+  transition: opacity var(--dur-fast) ease;
+}
+
+.tabs-scroll-btn.left {
+  left: 0;
+  padding-right: 4px;
+  background: linear-gradient(270deg, transparent 0%, var(--bg-grouped) 42%, var(--bg-grouped) 100%);
+}
+
+.tabs-scroll-btn.right {
+  right: 0;
+  padding-left: 4px;
+}
+
+.tabs-scroll-btn.right .ui-icon {
+  animation: tabHintNudge 1.8s ease-in-out infinite;
+}
+
+.tabs-scroll-guide {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 0 14px 7px;
+  color: var(--label-2);
+  font-family: inherit;
+  font-size: 0.72rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: opacity var(--dur-fast) ease, max-height var(--dur-fast) ease;
+}
+
+.tabs-scroll-guide .tabs-guide-arrows {
+  display: inline-flex;
+  align-items: center;
+  color: var(--accent-text);
+  animation: tabHintNudge 1.8s ease-in-out infinite;
+}
+
+.tabs-scroll-guide.scrolled {
+  opacity: 0.72;
+}
+
+@keyframes tabHintNudge {
+  0%, 100% { transform: translateX(0); }
+  50% { transform: translateX(3px); }
 }
 
 .tab-btn {
@@ -1289,13 +1371,27 @@ body.overlay-pet-mode #speech-bubble {
   .modal-shell {
     flex-direction: row;
   }
-  .modal-tabs {
+  .modal-tabs-wrap {
     width: 220px;
-    flex-direction: column;
-    align-items: stretch;
     border-bottom: none;
     border-right: 0.5px solid var(--separator);
     background: var(--bg-2);
+  }
+  .modal-tabs-rail {
+    flex: 1;
+    align-items: stretch;
+  }
+  .tabs-scroll-btn,
+  .tabs-scroll-guide {
+    display: none !important;
+  }
+  .modal-tabs {
+    width: 100%;
+    flex-direction: column;
+    align-items: stretch;
+    border-bottom: none;
+    border-right: none;
+    background: transparent;
     padding: 14px 10px;
   }
   .tab-btn {

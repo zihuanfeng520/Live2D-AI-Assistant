@@ -935,6 +935,10 @@ export class WebMMDStage {
     const isSpeaking = this.voiceEngine ? this.voiceEngine.isSpeaking() : false;
 
     if (this.mode === "pmx" && this.mesh) {
+      // Clear non-animated morphs before mixer update so auto-blink never latches shut on morph-less clips
+      if (this.mesh.morphTargetInfluences) {
+        this.mesh.morphTargetInfluences.fill(0);
+      }
       if (this.helper) {
         this.helper.update(dt);
       } else if (this.mixer) {

@@ -134,7 +134,7 @@ class CharacterCardManager:
             ),
             voice=CharacterVoiceProfile(
                 ref_audio_path="voice/ref.wav",
-                prompt_text="大家好，我是你們最喜歡的 Hanser 喔！",
+                prompt_text="就我一個人，怎麼?你想一起來?",
                 prompt_lang="zh",
                 gpt_weights_path="",
                 sovits_weights_path="",

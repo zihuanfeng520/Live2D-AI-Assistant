@@ -60,7 +60,7 @@ data class TTSConfig(
     var api_style: String = "gptsovits_v2",
     var ref_audio_path: String = "voice/ref.wav",
     var remote_ref_audio_path: String = "",
-    var prompt_text: String = "大家好，我是你們最喜歡的 Hanser 喔！",
+    var prompt_text: String = "就我一個人，怎麼?你想一起來?",
     var prompt_lang: String = "zh",
     var text_lang: String = "zh",
     var fish_base_url: String = "https://api.fish.audio",

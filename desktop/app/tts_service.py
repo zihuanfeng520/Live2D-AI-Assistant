@@ -352,7 +352,7 @@ class TTSService:
             form_data = {
                 "model": model_name,
                 "customName": custom_name,
-                "text": (cfg.tts.prompt_text or "大家好，我是你們最喜歡的 Hanser 喔！").strip(),
+                "text": (cfg.tts.prompt_text or "就我一個人，怎麼?你想一起來?").strip(),
             }
             files = {"file": (local_ref.name, audio_bytes, mime)}
             async with httpx.AsyncClient(timeout=45.0) as client:

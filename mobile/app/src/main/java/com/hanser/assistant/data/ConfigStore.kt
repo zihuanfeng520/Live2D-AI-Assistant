@@ -127,6 +127,10 @@ class ConfigStore(context: Context) {
             cfg.ai.gemini_model = it
             changed = true
         }
+        if (cfg.tts.prompt_text.trim() == "大家好，我是你們最喜歡的 Hanser 喔！") {
+            cfg.tts.prompt_text = "就我一個人，怎麼?你想一起來?"
+            changed = true
+        }
         return changed
     }
 

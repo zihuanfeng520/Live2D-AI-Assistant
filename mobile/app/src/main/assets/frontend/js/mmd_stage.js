@@ -1314,6 +1314,11 @@ export class MMDStage {
         autoBlink: this.autoBlink,
       });
     } else if (this.helper && this.mesh) {
+      // Clear non-animated morph targets before mixer evaluation so auto-blink & emotion
+      // morphs never latch shut during morph-less VMDs (e.g. idle.vmd) or open-motions.
+      if (this.mesh.morphTargetInfluences) {
+        this.mesh.morphTargetInfluences.fill(0);
+      }
       this.helper.update(delta);
       this._applyProceduralMicroMotion(delta);
       this._applyCursorHeadLook(delta);

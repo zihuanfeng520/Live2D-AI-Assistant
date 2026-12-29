@@ -233,7 +233,7 @@ class AssetCatalog(private val context: Context) {
             ),
             voice = CharacterVoiceProfile(
                 ref_audio_path = "voice/ref.wav",
-                prompt_text = "大家好，我是你們最喜歡的 Hanser 喔！",
+                prompt_text = "就我一個人，怎麼?你想一起來?",
                 prompt_lang = "zh",
                 fish_reference_id = "4effce4b5d4e48d19d4ef2414629dd46",
                 idle_voices_dir = "idle_voices"
