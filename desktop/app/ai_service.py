@@ -127,6 +127,57 @@ def parse_ai_response(raw_text: str) -> Tuple[str, str, List[str]]:
     return cleaned, emotion, facts
 
 
+_RETIRED_DEEPSEEK_MODELS = {
+    "deepseek-chat": "deepseek-flash",
+    "deepseek-reasoner": "deepseek-v4-pro",
+}
+_OPENAI_RESPONSES_MODEL_RE = re.compile(r"(?:^|/)(?:gpt-6|gpt-5|o[134](?:[-.]|$))", re.IGNORECASE)
+
+
+def normalize_deepseek_model(model: str) -> str:
+    m = (model or "").strip()
+    if not m:
+        return "deepseek-flash"
+    return _RETIRED_DEEPSEEK_MODELS.get(m.lower(), m)
+
+
+def is_openai_nextgen_model(model: str) -> bool:
+    return bool(_OPENAI_RESPONSES_MODEL_RE.search((model or "").strip()))
+
+
+def _extract_gemini_text_parts(parts: list) -> str:
+    """Joins visible text parts while skipping internal Gemini thinking drafts (thought: true)."""
+    out: List[str] = []
+    for p in parts or []:
+        if not isinstance(p, dict):
+            continue
+        if p.get("thought") is True:
+            continue
+        txt = p.get("text")
+        if txt:
+            out.append(str(txt))
+    return "".join(out)
+
+
+def _extract_responses_text(data: dict) -> str:
+    """Extracts final text from OpenAI /v1/responses JSON."""
+    direct = data.get("output_text")
+    if isinstance(direct, str) and direct.strip():
+        return direct.strip()
+    chunks: List[str] = []
+    for item in data.get("output") or []:
+        if not isinstance(item, dict):
+            continue
+        if item.get("type") != "message":
+            continue
+        for c in item.get("content") or []:
+            if isinstance(c, dict) and c.get("type") in ("output_text", "text"):
+                txt = c.get("text")
+                if txt:
+                    chunks.append(str(txt))
+    return "".join(chunks).strip()
+
+
 class AIServiceError(RuntimeError):
     """User-friendly error raised when AI provider fails."""
 
@@ -290,6 +341,77 @@ class AIService:
             )
         return blocks
 
+    @staticmethod
+    def _build_openai_responses_input(
+        history: List[ChatMessage],
+        user_text: str,
+        screenshot: Optional[ScreenshotPayload],
+        recent_images: Optional[List[Tuple[str, ScreenshotPayload]]],
+    ) -> List[dict]:
+        items: List[dict] = []
+        for msg in history:
+            if msg.role == "user":
+                items.append(
+                    {"role": "user", "content": [{"type": "input_text", "text": msg.content}]}
+                )
+            else:
+                items.append(
+                    {"role": "assistant", "content": [{"type": "output_text", "text": msg.content}]}
+                )
+
+        hist_imgs = list(recent_images or [])
+        user_content: List[dict] = []
+        if not hist_imgs and screenshot is None:
+            user_content.append({"type": "input_text", "text": user_text})
+        elif not hist_imgs and screenshot is not None:
+            user_content.append({"type": "input_text", "text": user_text})
+            user_content.append(
+                {
+                    "type": "input_image",
+                    "image_url": f"data:image/jpeg;base64,{screenshot.base64_str}",
+                    "detail": "auto",
+                }
+            )
+        else:
+            for idx, (label, img) in enumerate(hist_imgs, start=1):
+                user_content.append(
+                    {"type": "input_text", "text": f"[稍早看過的歷史畫面 {idx}（{label}）]"}
+                )
+                user_content.append(
+                    {
+                        "type": "input_image",
+                        "image_url": f"data:image/jpeg;base64,{img.base64_str}",
+                        "detail": "auto",
+                    }
+                )
+            if screenshot is not None:
+                user_content.append(
+                    {
+                        "type": "input_text",
+                        "text": "[以下為目前最新畫面，請結合前述歷史畫面對比或回應使用者]",
+                    }
+                )
+                user_content.append(
+                    {
+                        "type": "input_image",
+                        "image_url": f"data:image/jpeg;base64,{screenshot.base64_str}",
+                        "detail": "auto",
+                    }
+                )
+                user_content.append({"type": "input_text", "text": user_text})
+            else:
+                user_content.append(
+                    {
+                        "type": "input_text",
+                        "text": (
+                            f"[以上為稍早看過的最近 {len(hist_imgs)} 張畫面，僅供回答使用者追問時參考]\n"
+                            f"{user_text}"
+                        ),
+                    }
+                )
+        items.append({"role": "user", "content": user_content})
+        return items
+
     async def _stream_gemini(
         self,
         cfg: AppConfig,
@@ -303,7 +425,7 @@ class AIService:
         if not api_key:
             raise AIServiceError("尚未設定 Gemini API Key，請先到「設定 → AI 模型」輸入金鑰。")
 
-        model = cfg.ai.gemini_model.strip() or "gemini-2.5-flash"
+        model = cfg.ai.gemini_model.strip() or "gemini-3.8-flash"
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse"
 
         contents = []
@@ -345,7 +467,7 @@ class AIService:
                         try:
                             obj = json.loads(raw_data)
                             parts = obj.get("candidates", [{}])[0].get("content", {}).get("parts", [])
-                            piece = "".join(p.get("text", "") for p in parts)
+                            piece = _extract_gemini_text_parts(parts)
                             if piece:
                                 yield piece
                         except Exception:
@@ -356,6 +478,106 @@ class AIService:
             raise AIServiceError("連線 Gemini 串流逾時，請檢查網路狀態或稍後再試。")
         except httpx.HTTPError as exc:
             raise AIServiceError(f"無法連線到 Gemini API：{type(exc).__name__}")
+
+    async def _stream_openai_responses(
+        self,
+        cfg: AppConfig,
+        base_url: str,
+        api_key: str,
+        model: str,
+        system_prompt: str,
+        history: List[ChatMessage],
+        user_text: str,
+        screenshot: Optional[ScreenshotPayload],
+        recent_images: Optional[List[Tuple[str, ScreenshotPayload]]] = None,
+    ) -> AsyncGenerator[str, None]:
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        }
+        payload = {
+            "model": model,
+            "instructions": system_prompt,
+            "input": self._build_openai_responses_input(
+                history, user_text, screenshot, recent_images
+            ),
+            "max_output_tokens": max(cfg.ai.max_tokens, 2048),
+            "stream": True,
+        }
+        try:
+            async with httpx.AsyncClient(timeout=cfg.ai.timeout_seconds) as client:
+                async with client.stream(
+                    "POST", f"{base_url}/responses", headers=headers, json=payload
+                ) as resp:
+                    if resp.status_code != 200:
+                        await resp.aread()
+                        raise AIServiceError(
+                            f"openai API 回傳錯誤 ({resp.status_code})：{_extract_http_error(resp)}"
+                        )
+                    async for line in resp.aiter_lines():
+                        if not line or not line.startswith("data:"):
+                            continue
+                        raw_data = line[5:].strip()
+                        if not raw_data or raw_data == "[DONE]":
+                            break
+                        try:
+                            obj = json.loads(raw_data)
+                            ev_type = obj.get("type", "")
+                            if ev_type == "response.output_text.delta":
+                                piece = obj.get("delta") or ""
+                                if piece:
+                                    yield piece
+                        except Exception:
+                            continue
+        except AIServiceError:
+            raise
+        except httpx.TimeoutException:
+            raise AIServiceError("連線 openai 串流逾時，請檢查網路狀態或 API 位址。")
+        except httpx.HTTPError as exc:
+            raise AIServiceError(f"無法連線到 openai API：{type(exc).__name__}")
+
+    async def _call_openai_responses(
+        self,
+        cfg: AppConfig,
+        base_url: str,
+        api_key: str,
+        model: str,
+        system_prompt: str,
+        history: List[ChatMessage],
+        user_text: str,
+        screenshot: Optional[ScreenshotPayload],
+        recent_images: Optional[List[Tuple[str, ScreenshotPayload]]] = None,
+    ) -> Tuple[str, str]:
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        }
+        payload = {
+            "model": model,
+            "instructions": system_prompt,
+            "input": self._build_openai_responses_input(
+                history, user_text, screenshot, recent_images
+            ),
+            "max_output_tokens": max(cfg.ai.max_tokens, 2048),
+        }
+        try:
+            async with httpx.AsyncClient(timeout=cfg.ai.timeout_seconds) as client:
+                resp = await client.post(
+                    f"{base_url}/responses", headers=headers, json=payload
+                )
+        except httpx.TimeoutException:
+            raise AIServiceError("連線 openai 逾時，請檢查網路狀態或 API 位址。")
+        except httpx.HTTPError as exc:
+            raise AIServiceError(f"無法連線到 openai API：{type(exc).__name__}")
+
+        if resp.status_code != 200:
+            detail = _extract_http_error(resp)
+            raise AIServiceError(f"openai API 回傳錯誤 ({resp.status_code})：{detail}")
+
+        text = _extract_responses_text(resp.json())
+        if not text:
+            raise AIServiceError("openai 回傳格式異常，無法解析回覆。")
+        return text, model
 
     async def _stream_openai_compat(
         self,
@@ -370,15 +592,21 @@ class AIService:
         if provider == "deepseek":
             api_key = self.vault.get("deepseek_api_key")
             base_url = cfg.ai.deepseek_base_url.rstrip("/")
-            model = cfg.ai.deepseek_model.strip() or "deepseek-chat"
+            model = normalize_deepseek_model(cfg.ai.deepseek_model)
             if not api_key:
                 raise AIServiceError("尚未設定 DeepSeek API Key，請先到「設定 → AI 模型」輸入金鑰。")
         elif provider == "openai":
             api_key = self.vault.get("openai_api_key")
             base_url = cfg.ai.openai_base_url.rstrip("/")
-            model = cfg.ai.openai_model.strip() or "gpt-4o-mini"
+            model = cfg.ai.openai_model.strip() or "gpt-6-luna"
             if not api_key:
                 raise AIServiceError("尚未設定 OpenAI API Key，請先到「設定 → AI 模型」輸入金鑰。")
+            if "api.openai.com" in base_url.lower() and is_openai_nextgen_model(model):
+                async for piece in self._stream_openai_responses(
+                    cfg, base_url, api_key, model, system_prompt, history, user_text, screenshot, recent_images
+                ):
+                    yield piece
+                return
         elif provider == "local_llm":
             api_key = self.vault.get("local_llm_api_key") or ""
             base_url = cfg.ai.local_llm_base_url.rstrip("/") or "http://127.0.0.1:11434/v1"
@@ -406,16 +634,20 @@ class AIService:
 
         effective_max_tokens = cfg.ai.max_tokens
         if provider == "deepseek" and any(k in model.lower() for k in ("flash", "pro", "reasoner")):
-            # DeepSeek V4/Flash/Reasoner emit reasoning_content before final answer; ensure sufficient budget
+            # DeepSeek V4/Flash emit reasoning_content before final answer; ensure sufficient budget
             effective_max_tokens = max(effective_max_tokens, 2048)
 
-        payload = {
+        nextgen_oai = is_openai_nextgen_model(model)
+        payload: dict = {
             "model": model,
             "messages": messages,
-            "temperature": cfg.ai.temperature,
-            "max_tokens": effective_max_tokens,
             "stream": True,
         }
+        if nextgen_oai:
+            payload["max_completion_tokens"] = max(effective_max_tokens, 2048)
+        else:
+            payload["temperature"] = cfg.ai.temperature
+            payload["max_tokens"] = effective_max_tokens
 
         try:
             async with httpx.AsyncClient(timeout=cfg.ai.timeout_seconds) as client:
@@ -552,7 +784,7 @@ class AIService:
         if not api_key:
             raise AIServiceError("尚未設定 Gemini API Key，請先到「設定 → AI 模型」輸入金鑰。")
 
-        model = cfg.ai.gemini_model.strip() or "gemini-2.5-flash"
+        model = cfg.ai.gemini_model.strip() or "gemini-3.8-flash"
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
         contents = []
@@ -592,7 +824,7 @@ class AIService:
         try:
             candidates = data.get("candidates") or []
             parts = candidates[0]["content"]["parts"]
-            return "".join(p.get("text", "") for p in parts).strip()
+            return _extract_gemini_text_parts(parts).strip()
         except Exception:
             raise AIServiceError("Gemini 回傳格式異常，沒有取得文字內容。")
 
@@ -609,15 +841,19 @@ class AIService:
         if provider == "deepseek":
             api_key = self.vault.get("deepseek_api_key")
             base_url = cfg.ai.deepseek_base_url.rstrip("/")
-            model = cfg.ai.deepseek_model.strip() or "deepseek-chat"
+            model = normalize_deepseek_model(cfg.ai.deepseek_model)
             if not api_key:
                 raise AIServiceError("尚未設定 DeepSeek API Key，請先到「設定 → AI 模型」輸入金鑰。")
         elif provider == "openai":
             api_key = self.vault.get("openai_api_key")
             base_url = cfg.ai.openai_base_url.rstrip("/")
-            model = cfg.ai.openai_model.strip() or "gpt-4o-mini"
+            model = cfg.ai.openai_model.strip() or "gpt-6-luna"
             if not api_key:
                 raise AIServiceError("尚未設定 OpenAI API Key，請先到「設定 → AI 模型」輸入金鑰。")
+            if "api.openai.com" in base_url.lower() and is_openai_nextgen_model(model):
+                return await self._call_openai_responses(
+                    cfg, base_url, api_key, model, system_prompt, history, user_text, screenshot, recent_images
+                )
         elif provider == "local_llm":
             api_key = self.vault.get("local_llm_api_key") or ""
             base_url = cfg.ai.local_llm_base_url.rstrip("/") or "http://127.0.0.1:11434/v1"
@@ -647,12 +883,16 @@ class AIService:
         if provider == "deepseek" and any(k in model.lower() for k in ("flash", "pro", "reasoner")):
             effective_max_tokens = max(effective_max_tokens, 2048)
 
-        payload = {
+        nextgen_oai = is_openai_nextgen_model(model)
+        payload: dict = {
             "model": model,
             "messages": messages,
-            "temperature": cfg.ai.temperature,
-            "max_tokens": effective_max_tokens,
         }
+        if nextgen_oai:
+            payload["max_completion_tokens"] = max(effective_max_tokens, 2048)
+        else:
+            payload["temperature"] = cfg.ai.temperature
+            payload["max_tokens"] = effective_max_tokens
 
         try:
             async with httpx.AsyncClient(timeout=cfg.ai.timeout_seconds) as client:

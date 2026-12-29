@@ -13,6 +13,22 @@ const VALID_EMOTIONS = new Set([
 ]);
 const EMOTION_RE = /\[emotion:\s*([a-z_]+)\]/i;
 
+const RETIRED_DEEPSEEK_MODELS = {
+  "deepseek-chat": "deepseek-flash",
+  "deepseek-reasoner": "deepseek-v4-pro",
+};
+const OPENAI_NEXTGEN_RE = /(?:^|\/)(?:gpt-6|gpt-5|o[134](?:[-.]|$))/i;
+
+function normalizeDeepSeekModel(model) {
+  const m = String(model || "").trim();
+  if (!m) return "deepseek-flash";
+  return RETIRED_DEEPSEEK_MODELS[m.toLowerCase()] || m;
+}
+
+function isOpenAiNextGenModel(model) {
+  return OPENAI_NEXTGEN_RE.test(String(model || "").trim());
+}
+
 export function parseEmotionPrefix(text) {
   const raw = String(text || "");
   const match = raw.match(EMOTION_RE);
@@ -122,7 +138,12 @@ async function streamGemini({ apiKey, model, systemPrompt, history, userText, im
       if (!payload || payload === "[DONE]") continue;
       try {
         const json = JSON.parse(payload);
-        const piece = json?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+        const parts = json?.candidates?.[0]?.content?.parts || [];
+        let piece = "";
+        for (const p of parts) {
+          if (p && p.thought === true) continue;
+          if (p?.text) piece += p.text;
+        }
         if (piece) {
           fullRaw += piece;
           onChunk(fullRaw);
@@ -133,7 +154,89 @@ async function streamGemini({ apiKey, model, systemPrompt, history, userText, im
   return fullRaw;
 }
 
-async function streamOpenAICompat({ baseUrl, apiKey, model, systemPrompt, history, userText, imageBase64, supportsVision, onChunk, signal }) {
+async function streamOpenAIResponses({ baseUrl, apiKey, model, systemPrompt, history, userText, imageBase64, supportsVision, onChunk, signal }) {
+  const endpoint = baseUrl.replace(/\/+$/, "") + "/responses";
+  const input = [];
+  for (const h of history.slice(-14)) {
+    const isUser = h.role !== "assistant";
+    input.push({
+      role: isUser ? "user" : "assistant",
+      content: [{ type: isUser ? "input_text" : "output_text", text: h.content }],
+    });
+  }
+  const userContent = [{ type: "input_text", text: userText || "請描述並回應這張畫面。" }];
+  if (imageBase64 && supportsVision) {
+    const dataUrl = imageBase64.startsWith("data:") ? imageBase64 : `data:image/jpeg;base64,${imageBase64}`;
+    userContent.push({ type: "input_image", image_url: dataUrl, detail: "auto" });
+  }
+  input.push({ role: "user", content: userContent });
+
+  const resp = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model,
+      instructions: systemPrompt,
+      input,
+      max_output_tokens: 2048,
+      stream: true,
+    }),
+    signal,
+  });
+
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => "");
+    throw new Error(`OpenAI API 錯誤 (${resp.status})：${errText.slice(0, 220)}`);
+  }
+
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buf = "";
+  let fullRaw = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    const lines = buf.split(/\r?\n/);
+    buf = lines.pop() || "";
+
+    for (const line of lines) {
+      if (!line.startsWith("data:")) continue;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === "[DONE]") continue;
+      try {
+        const json = JSON.parse(payload);
+        if (json?.type === "response.output_text.delta" && json?.delta) {
+          fullRaw += json.delta;
+          onChunk(fullRaw);
+        }
+      } catch {}
+    }
+  }
+  return fullRaw;
+}
+
+async function streamOpenAICompat({ provider, baseUrl, apiKey, model, systemPrompt, history, userText, imageBase64, supportsVision, onChunk, signal }) {
+  const effectiveModel = provider === "deepseek" ? normalizeDeepSeekModel(model) : model;
+  if (provider === "openai" && /api\.openai\.com/i.test(baseUrl) && isOpenAiNextGenModel(effectiveModel)) {
+    return streamOpenAIResponses({
+      baseUrl,
+      apiKey,
+      model: effectiveModel,
+      systemPrompt,
+      history,
+      userText,
+      imageBase64,
+      supportsVision,
+      onChunk,
+      signal,
+    });
+  }
+
   const endpoint = baseUrl.replace(/\/+$/, "") + "/chat/completions";
   const messages = [{ role: "system", content: systemPrompt }];
 
@@ -165,17 +268,24 @@ async function streamOpenAICompat({ baseUrl, apiKey, model, systemPrompt, histor
     headers["X-Title"] = "3D MMD AI Web Preview";
   }
 
-  const isReasoningModel = /flash|pro|reasoner/i.test(model) && endpoint.includes("deepseek.com");
+  const isDeepSeekReasoning = /flash|pro|reasoner/i.test(effectiveModel) && endpoint.includes("deepseek.com");
+  const isNextGenOai = isOpenAiNextGenModel(effectiveModel);
+  const reqBody = {
+    model: effectiveModel,
+    messages,
+    stream: true,
+  };
+  if (isNextGenOai) {
+    reqBody.max_completion_tokens = 2048;
+  } else {
+    reqBody.temperature = 0.85;
+    reqBody.max_tokens = isDeepSeekReasoning ? 2048 : 512;
+  }
+
   const resp = await fetch(endpoint, {
     method: "POST",
     headers,
-    body: JSON.stringify({
-      model,
-      messages,
-      temperature: 0.85,
-      max_tokens: isReasoningModel ? 2048 : 512,
-      stream: true,
-    }),
+    body: JSON.stringify(reqBody),
     signal,
   });
 
@@ -283,6 +393,7 @@ export async function sendChatMessage({ storage, userText, imageBase64 = null, o
         ? cfg.customBaseUrl
         : providerMeta.baseUrl;
     rawResult = await streamOpenAICompat({
+      provider: cfg.provider,
       baseUrl,
       apiKey,
       model,

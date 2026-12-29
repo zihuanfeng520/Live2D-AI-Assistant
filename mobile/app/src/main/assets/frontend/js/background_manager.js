@@ -2,22 +2,25 @@ import * as THREE from "three";
 import { MMDLoader } from "/vendor/three/examples/jsm/loaders/MMDLoader.js";
 import { GLTFLoader } from "/vendor/three/examples/jsm/loaders/GLTFLoader.js";
 import { DRACOLoader } from "/vendor/three/examples/jsm/loaders/DRACOLoader.js";
+import { KTX2Loader } from "/vendor/three/examples/jsm/loaders/KTX2Loader.js";
+import { MeshoptDecoder } from "/vendor/three/examples/jsm/libs/meshopt_decoder.module.js";
 import { RGBELoader } from "/vendor/three/examples/jsm/loaders/RGBELoader.js";
 import { parseDirectXStage } from "/js/x_stage_loader.js";
+import { setAnimeEnvMood } from "/js/anime_shader.js";
 
 /**
- * Unified 3D MMD Stage & Background Manager.
- * Primary focus: Genuine 3D MMD / Anime Stages where the character stands INSIDE a 3D world:
- *  1. Pure Solid / Transparent Default (follows UI theme or Windows desktop pet mode)
- *  2. 4 Bundled High-Craft Open-Source 3D Stages (Three.js official CC-BY 4.0 .glb)
- *  3. User-Imported MMD Stages:
- *       - .pmx / .pmd (single file or complete .zip stage archive with textures!)
- *       - .x (DirectX MMD stage / skydome / accessory, single file or .zip!)
- *       - .glb / .gltf (Blender / Sketchfab 3D rooms & stages, single file or .zip!)
- *  4. Bonus User Backdrop Imports: .hdr (360° HDRI), .png/.jpg/.webp (2D/360°), .mp4/.webm (video)
+ * Unified 3D MMD Stage & Background Manager — Skill Principle A–F Two-Pass Decoupled Lighting.
  *
- * Full real-time 3D stage calibration controls:
- *  Rotation (0°-360°), Scale (0.25x-3.0x), Position X/Y/Z, Stage Lighting/Brightness, and 5 Color Tints.
+ * Lighting Architecture (search-first-3d-mmd-mv Section 2):
+ *  - Pass 1 (`this.stageScene`): Renders 3D Stage (.pmx / .x / .glb / .gltf) + Sky Dome under
+ *    dedicated Stage PBR Lights (Hemisphere + 45°-55° Directional Key Sun + Complementary Fill).
+ *    Writes both color and depth buffer so foreground props properly occlude the character.
+ *  - Pass 2 (`charScene` in mmd_stage / web_stage): Preserves Pass 1's depth buffer and renders
+ *    the character under dedicated Character NPR Lights / Style 1 Cinema Soft-Wrap shader.
+ *    Harmonizes ONLY subtle `envShadowTint`, `envRimTint`, `envRimBoost`, and room luminance
+ *    so anime skin/face never turns muddy, grey, or bleached under stage PBR lights!
+ *
+ * Full asset decoder suite: DRACOLoader + KTX2Loader (BasisU) + MeshoptDecoder + MMDLoader + DirectX .x.
  */
 
 export const BUNDLED_BACKGROUNDS = [
@@ -36,6 +39,7 @@ export const BUNDLED_BACKGROUNDS = [
     defaultZ: 0,
     defaultLighting: 1.0,
     skyHex: null,
+    darkStage: false,
   },
   {
     id: "littlest_tokyo",
@@ -52,76 +56,142 @@ export const BUNDLED_BACKGROUNDS = [
     defaultZ: -66,
     defaultLighting: 1.0,
     skyHex: 0x8db6d8,
+    darkStage: false,
+    stageLightPreset: { hemiSky: 0xffeede, hemiGround: 0x485668, hemiInt: 1.25, sunCol: 0xfff0d4, sunInt: 1.75, fillCol: 0xa8ccff, fillInt: 0.55 },
+  },
+  {
+    id: "jp_classroom",
+    name: "日系動漫教室",
+    subtitle: "3D 校園黑板舞台 · CC-BY 4.0 · 1800+收藏",
+    type: "glb_stage",
+    url: "/stages/jp_classroom.glb",
+    thumb: "/stages/jp_classroom_thumb.webp",
+    targetSpan: 130,
+    defaultRotDeg: 86,
+    defaultScale: 1.0,
+    defaultX: 8,
+    defaultY: -1.1,
+    defaultZ: 48,
+    defaultLighting: 1.0,
+    skyHex: 0xa4cef0,
+    darkStage: false,
+    stageLightPreset: { hemiSky: 0xfff5e6, hemiGround: 0x5a483c, hemiInt: 1.35, sunCol: 0xffe6c0, sunInt: 1.8, fillCol: 0xa8c8ff, fillInt: 0.6 },
+  },
+  {
+    id: "cyber_hacker_room",
+    name: "賽博駭客房間",
+    subtitle: "3D 霓虹電競基地 · CC-BY 4.0 · 2300+收藏",
+    type: "glb_stage",
+    url: "/stages/cyber_hacker_room.glb",
+    thumb: "/stages/cyber_hacker_room_thumb.webp",
+    targetSpan: 122,
+    defaultRotDeg: 92,
+    defaultScale: 1.0,
+    defaultX: 2,
+    defaultY: -1.0,
+    defaultZ: -20,
+    defaultLighting: 1.0,
+    skyHex: 0x141828,
+    darkStage: true,
+    stageLightPreset: { hemiSky: 0xb0d0ff, hemiGround: 0x201830, hemiInt: 1.35, sunCol: 0x98d8ff, sunInt: 1.7, fillCol: 0xff88cc, fillInt: 0.7 },
+  },
+  {
+    id: "ghibli_studio_room",
+    name: "吉卜力暖陽書房",
+    subtitle: "3D 手繪溫馨客廳 · CC-BY 4.0 · 590+收藏",
+    type: "glb_stage",
+    url: "/stages/ghibli_studio_room.glb",
+    thumb: "/stages/ghibli_studio_room_thumb.webp",
+    targetSpan: 88,
+    defaultRotDeg: 235,
+    defaultScale: 1.0,
+    defaultX: -2,
+    defaultY: -1.5,
+    defaultZ: -28,
+    defaultLighting: 1.0,
+    skyHex: 0xe8dfd5,
+    darkStage: false,
+    stageLightPreset: { hemiSky: 0xfff6ea, hemiGround: 0x58483c, hemiInt: 1.4, sunCol: 0xffe6c4, sunInt: 1.75, fillCol: 0xaec8ff, fillInt: 0.6 },
   },
   {
     id: "forest_house",
     name: "童話森林小屋",
-    subtitle: "3D 手繪動畫舞台 · CC-BY 4.0",
+    subtitle: "3D 手繪動畫木屋 · CC-BY 4.0",
     type: "glb_stage",
     url: "/stages/forest_house.glb",
     thumb: "/stages/forest_house_thumb.webp",
-    targetSpan: 102,
-    defaultRotDeg: 0,
+    targetSpan: 115,
+    defaultRotDeg: 24,
     defaultScale: 1.0,
     defaultX: 0,
-    defaultY: -11.8,
-    defaultZ: -19,
+    defaultY: -2.0,
+    defaultZ: -48,
     defaultLighting: 1.0,
-    skyHex: 0x1e2c3a,
-  },
-  {
-    id: "bath_day",
-    name: "和風魔法湯屋",
-    subtitle: "3D 溫馨手繪房間 · CC-BY 4.0",
-    type: "glb_stage",
-    url: "/stages/bath_day.glb",
-    thumb: "/stages/bath_day_thumb.webp",
-    targetSpan: 110,
-    defaultRotDeg: 35,
-    defaultScale: 1.0,
-    defaultX: -3,
-    defaultY: -2.5,
-    defaultZ: -38,
-    defaultLighting: 1.0,
-    skyHex: 0x3b2c2a,
-  },
-  {
-    id: "space_hallway",
-    name: "星穹科幻船艙",
-    subtitle: "3D 科幻星艦廊道 · CC-BY 4.0",
-    type: "glb_stage",
-    url: "/stages/space_hallway.glb",
-    thumb: "/stages/space_hallway_thumb.webp",
-    targetSpan: 170,
-    defaultRotDeg: 0,
-    defaultScale: 1.0,
-    defaultX: 0,
-    defaultY: -1.2,
-    defaultZ: -22,
-    defaultLighting: 1.0,
-    skyHex: 0x0b0e16,
+    skyHex: 0x9cc8e6,
+    darkStage: false,
+    stageLightPreset: { hemiSky: 0xfff8e8, hemiGround: 0x364a38, hemiInt: 1.35, sunCol: 0xffebc4, sunInt: 1.8, fillCol: 0x9ec8ff, fillInt: 0.55 },
   },
 ];
 
 export const BG_TINT_PRESETS = {
-  neutral: { label: "中性自然白", hex: 0xffffff, css: "transparent" },
-  warm:    { label: "暖陽落日金", hex: 0xffe4c4, css: "rgba(255, 178, 96, 0.16)" },
-  cool:    { label: "清冷月夜藍", hex: 0xcce0ff, css: "rgba(96, 168, 255, 0.18)" },
-  cyber:   { label: "賽博霓虹紫", hex: 0xe6c8ff, css: "rgba(176, 98, 255, 0.18)" },
-  sakura:  { label: "櫻花柔光粉", hex: 0xffdce8, css: "rgba(255, 132, 180, 0.16)" },
+  neutral: {
+    label: "中性自然白",
+    hex: 0xffffff,
+    css: "transparent",
+    charShadowTint: [1.00, 1.00, 1.00],
+    charRimTint:    [1.00, 1.00, 1.00],
+    stageSunTint:   0xfff2e0,
+    stageFillTint:  0xaac6ff,
+  },
+  warm: {
+    label: "暖陽落日金",
+    hex: 0xffe4c4,
+    css: "rgba(255, 178, 96, 0.16)",
+    charShadowTint: [1.05, 0.95, 0.90],
+    charRimTint:    [1.10, 0.95, 0.80],
+    stageSunTint:   0xffcfa0,
+    stageFillTint:  0xc2b0d8,
+  },
+  cool: {
+    label: "清冷月夜藍",
+    hex: 0xcce0ff,
+    css: "rgba(96, 168, 255, 0.18)",
+    charShadowTint: [0.90, 0.94, 1.08],
+    charRimTint:    [0.82, 0.96, 1.15],
+    stageSunTint:   0xb8d4ff,
+    stageFillTint:  0x6888cc,
+  },
+  cyber: {
+    label: "賽博霓虹紫",
+    hex: 0xe6c8ff,
+    css: "rgba(176, 98, 255, 0.18)",
+    charShadowTint: [0.94, 0.86, 1.10],
+    charRimTint:    [1.08, 0.82, 1.18],
+    stageSunTint:   0xffb0e8,
+    stageFillTint:  0x58c8ff,
+  },
+  sakura: {
+    label: "櫻花柔光粉",
+    hex: 0xffdce8,
+    css: "rgba(255, 132, 180, 0.16)",
+    charShadowTint: [1.06, 0.92, 0.98],
+    charRimTint:    [1.12, 0.88, 0.98],
+    stageSunTint:   0xffd4e4,
+    stageFillTint:  0xc8c0ff,
+  },
 };
 
 export const DEFAULT_BG_STATE = {
-  presetId: "none",       // "none" | bundled id | "custom"
-  kind: "none",           // "none" | "glb_stage" | "pmx_stage" | "x_stage" | "hdr" | "pano360" | "image2d" | "video2d"
+  presetId: "none",
+  kind: "none",
   customName: "",
-  rotationDeg: 0,         // 0 .. 360
-  scale: 1.0,             // 0.25 .. 3.0
-  offsetX: 0.0,           // -40 .. +40
-  offsetY: 0.0,           // -20 .. +20
-  offsetZ: 0.0,           // -90 .. +40
-  lighting: 1.0,          // 0.2 .. 2.2
-  blur: 0,                // 0 .. 20 px (for 2D/video/pano backdrops)
+  rotationDeg: 0,
+  scale: 1.0,
+  offsetX: 0.0,
+  offsetY: 0.0,
+  offsetZ: 0.0,
+  lighting: 1.0,
+  blur: 0,
   tint: "neutral",
 };
 
@@ -146,11 +216,8 @@ function _guessMime(name) {
 
 function _decodeZipName(bytes, isUtf8) {
   if (isUtf8) return new TextDecoder("utf-8").decode(bytes);
-  try {
-    return new TextDecoder("shift-jis").decode(bytes);
-  } catch {
-    return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-  }
+  try { return new TextDecoder("shift-jis").decode(bytes); }
+  catch { return new TextDecoder("utf-8", { fatal: false }).decode(bytes); }
 }
 
 async function _inflateRaw(data) {
@@ -208,17 +275,32 @@ async function _extractZip(arrayBuffer) {
 }
 
 export class StageBackgroundManager {
-  constructor(scene, vrmGlbExt, opts = {}) {
-    this.scene = scene;
+  constructor(charScene, vrmGlbExt, opts = {}) {
+    this.charScene = charScene;
     this.vrmGlbExt = vrmGlbExt;
+    this.renderer = opts.renderer || null;
     this.baseUrlPrefix = opts.baseUrlPrefix || "";
-    this.dracoPath = opts.dracoPath || (this.baseUrlPrefix ? `${this.baseUrlPrefix}/vendor/three/examples/jsm/libs/draco/gltf/` : "/vendor/three/examples/jsm/libs/draco/gltf/");
+    const vendorBase = this.baseUrlPrefix
+      ? `${this.baseUrlPrefix}/vendor/three/examples/jsm`
+      : "/vendor/three/examples/jsm";
+    this.dracoPath = opts.dracoPath || `${vendorBase}/libs/draco/gltf/`;
+    this.basisPath = opts.basisPath || `${vendorBase}/libs/basis/`;
+
+    // PASS 1: Dedicated Stage PBR Scene (100% decoupled from Pass 2 Character NPR!)
+    this.stageScene = new THREE.Scene();
+    this._stageHemi = new THREE.HemisphereLight(0xdce8ff, 0x3a3448, 1.25);
+    this._stageSun = new THREE.DirectionalLight(0xfff1dc, 1.65);
+    this._stageSun.position.set(22, 34, 24);
+    this._stageFill = new THREE.DirectionalLight(0xaac4ff, 0.55);
+    this._stageFill.position.set(-20, 14, -18);
+    this.stageScene.add(this._stageHemi, this._stageSun, this._stageFill);
+    this._baseLightPreset = { hemiSky: 0xdce8ff, hemiGround: 0x3a3448, hemiInt: 1.25, sunCol: 0xfff1dc, sunInt: 1.65, fillCol: 0xaac4ff, fillInt: 0.55 };
 
     this.state = { ...DEFAULT_BG_STATE };
-    this._stageHolder = null;      // Active 3D stage wrapper (PMX / .X / GLB)
-    this._stageMixer = null;       // AnimationMixer for animated GLB stages (e.g. LittlestTokyo)
-    this._stageBaseColors = new WeakMap();
-    this._stageBaseSky = null;     // Optional sky dome color behind 3D stage
+    this._stageHolder = null;
+    this._stageMixer = null;
+    this._stageBaseSky = null;
+    this._isDarkStage = false;
     this._domeMesh = null;
     this._domeMat = null;
     this._rawImageSource = null;
@@ -226,10 +308,15 @@ export class StageBackgroundManager {
     this._blobUrls = [];
     this._pausedForDesktopTransparent = false;
 
+    // Full glTF 2.0 decoder stack (Draco + KTX2 BasisU + Meshopt)
     this._draco = new DRACOLoader();
     this._draco.setDecoderPath(this.dracoPath);
-    this._gltfLoader = new GLTFLoader();
-    this._gltfLoader.setDRACOLoader(this._draco);
+    this._ktx2 = new KTX2Loader();
+    this._ktx2.setTranscoderPath(this.basisPath);
+    if (this.renderer) {
+      try { this._ktx2.detectSupport(this.renderer); } catch {}
+    }
+    this._gltfLoader = this._createGltfLoader();
 
     // 2D / Video DOM Backdrop (only used if user imports 2D wallpaper/video)
     this._domWrap = null;
@@ -237,6 +324,14 @@ export class StageBackgroundManager {
     this._domVideo = null;
     this._domTint = null;
     this._ensureDomLayer();
+  }
+
+  _createGltfLoader(manager) {
+    const loader = manager ? new GLTFLoader(manager) : new GLTFLoader();
+    loader.setDRACOLoader(this._draco);
+    loader.setKTX2Loader(this._ktx2);
+    loader.setMeshoptDecoder(MeshoptDecoder);
+    return loader;
   }
 
   _resolveUrl(u) {
@@ -275,6 +370,28 @@ export class StageBackgroundManager {
   setTransparentDesktopMode(isTransparent) {
     this._pausedForDesktopTransparent = Boolean(isTransparent);
     this._syncVisibility();
+    this._syncCharacterEnvMood();
+  }
+
+  hasVisiblePass1() {
+    if (this._pausedForDesktopTransparent || this.state.kind === "none") return false;
+    return (
+      this.state.kind === "glb_stage" ||
+      this.state.kind === "pmx_stage" ||
+      this.state.kind === "x_stage" ||
+      this.state.kind === "pano360" ||
+      this.state.kind === "hdr"
+    );
+  }
+
+  /**
+   * Executes Pass 1 (Stage PBR + Sky Dome) into the active render target/screen.
+   * Caller must follow with Pass 2 (Character NPR) WITHOUT clearing the depth buffer!
+   */
+  renderPass1(renderer, camera) {
+    if (!this.hasVisiblePass1()) return false;
+    renderer.render(this.stageScene, camera);
+    return true;
   }
 
   update(dt) {
@@ -301,6 +418,25 @@ export class StageBackgroundManager {
     }
   }
 
+  /**
+   * Skill Principle A & E: Harmonizes ONLY the character's subtle shadow hue, back-rim hue/strength,
+   * and room-matched luminance with the active stage mood — zero stage PBR light spill onto anime skin!
+   */
+  _syncCharacterEnvMood() {
+    if (this._pausedForDesktopTransparent || this.state.kind === "none") {
+      setAnimeEnvMood({ shadowTint: [1, 1, 1], rimTint: [1, 1, 1], rimBoost: 1.0, valScale: 1.0 });
+      return;
+    }
+    const tintInfo = BG_TINT_PRESETS[this.state.tint] || BG_TINT_PRESETS.neutral;
+    const isDark = this._isDarkStage || this.state.tint === "cool" || this.state.tint === "cyber";
+    setAnimeEnvMood({
+      shadowTint: tintInfo.charShadowTint,
+      rimTint: tintInfo.charRimTint,
+      rimBoost: isDark ? 1.55 : 1.08,
+      valScale: isDark ? 0.93 : 0.98,
+    });
+  }
+
   _revokeBlobs() {
     for (const u of this._blobUrls) {
       try { URL.revokeObjectURL(u); } catch {}
@@ -314,7 +450,7 @@ export class StageBackgroundManager {
       this._stageMixer = null;
     }
     if (this._stageHolder) {
-      this.scene.remove(this._stageHolder);
+      this.stageScene.remove(this._stageHolder);
       this._stageHolder.traverse((o) => {
         if (o.isMesh) {
           o.geometry?.dispose();
@@ -329,11 +465,12 @@ export class StageBackgroundManager {
       this._stageHolder = null;
     }
     this._stageBaseSky = null;
+    this._isDarkStage = false;
   }
 
   _clearDome() {
     if (this._domeMesh) {
-      this.scene.remove(this._domeMesh);
+      this.stageScene.remove(this._domeMesh);
       this._domeMesh.geometry?.dispose();
       this._domeMesh = null;
     }
@@ -370,20 +507,19 @@ export class StageBackgroundManager {
     this._revokeBlobs();
     this.state = { ...DEFAULT_BG_STATE };
     this._syncVisibility();
+    this._syncCharacterEnvMood();
   }
 
   _mountSolidSkyBackdrop(hexColor) {
     this._clearDome();
     if (hexColor === null || hexColor === undefined) return;
     this._stageBaseSky = hexColor;
-    const geo = new THREE.SphereGeometry(360, 24, 16);
+    const geo = new THREE.SphereGeometry(720, 24, 16);
     geo.scale(-1, 1, 1);
     const mat = new THREE.MeshBasicMaterial({ color: hexColor, depthWrite: false });
-    mat.userData.outlineParameters = { visible: false };
     const mesh = new THREE.Mesh(geo, mat);
     mesh.renderOrder = -120;
-    mesh.userData.outlineParameters = { visible: false };
-    this.scene.add(mesh);
+    this.stageScene.add(mesh);
     this._domeMesh = mesh;
     this._domeMat = mat;
   }
@@ -398,44 +534,34 @@ export class StageBackgroundManager {
     box.getCenter(center);
     const maxDim = Math.max(size.x, size.y, size.z, 0.001);
 
-    let baseScale = 1.0;
-    if (opts.targetSpan) {
-      baseScale = opts.targetSpan / maxDim;
-    } else if (opts.preserveNaturalMmdScale) {
-      // Standard MMD stages already use ~1 unit = 8cm (span 30..400). Only auto-scale extreme outliers!
-      if (maxDim < 18 || maxDim > 450) baseScale = 110 / maxDim;
-    } else {
-      baseScale = 110 / maxDim;
-    }
-
-    // Prepare materials: disable character ink outline + cache base colors for live lighting/tint adjustments
-    rootObj.traverse((o) => {
-      if (!o.isMesh) return;
-      o.userData.outlineParameters = { visible: false };
-      o.castShadow = false;
-      o.receiveShadow = false;
-      const ms = Array.isArray(o.material) ? o.material : [o.material];
-      ms.forEach((m) => {
-        if (!m) return;
-        m.userData = m.userData || {};
-        m.userData.outlineParameters = { visible: false };
-        if (m.color && !this._stageBaseColors.has(m)) {
-          this._stageBaseColors.set(m, m.color.clone());
-        }
-      });
-    });
-
     const holder = new THREE.Group();
     holder.name = "StageBackground3D";
-    rootObj.scale.multiplyScalar(baseScale);
-    rootObj.position.set(
-      -center.x * baseScale,
-      -box.min.y * baseScale,
-      -center.z * baseScale
-    );
+
+    if (opts.nativeOrigin) {
+      // Standard MMD .pmx/.x stages natively place the dance floor at (0, 0, 0)
+      const s = maxDim < 18 ? 110 / maxDim : 1.0;
+      rootObj.scale.multiplyScalar(s);
+    } else {
+      const baseScale = (opts.targetSpan || 120) / maxDim;
+      rootObj.scale.multiplyScalar(baseScale);
+      rootObj.position.set(-center.x * baseScale, -box.min.y * baseScale, -center.z * baseScale);
+    }
+
+    rootObj.traverse((o) => {
+      if (!o.isMesh) return;
+      o.castShadow = false;
+      o.receiveShadow = false;
+      o.frustumCulled = false;
+    });
+
     holder.add(rootObj);
-    this.scene.add(holder);
+    this.stageScene.add(holder);
     this._stageHolder = holder;
+    this._isDarkStage = Boolean(opts.darkStage);
+    this._baseLightPreset = opts.stageLightPreset || {
+      hemiSky: 0xdce8ff, hemiGround: 0x3a3448, hemiInt: 1.25,
+      sunCol: 0xfff1dc, sunInt: 1.6, fillCol: 0xaac4ff, fillInt: 0.55,
+    };
 
     if (opts.animations?.length) {
       this._stageMixer = new THREE.AnimationMixer(rootObj);
@@ -462,10 +588,19 @@ export class StageBackgroundManager {
 
     const url = this._resolveUrl(preset.url);
     const gltf = await this._gltfLoader.loadAsync(url);
+    if (preset.bakedTexUrl) {
+      const tex = await new THREE.TextureLoader().loadAsync(this._resolveUrl(preset.bakedTexUrl));
+      tex.flipY = false;
+      tex.colorSpace = THREE.SRGBColorSpace;
+      const mat = new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide });
+      gltf.scene.traverse((o) => { if (o.isMesh) o.material = mat; });
+    }
     this._mount3DStageRoot(gltf.scene, {
       targetSpan: preset.targetSpan,
       animations: gltf.animations || [],
       skyHex: preset.skyHex,
+      darkStage: preset.darkStage,
+      stageLightPreset: preset.stageLightPreset,
     });
 
     this.state = {
@@ -487,14 +622,6 @@ export class StageBackgroundManager {
     return this.getState();
   }
 
-  /**
-   * Imports ANY MMD / 3D stage or backdrop file(s):
-   *  - .zip -> Extracts in browser memory and loads .pmx / .pmd / .x / .glb stage with all textures!
-   *  - .pmx / .pmd -> MMD 3D Stage (single file or multi-selected with textures)
-   *  - .x -> DirectX MMD Stage / Skydome / Accessory
-   *  - .glb / .gltf -> Blender / Sketchfab 3D Stage
-   *  - .hdr / .png / .jpg / .webp / .mp4 / .webm -> Optional HDRI / 2D / Video backdrop
-   */
   async importFile(fileOrList, opts = {}) {
     const files = fileOrList instanceof FileList || Array.isArray(fileOrList)
       ? Array.from(fileOrList)
@@ -507,13 +634,11 @@ export class StageBackgroundManager {
     this.vrmGlbExt?.clearBackgroundScene?.();
     this._revokeBlobs();
 
-    // Expand .zip or collect multi-file selection into virtual filesystem
     const entries = [];
     for (const f of files) {
       const low = f.name.toLowerCase();
       if (low.endsWith(".zip")) {
-        const extracted = await _extractZip(await f.arrayBuffer());
-        entries.push(...extracted);
+        entries.push(...(await _extractZip(await f.arrayBuffer())));
       } else {
         entries.push({
           path: (f.webkitRelativePath || f.name).replace(/\\/g, "/"),
@@ -528,15 +653,13 @@ export class StageBackgroundManager {
     const xEntries = entries.filter((e) => /\.x$/i.test(e.name));
     const glbEntries = entries.filter((e) => /\.(glb|gltf)$/i.test(e.name));
 
-    // Build virtual texture lookup table for PMX / .X / GLTF multi-file bundles
     const vMap = new Map();
     const bMap = new Map();
     for (const e of entries) {
       const url = URL.createObjectURL(e.blob);
       this._blobUrls.push(url);
       e.blobUrl = url;
-      const nk = _normKey(e.path);
-      vMap.set(nk, url);
+      vMap.set(_normKey(e.path), url);
       bMap.set(e.name.toLowerCase(), url);
     }
 
@@ -560,7 +683,7 @@ export class StageBackgroundManager {
       return null;
     };
 
-    // 1. MMD .pmx / .pmd Stage!
+    // 1. MMD .pmx / .pmd Stage (with empty-morph strip, skin-attr strip, diffuse=0 lift & texture await!)
     if (pmxEntries.length) {
       pmxEntries.sort((a, b) => (b.blob.size || 0) - (a.blob.size || 0));
       const mainPmx = pmxEntries[0];
@@ -568,7 +691,9 @@ export class StageBackgroundManager {
       const dirPrefix = parts.length > 1 ? parts.slice(0, -1).join("/") : "";
       const resolver = makeTexResolver(dirPrefix);
 
-      const mgr = new THREE.LoadingManager();
+      let texDoneResolve;
+      const texDone = new Promise((r) => { texDoneResolve = r; });
+      const mgr = new THREE.LoadingManager(() => texDoneResolve());
       mgr.setURLModifier((u) => resolver(u) || u);
       const mmdLoader = new MMDLoader(mgr);
       const ext = mainPmx.name.toLowerCase().endsWith(".pmd") ? "pmd" : "pmx";
@@ -576,78 +701,76 @@ export class StageBackgroundManager {
       vMap.set(_normKey(`${dirPrefix ? dirPrefix + "/" : ""}${mainPmx.name}`), mainPmx.blobUrl);
 
       const rawSkinned = await new Promise((resolve, reject) => {
-        mmdLoader.load(virtualUrl, resolve, undefined, (err) => {
-          // Fallback directly to blobUrl if virtualUrl failed
+        mmdLoader.load(virtualUrl, resolve, undefined, () => {
           mmdLoader.load(mainPmx.blobUrl, resolve, undefined, reject);
         });
       });
+      await Promise.race([texDone, new Promise((r) => setTimeout(r, 1200))]);
 
-      // CRITICAL (Three.js r168): Static PMX stages carry empty morphAttributes which break SkinnedMesh shaders.
-      // Rebuild cleanly as a plain THREE.Mesh with morphAttributes cleared & DoubleSide materials!
-      const geom = rawSkinned.geometry;
-      if (geom) {
-        geom.morphAttributes = {};
-        if (!geom.attributes.normal) geom.computeVertexNormals();
-      }
+      const geom = rawSkinned.geometry.clone();
+      geom.morphAttributes = {};
+      geom.deleteAttribute("skinIndex");
+      geom.deleteAttribute("skinWeight");
+      if (!geom.attributes.normal) geom.computeVertexNormals();
+
       const rawMats = Array.isArray(rawSkinned.material) ? rawSkinned.material : [rawSkinned.material];
       const stageMats = rawMats.map((m) => {
         if (!m) return new THREE.MeshStandardMaterial({ color: 0xcccccc, side: THREE.DoubleSide });
+        const c = m.color ? m.color.clone() : new THREE.Color(1, 1, 1);
+        const em = m.emissive ? m.emissive.clone() : new THREE.Color(0, 0, 0);
+        // MMD stages often store diffuse=0 and rely on texture + ambient; lift near-black textured diffuse!
+        if (m.map && c.r + c.g + c.b < 0.15) {
+          c.setRGB(Math.max(0.88, em.r), Math.max(0.88, em.g), Math.max(0.88, em.b));
+        }
+        const isGlow = /led|neon|light|line|glow|lamp|screen|spot|sky|dome|star|sign/i.test(m.name || "");
         const sm = new THREE.MeshStandardMaterial({
-          color: m.color ? m.color.clone() : new THREE.Color(0xffffff),
+          color: c,
           map: m.map || null,
-          emissive: m.emissive ? m.emissive.clone() : new THREE.Color(0x000000),
-          emissiveIntensity: 0.35,
-          roughness: 0.85,
-          metalness: 0.05,
+          emissive: isGlow ? (m.map ? new THREE.Color(0xffffff) : c.clone()) : em,
+          emissiveMap: isGlow && m.map ? m.map : null,
+          emissiveIntensity: isGlow ? 0.85 : 0.25,
+          roughness: 0.82,
+          metalness: 0.08,
           transparent: Boolean(m.transparent || (m.opacity !== undefined && m.opacity < 0.99)),
           opacity: m.opacity !== undefined ? m.opacity : 1.0,
-          alphaTest: m.map ? 0.15 : 0.0,
+          alphaTest: m.map ? 0.08 : 0.0,
           side: THREE.DoubleSide,
         });
         if (sm.map) sm.map.colorSpace = THREE.SRGBColorSpace;
-        sm.userData.outlineParameters = { visible: false };
         return sm;
       });
       const plainStageMesh = new THREE.Mesh(geom, stageMats);
       const wrapGroup = new THREE.Group();
       wrapGroup.add(plainStageMesh);
 
-      this._mount3DStageRoot(wrapGroup, { preserveNaturalMmdScale: true, skyHex: null });
+      this._mount3DStageRoot(wrapGroup, { nativeOrigin: true, skyHex: null });
       const displayName = mainPmx.name.replace(/\.(pmx|pmd)$/i, "");
-      this.state = {
-        ...DEFAULT_BG_STATE,
-        presetId: "custom",
-        kind: "pmx_stage",
-        customName: displayName,
-      };
+      this.state = { ...DEFAULT_BG_STATE, presetId: "custom", kind: "pmx_stage", customName: displayName };
       this.updateAdjustments(this.state);
       this._syncVisibility();
       return { kind: "pmx_stage", name: displayName, label: `MMD 3D 舞台 (.${ext})：${mainPmx.name}` };
     }
 
-    // 2. MMD DirectX .x Stage / Skydome / Accessory!
+    // 2. MMD DirectX .x Stage / Skydome / Accessory
     if (xEntries.length) {
       xEntries.sort((a, b) => (b.blob.size || 0) - (a.blob.size || 0));
       const mainX = xEntries[0];
       const parts = _normKey(mainX.path).split("/");
       const dirPrefix = parts.length > 1 ? parts.slice(0, -1).join("/") : "";
-      const buf = mainX.data ? mainX.data.buffer.slice(mainX.data.byteOffset, mainX.data.byteOffset + mainX.data.byteLength) : await mainX.blob.arrayBuffer();
+      const buf = mainX.data
+        ? mainX.data.buffer.slice(mainX.data.byteOffset, mainX.data.byteOffset + mainX.data.byteLength)
+        : await mainX.blob.arrayBuffer();
       const xGroup = parseDirectXStage(buf, makeTexResolver(dirPrefix));
 
-      this._mount3DStageRoot(xGroup, { preserveNaturalMmdScale: true, skyHex: null });
+      this._mount3DStageRoot(xGroup, { nativeOrigin: true, skyHex: null });
       const displayName = mainX.name.replace(/\.x$/i, "");
-      this.state = {
-        ...DEFAULT_BG_STATE,
-        presetId: "custom",
-        kind: "x_stage",
-        customName: displayName,
-      };
+      this.state = { ...DEFAULT_BG_STATE, presetId: "custom", kind: "x_stage", customName: displayName };
       this.updateAdjustments(this.state);
       this._syncVisibility();
       return { kind: "x_stage", name: displayName, label: `MMD DirectX 舞台 (.x)：${mainX.name}` };
     }
 
-    // 3. Blender / Sketchfab .glb / .gltf 3D Stage!
+    // 3. Blender / Sketchfab .glb / .gltf 3D Stage (Draco + KTX2 + Meshopt)
     if (glbEntries.length) {
       glbEntries.sort((a, b) => (b.blob.size || 0) - (a.blob.size || 0));
       const mainGlb = glbEntries[0];
@@ -656,22 +779,12 @@ export class StageBackgroundManager {
       const resolver = makeTexResolver(dirPrefix);
       const mgr = new THREE.LoadingManager();
       mgr.setURLModifier((u) => resolver(u) || u);
-      const loader = new GLTFLoader(mgr);
-      loader.setDRACOLoader(this._draco);
+      const loader = this._createGltfLoader(mgr);
       const gltf = await loader.loadAsync(mainGlb.blobUrl);
 
-      this._mount3DStageRoot(gltf.scene, {
-        targetSpan: 120,
-        animations: gltf.animations || [],
-        skyHex: null,
-      });
+      this._mount3DStageRoot(gltf.scene, { targetSpan: 120, animations: gltf.animations || [], skyHex: null });
       const displayName = mainGlb.name.replace(/\.(glb|gltf)$/i, "");
-      this.state = {
-        ...DEFAULT_BG_STATE,
-        presetId: "custom",
-        kind: "glb_stage",
-        customName: displayName,
-      };
+      this.state = { ...DEFAULT_BG_STATE, presetId: "custom", kind: "glb_stage", customName: displayName };
       this.updateAdjustments(this.state);
       this._syncVisibility();
       return { kind: "glb_stage", name: displayName, label: `3D 舞台場景：${mainGlb.name}` };
@@ -751,11 +864,9 @@ export class StageBackgroundManager {
     const geo = new THREE.SphereGeometry(220, 48, 32);
     geo.scale(-1, 1, 1);
     const mat = new THREE.MeshBasicMaterial({ map: tex, depthWrite: false, color: 0xffffff });
-    mat.userData.outlineParameters = { visible: false };
     const mesh = new THREE.Mesh(geo, mat);
     mesh.renderOrder = -100;
-    mesh.userData.outlineParameters = { visible: false };
-    this.scene.add(mesh);
+    this.stageScene.add(mesh);
     this._domeMesh = mesh;
     this._domeMat = mat;
   }
@@ -769,49 +880,14 @@ export class StageBackgroundManager {
     const geo = new THREE.SphereGeometry(220, 48, 32);
     geo.scale(-1, 1, 1);
     const mat = new THREE.MeshBasicMaterial({ map: hdrTex, depthWrite: false, color: 0xffffff });
-    mat.userData.outlineParameters = { visible: false };
     const mesh = new THREE.Mesh(geo, mat);
     mesh.renderOrder = -100;
-    mesh.userData.outlineParameters = { visible: false };
-    this.scene.add(mesh);
+    this.stageScene.add(mesh);
     this._domeMesh = mesh;
     this._domeMat = mat;
   }
 
-  _applyBlurToDome(blurPx) {
-    if (!this._rawImageSource || !this._domeMat) return;
-    const px = Math.max(0, Math.min(20, Math.round(blurPx || 0)));
-    if (px === 0) {
-      const tex = new THREE.Texture(this._rawImageSource);
-      tex.colorSpace = THREE.SRGBColorSpace;
-      tex.wrapS = THREE.RepeatWrapping;
-      tex.needsUpdate = true;
-      this._activeTex?.dispose();
-      this._activeTex = tex;
-      this._domeMat.map = tex;
-      this._domeMat.needsUpdate = true;
-      return;
-    }
-    const w = Math.min(1024, this._rawImageSource.naturalWidth || 1024);
-    const h = Math.min(512, this._rawImageSource.naturalHeight || 512);
-    const c = document.createElement("canvas");
-    c.width = w;
-    c.height = h;
-    const ctx = c.getContext("2d");
-    ctx.filter = `blur(${px * 1.15}px)`;
-    ctx.drawImage(this._rawImageSource, -px * 2, -px * 2, w + px * 4, h + px * 4);
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.needsUpdate = true;
-    this._activeTex?.dispose();
-    this._activeTex = tex;
-    this._domeMat.map = tex;
-    this._domeMat.needsUpdate = true;
-  }
-
   updateAdjustments(patch = {}) {
-    const prevBlur = this.state.blur;
     this.state = { ...this.state, ...patch };
     const s = this.state;
     const tintInfo = BG_TINT_PRESETS[s.tint] || BG_TINT_PRESETS.neutral;
@@ -822,41 +898,50 @@ export class StageBackgroundManager {
     const oy = Number(s.offsetY) || 0;
     const oz = Number(s.offsetZ) || 0;
 
-    // 1. Real 3D Stage (GLB / MMD PMX / DirectX .X)
+    // 1. Update Pass-1 Stage PBR Lights (NEVER touches Pass-2 Character NPR lights!)
+    const lp = this._baseLightPreset;
+    const tintCol = new THREE.Color(tintInfo.hex);
+    this._stageHemi.color.setHex(lp.hemiSky).lerp(tintCol, s.tint === "neutral" ? 0 : 0.35);
+    this._stageHemi.groundColor.setHex(lp.hemiGround);
+    this._stageHemi.intensity = lp.hemiInt * lit;
+
+    this._stageSun.color.setHex(s.tint === "neutral" ? lp.sunCol : tintInfo.stageSunTint);
+    this._stageSun.intensity = lp.sunInt * lit;
+
+    this._stageFill.color.setHex(s.tint === "neutral" ? lp.fillCol : tintInfo.stageFillTint);
+    this._stageFill.intensity = lp.fillInt * lit;
+
+    // 2. Transform 3D Stage
     if (this._stageHolder && (s.kind === "glb_stage" || s.kind === "pmx_stage" || s.kind === "x_stage")) {
       this._stageHolder.rotation.y = rotRad;
       this._stageHolder.scale.setScalar(scl);
       this._stageHolder.position.set(ox, oy, oz);
 
-      const tintColor = new THREE.Color(tintInfo.hex);
+      // For baked MeshBasicMaterial rooms, also modulate material brightness smoothly
       this._stageHolder.traverse((o) => {
         if (!o.isMesh || !o.material) return;
         const ms = Array.isArray(o.material) ? o.material : [o.material];
         ms.forEach((m) => {
-          const base = this._stageBaseColors.get(m);
-          if (base && m.color) {
-            m.color.copy(base).multiply(tintColor).multiplyScalar(lit);
+          if (m.isMeshBasicMaterial && m.color) {
+            m.color.setHex(tintInfo.hex).multiplyScalar(lit);
           }
         });
       });
 
       if (this._domeMat && this._stageBaseSky !== null) {
-        this._domeMat.color.setHex(this._stageBaseSky).multiply(tintColor).multiplyScalar(Math.min(1.5, lit));
+        this._domeMat.color.setHex(this._stageBaseSky).multiply(tintCol).multiplyScalar(Math.min(1.5, lit));
       }
     }
 
-    // 2. 360° Pano / HDRI Dome (user-imported)
+    // 3. 360° Pano / HDRI Dome
     if (this._domeMesh && this._domeMat && (s.kind === "pano360" || s.kind === "hdr")) {
       this._domeMesh.rotation.y = rotRad;
       this._domeMesh.position.y = oy * 3.0;
       this._domeMesh.scale.set(scl, scl, scl);
       this._domeMat.color.setHex(tintInfo.hex).multiplyScalar(lit);
-      if (s.kind === "pano360" && patch.blur !== undefined && Math.round(patch.blur) !== Math.round(prevBlur)) {
-        this._applyBlurToDome(s.blur);
-      }
     }
 
-    // 3. 2D Image / Video Backdrop (user-imported)
+    // 4. 2D Image / Video Backdrop
     if (this._domWrap && (s.kind === "image2d" || s.kind === "video2d")) {
       const targetEl = s.kind === "video2d" ? this._domVideo : this._domImg;
       if (targetEl) {
@@ -867,10 +952,11 @@ export class StageBackgroundManager {
         targetEl.style.transform = `translate(${panPct}%, ${shiftY}%) scale(${autoPad.toFixed(3)})`;
         targetEl.style.filter = `brightness(${lit.toFixed(2)}) blur(${blurPx}px)`;
       }
-      if (this._domTint) {
-        this._domTint.style.background = tintInfo.css;
-      }
+      if (this._domTint) this._domTint.style.background = tintInfo.css;
     }
+
+    // 5. Harmonize Pass-2 Character Shadow & Rim Mood (Principle A & E)
+    this._syncCharacterEnvMood();
   }
 
   getState() {

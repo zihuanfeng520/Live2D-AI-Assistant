@@ -690,7 +690,7 @@ class HanserApp {
       fetch("/api/desktop/open-browser", { method: "POST" }).catch(() => {});
     });
 
-    // Native smooth window drag anywhere on top bar (non-button space) OR dedicated ✥ move button
+    // Native smooth window drag anywhere on top bar (non-button space) OR dedicated move button
     const startWindowMove = (e) => {
       if (!this.isDesktopApp || e.button !== 0) return;
       e.preventDefault();

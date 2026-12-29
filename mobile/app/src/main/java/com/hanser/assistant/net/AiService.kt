@@ -45,6 +45,20 @@ data class AiReply(
     val model: String
 )
 
+private val RETIRED_DEEPSEEK_MODELS = mapOf(
+    "deepseek-chat" to "deepseek-flash",
+    "deepseek-reasoner" to "deepseek-v4-pro"
+)
+private val OPENAI_NEXTGEN_RE = Regex("(?:^|/)(?:gpt-6|gpt-5|o[134](?:[-.]|$))", RegexOption.IGNORE_CASE)
+
+private fun normalizeDeepSeekModel(model: String): String {
+    val trimmed = model.trim()
+    if (trimmed.isEmpty()) return "deepseek-flash"
+    return RETIRED_DEEPSEEK_MODELS[trimmed.lowercase()] ?: trimmed
+}
+
+private fun isOpenAiNextGenModel(model: String): Boolean = OPENAI_NEXTGEN_RE.containsMatchIn(model.trim())
+
 class AiServiceError(message: String) : RuntimeException(message)
 
 fun parseAiResponse(raw: String): ParsedAiOutput {
@@ -167,7 +181,7 @@ class AiService(private val vault: SecretVault) {
         val apiKey = vault.get("gemini_api_key")
         if (apiKey.isBlank()) throw AiServiceError("尚未設定 Gemini API Key，請先到「設定 → AI 與視覺」輸入金鑰。")
 
-        val model = cfg.ai.gemini_model.trim().ifBlank { "gemini-2.5-flash" }
+        val model = cfg.ai.gemini_model.trim().ifBlank { "gemini-3.8-flash" }
         val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:streamGenerateContent?alt=sse"
 
         val contents = JsonArray()
@@ -264,9 +278,135 @@ class AiService(private val vault: SecretVault) {
                                 if (parts != null) {
                                     val piece = StringBuilder()
                                     for (el in parts) {
-                                        el.asJsonObject.get("text")?.asString?.let { piece.append(it) }
+                                        val pObj = el.asJsonObject
+                                        val isThought = pObj.get("thought")?.takeIf { !it.isJsonNull }?.asBoolean == true
+                                        if (isThought) continue
+                                        pObj.get("text")?.takeIf { !it.isJsonNull }?.asString?.let { piece.append(it) }
                                     }
                                     if (piece.isNotEmpty()) onPiece(piece.toString())
+                                }
+                            } catch (_: Exception) {}
+                        }
+                    }
+                    line = reader.readLine()
+                }
+            }
+        }
+    }
+
+    private suspend fun streamOpenAiResponses(
+        cfg: AppConfig,
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        systemPrompt: String,
+        history: List<ChatMessage>,
+        userText: String,
+        images: List<StagedImage>,
+        recentImages: List<Pair<String, StagedImage>>,
+        onPiece: suspend (String) -> Unit
+    ) {
+        val inputItems = JsonArray().apply {
+            for (m in history) {
+                val isUser = m.role == "user"
+                add(JsonObject().apply {
+                    addProperty("role", if (isUser) "user" else "assistant")
+                    add("content", JsonArray().apply {
+                        add(JsonObject().apply {
+                            addProperty("type", if (isUser) "input_text" else "output_text")
+                            addProperty("text", m.content)
+                        })
+                    })
+                })
+            }
+            val userContent = JsonArray().apply {
+                if (recentImages.isEmpty()) {
+                    add(JsonObject().apply {
+                        addProperty("type", "input_text")
+                        addProperty("text", userText)
+                    })
+                    for (img in images) {
+                        add(JsonObject().apply {
+                            addProperty("type", "input_image")
+                            addProperty("image_url", "data:image/jpeg;base64,${img.base64}")
+                            addProperty("detail", "auto")
+                        })
+                    }
+                } else {
+                    recentImages.forEachIndexed { idx, (label, img) ->
+                        add(JsonObject().apply {
+                            addProperty("type", "input_text")
+                            addProperty("text", "[稍早看過的歷史畫面 ${idx + 1}（$label）]")
+                        })
+                        add(JsonObject().apply {
+                            addProperty("type", "input_image")
+                            addProperty("image_url", "data:image/jpeg;base64,${img.base64}")
+                            addProperty("detail", "auto")
+                        })
+                    }
+                    if (images.isNotEmpty()) {
+                        add(JsonObject().apply {
+                            addProperty("type", "input_text")
+                            addProperty("text", "[以下為目前最新畫面，請結合前述歷史畫面對比或回應使用者]")
+                        })
+                        for (img in images) {
+                            add(JsonObject().apply {
+                                addProperty("type", "input_image")
+                                addProperty("image_url", "data:image/jpeg;base64,${img.base64}")
+                                addProperty("detail", "auto")
+                            })
+                        }
+                        add(JsonObject().apply {
+                            addProperty("type", "input_text")
+                            addProperty("text", userText)
+                        })
+                    } else {
+                        add(JsonObject().apply {
+                            addProperty("type", "input_text")
+                            addProperty("text", "[以上為稍早看過的最近 ${recentImages.size} 張畫面，僅供回答使用者追問時參考]\n$userText")
+                        })
+                    }
+                }
+            }
+            add(JsonObject().apply {
+                addProperty("role", "user")
+                add("content", userContent)
+            })
+        }
+
+        val payload = JsonObject().apply {
+            addProperty("model", model)
+            addProperty("instructions", systemPrompt)
+            add("input", inputItems)
+            addProperty("max_output_tokens", maxOf(cfg.ai.max_tokens, 2048))
+            addProperty("stream", true)
+        }
+
+        val req = Request.Builder()
+            .url("$baseUrl/responses")
+            .addHeader("Content-Type", "application/json")
+            .addHeader("Authorization", "Bearer $apiKey")
+            .post(gson.toJson(payload).toRequestBody(jsonMedia))
+            .build()
+
+        client(cfg.ai.timeout_seconds).newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                val errBody = resp.body?.string().orEmpty().take(240)
+                throw AiServiceError("openai API 回傳錯誤 (${resp.code})：$errBody")
+            }
+            val body = resp.body ?: throw AiServiceError("openai 回傳空白內容")
+            BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8)).use { reader ->
+                var line = reader.readLine()
+                while (line != null) {
+                    if (line.startsWith("data:")) {
+                        val raw = line.substring(5).trim()
+                        if (raw == "[DONE]") break
+                        if (raw.isNotEmpty()) {
+                            try {
+                                val obj = gson.fromJson(raw, JsonObject::class.java)
+                                if (obj.get("type")?.takeIf { !it.isJsonNull }?.asString == "response.output_text.delta") {
+                                    val piece = obj.get("delta")?.takeIf { !it.isJsonNull }?.asString
+                                    if (!piece.isNullOrEmpty()) onPiece(piece)
                                 }
                             } catch (_: Exception) {}
                         }
@@ -291,12 +431,12 @@ class AiService(private val vault: SecretVault) {
             "deepseek" -> Triple(
                 vault.get("deepseek_api_key").ifBlank { throw AiServiceError("尚未設定 DeepSeek API Key，請先到設定輸入金鑰。") },
                 cfg.ai.deepseek_base_url.trimEnd('/'),
-                cfg.ai.deepseek_model.trim().ifBlank { "deepseek-chat" }
+                normalizeDeepSeekModel(cfg.ai.deepseek_model)
             )
             "openai" -> Triple(
                 vault.get("openai_api_key").ifBlank { throw AiServiceError("尚未設定 OpenAI API Key，請先到設定輸入金鑰。") },
                 cfg.ai.openai_base_url.trimEnd('/'),
-                cfg.ai.openai_model.trim().ifBlank { "gpt-4o-mini" }
+                cfg.ai.openai_model.trim().ifBlank { "gpt-6-luna" }
             )
             "local_llm" -> Triple(
                 vault.get("local_llm_api_key"),
@@ -308,6 +448,11 @@ class AiService(private val vault: SecretVault) {
                 cfg.ai.custom_base_url.trimEnd('/'),
                 cfg.ai.custom_model.trim().ifBlank { "local-model" }
             )
+        }
+
+        if (provider == "openai" && baseUrl.lowercase().contains("api.openai.com") && isOpenAiNextGenModel(model)) {
+            streamOpenAiResponses(cfg, baseUrl, apiKey, model, systemPrompt, history, userText, images, recentImages, onPiece)
+            return
         }
 
         val messages = JsonArray().apply {
@@ -398,11 +543,16 @@ class AiService(private val vault: SecretVault) {
             cfg.ai.max_tokens
         }
 
+        val nextGenOai = isOpenAiNextGenModel(model)
         val payload = JsonObject().apply {
             addProperty("model", model)
             add("messages", messages)
-            addProperty("temperature", cfg.ai.temperature)
-            addProperty("max_tokens", effectiveMaxTokens)
+            if (nextGenOai) {
+                addProperty("max_completion_tokens", maxOf(effectiveMaxTokens, 2048))
+            } else {
+                addProperty("temperature", cfg.ai.temperature)
+                addProperty("max_tokens", effectiveMaxTokens)
+            }
             addProperty("stream", true)
         }
 

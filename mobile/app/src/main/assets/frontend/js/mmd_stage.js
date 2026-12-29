@@ -136,7 +136,7 @@ export class MMDStage {
     this.audioEngine = audioEngine;
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(35, 1, 0.5, 1000);
+    this.camera = new THREE.PerspectiveCamera(35, 1, 0.5, 5000);
     this.camera.position.set(0, 10.2, 37.5);
 
     this.renderer = new THREE.WebGLRenderer({
@@ -149,8 +149,8 @@ export class MMDStage {
     });
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    // Standard color space with NoToneMapping (Blender Standard equivalent): keeps anime whites & creamy skin pure!
     this.renderer.toneMapping = THREE.NoToneMapping;
+    this.renderer.autoClear = false;
 
     this.outlineEffect = new OutlineEffect(this.renderer, {
       defaultThickness: 0.0012,
@@ -177,7 +177,7 @@ export class MMDStage {
     this.isStarterMode = false;
     this.isVrmGlbMode = false;
     this.vrmGlb = new VrmGlbStageExtension(this.scene);
-    this.bgManager = new StageBackgroundManager(this.scene, this.vrmGlb, { baseUrlPrefix: "" });
+    this.bgManager = new StageBackgroundManager(this.scene, this.vrmGlb, { baseUrlPrefix: "", renderer: this.renderer });
     this._bgBlobUrl = null;
     this._restoreSavedBackground();
     this.helper = null;
@@ -255,8 +255,13 @@ export class MMDStage {
   }
 
   _setupLights() {
-    // True-2D cel-shaded anime materials compute their own clean 3-direction math lighting
-    // inside onBeforeCompile and do not pick up 3D scene light tint or specular glare.
+    // Pass-2 Dedicated Character Light Rig (Skill Principle A & C — completely isolated from Pass-1 Stage PBR!)
+    const charHemi = new THREE.HemisphereLight(0xfff7f4, 0x625a78, 1.05);
+    const charKey = new THREE.DirectionalLight(0xfff4ea, 1.35);
+    charKey.position.set(-14, 22, 24);
+    const charRim = new THREE.DirectionalLight(0xdce8ff, 0.55);
+    charRim.position.set(12, 18, -22);
+    this.scene.add(charHemi, charKey, charRim);
   }
 
   _setupPostPass() {
@@ -1338,29 +1343,29 @@ export class MMDStage {
     const localX = (this.cursorCssX - rect.left) * dpr;
     const localY = (this.cursorCssY - rect.top) * dpr;
 
+    const renderTwoPass = () => {
+      this.renderer.clear(true, true, true);
+      this.bgManager?.renderPass1(this.renderer, this.camera);
+      if (this.enableOutline && !this.isStarterMode && !this.isVrmGlbMode) {
+        this.outlineEffect.render(this.scene, this.camera);
+      } else {
+        this.renderer.render(this.scene, this.camera);
+      }
+    };
+
     if (this.ghostStrength > 0.001 && this.renderTarget && this.postMaterial) {
       this.postMaterial.uniforms.uGhostStrength.value = this.ghostStrength;
       this.postMaterial.uniforms.uCursor.value.set(localX, localY);
       this.postMaterial.uniforms.uRadius.value = this.ghostRadius * dpr;
       this.postMaterial.uniforms.uFeather.value = this.ghostFeather * dpr;
       this.renderer.setRenderTarget(this.renderTarget);
-      this.renderer.clear(true, true, true);
-      if (this.enableOutline && !this.isStarterMode && !this.isVrmGlbMode) {
-        this.outlineEffect.render(this.scene, this.camera);
-      } else {
-        this.renderer.render(this.scene, this.camera);
-      }
+      renderTwoPass();
       this.renderer.setRenderTarget(null);
       this.renderer.clear(true, true, true);
       this.renderer.render(this.postScene, this.postCamera);
     } else {
       this.renderer.setRenderTarget(null);
-      this.renderer.clear(true, true, true);
-      if (this.enableOutline && !this.isStarterMode && !this.isVrmGlbMode) {
-        this.outlineEffect.render(this.scene, this.camera);
-      } else {
-        this.renderer.render(this.scene, this.camera);
-      }
+      renderTwoPass();
     }
   }
 
@@ -1411,6 +1416,7 @@ export class MMDStage {
     if (!this._renderPaused) return;
     this.renderer.setRenderTarget(null);
     this.renderer.clear(true, true, true);
+    this.bgManager?.renderPass1(this.renderer, this.camera);
     if (this.enableOutline && !this.isStarterMode && !this.isVrmGlbMode) {
       this.outlineEffect.render(this.scene, this.camera);
     } else {

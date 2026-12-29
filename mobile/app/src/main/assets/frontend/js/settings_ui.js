@@ -270,8 +270,8 @@ export class SettingsUI {
           </div>
           <div class="form-grid">
             <div class="field">
-              <label>模型名稱</label>
-              <input type="text" value="${_esc(c.ai.gemini_model)}" data-bind="ai.gemini_model" />
+              <label>模型名稱（推薦：gemini-3.8-flash / gemini-4-hydrogen）</label>
+              <input type="text" value="${_esc(c.ai.gemini_model)}" placeholder="gemini-3.8-flash" data-bind="ai.gemini_model" />
             </div>
             <div class="field">
               <label>Gemini API Key ${this._secBadge("gemini_api_key")}</label>
@@ -295,8 +295,8 @@ export class SettingsUI {
           </div>
           <div class="form-grid">
             <div class="field">
-              <label>模型名稱（支援多模態看圖：deepseek-chat / deepseek-flash）</label>
-              <input type="text" value="${_esc(c.ai.deepseek_model)}" placeholder="deepseek-chat" data-bind="ai.deepseek_model" />
+              <label>模型名稱（支援多模態看圖：deepseek-flash / deepseek-v4-pro）</label>
+              <input type="text" value="${_esc(c.ai.deepseek_model)}" placeholder="deepseek-flash" data-bind="ai.deepseek_model" />
             </div>
             <div class="field">
               <label>DeepSeek API Key ${this._secBadge("deepseek_api_key")}</label>
@@ -320,8 +320,8 @@ export class SettingsUI {
           </div>
           <div class="form-grid">
             <div class="field">
-              <label>模型名稱</label>
-              <input type="text" value="${_esc(c.ai.openai_model)}" data-bind="ai.openai_model" />
+              <label>模型名稱（推薦：gpt-6-luna / gpt-6.2-sol / gpt-6.3-astra）</label>
+              <input type="text" value="${_esc(c.ai.openai_model)}" placeholder="gpt-6-luna" data-bind="ai.openai_model" />
             </div>
             <div class="field">
               <label>OpenAI API Key ${this._secBadge("openai_api_key")}</label>

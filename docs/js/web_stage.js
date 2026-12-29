@@ -84,7 +84,7 @@ export class WebMMDStage {
     this.voiceEngine = voiceEngine;
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(35, 1, 0.4, 1000);
+    this.camera = new THREE.PerspectiveCamera(35, 1, 0.4, 5000);
     this.camera.position.set(0, 10.2, 34.5);
 
     this.renderer = new THREE.WebGLRenderer({
@@ -97,6 +97,15 @@ export class WebMMDStage {
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.NoToneMapping;
+    this.renderer.autoClear = false;
+
+    // Pass-2 Dedicated Character Light Rig (Skill Principle A & C — completely isolated from Pass-1 Stage PBR!)
+    const charHemi = new THREE.HemisphereLight(0xfff7f4, 0x625a78, 1.05);
+    const charKey = new THREE.DirectionalLight(0xfff4ea, 1.35);
+    charKey.position.set(-14, 22, 24);
+    const charRim = new THREE.DirectionalLight(0xdce8ff, 0.55);
+    charRim.position.set(12, 18, -22);
+    this.scene.add(charHemi, charKey, charRim);
 
     this.outlineEffect = new OutlineEffect(this.renderer, {
       defaultThickness: 0.0012,
@@ -128,7 +137,7 @@ export class WebMMDStage {
       dracoPath: "./vendor/three/examples/jsm/libs/draco/gltf/",
       motionsUrl: "./js/open_motions.json",
     });
-    this.bgManager = new StageBackgroundManager(this.scene, this.vrmGlb, { baseUrlPrefix: "." });
+    this.bgManager = new StageBackgroundManager(this.scene, this.vrmGlb, { baseUrlPrefix: ".", renderer: this.renderer });
     this._bgBlobUrl = null;
     this._charBlobUrl = null;
     this._restoreSavedBackground();
@@ -952,6 +961,8 @@ export class WebMMDStage {
       this.vrmGlb.update(dt, {});
     }
 
+    this.renderer.clear(true, true, true);
+    this.bgManager?.renderPass1(this.renderer, this.camera);
     if (this.mode === "pmx" && this.enableOutline) {
       this.outlineEffect.render(this.scene, this.camera);
     } else {

@@ -36,8 +36,8 @@ export const AI_PROVIDERS = {
   gemini: {
     id: "gemini",
     label: "Google Gemini（推薦・免費額度・支援看圖）",
-    defaultModel: "gemini-2.5-flash",
-    models: ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"],
+    defaultModel: "gemini-3.8-flash",
+    models: ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"],
     baseUrl: "https://generativelanguage.googleapis.com/v1beta",
     keyPlaceholder: "AIzaSy...",
     keyUrl: "https://aistudio.google.com/apikey",
@@ -46,9 +46,9 @@ export const AI_PROVIDERS = {
   },
   deepseek: {
     id: "deepseek",
-    label: "DeepSeek（高性價比中文對話・支援看圖）",
-    defaultModel: "deepseek-chat",
-    models: ["deepseek-chat", "deepseek-flash", "deepseek-v4-pro", "deepseek-reasoner"],
+    label: "DeepSeek V4（高性價比中文對話・支援看圖）",
+    defaultModel: "deepseek-flash",
+    models: ["deepseek-flash", "deepseek-v4-pro"],
     baseUrl: "https://api.deepseek.com/v1",
     keyPlaceholder: "sk-...",
     keyUrl: "https://platform.deepseek.com/api_keys",
@@ -57,25 +57,25 @@ export const AI_PROVIDERS = {
   },
   openrouter: {
     id: "openrouter",
-    label: "OpenRouter（百種模型・瀏覽器友善）",
-    defaultModel: "google/gemini-2.5-flash",
-    models: ["google/gemini-2.5-flash", "openai/gpt-4o-mini", "deepseek/deepseek-chat-v3-0324:free"],
+    label: "OpenRouter（百種模型・自動免費路由）",
+    defaultModel: "openrouter/free",
+    models: ["openrouter/free", "google/gemini-3.8-flash", "openai/gpt-6-luna", "deepseek/deepseek-flash"],
     baseUrl: "https://openrouter.ai/api/v1",
     keyPlaceholder: "sk-or-v1-...",
     keyUrl: "https://openrouter.ai/keys",
     supportsVision: true,
-    corsNote: "官方開放瀏覽器 CORS，支援多種模型與看圖",
+    corsNote: "官方開放瀏覽器 CORS，支援 openrouter/free 自動路由與視覺看圖",
   },
   openai: {
     id: "openai",
-    label: "OpenAI（GPT-4o / GPT-4.1）",
-    defaultModel: "gpt-4o-mini",
-    models: ["gpt-4o-mini", "gpt-4.1-mini", "gpt-4o"],
+    label: "OpenAI（GPT-6 Luna / Sol / 6.3 Astra）",
+    defaultModel: "gpt-6-luna",
+    models: ["gpt-6-luna", "gpt-6.2-sol", "gpt-6.3-astra"],
     baseUrl: "https://api.openai.com/v1",
     keyPlaceholder: "sk-proj-...",
     keyUrl: "https://platform.openai.com/api-keys",
     supportsVision: true,
-    corsNote: "支援瀏覽器直連與視覺看圖",
+    corsNote: "原生支援 Responses API 串流與視覺看圖",
   },
   local_llm: {
     id: "local_llm",
@@ -105,7 +105,7 @@ export const AI_PROVIDERS = {
 
 export const DEFAULT_CONFIG = {
   provider: "gemini",
-  model: "gemini-2.5-flash",
+  model: "gemini-3.8-flash",
   localLlmBaseUrl: "http://127.0.0.1:11434/v1",
   customBaseUrl: "https://api.siliconflow.cn/v1",
   rememberKey: false, // Default: session-only memory for maximum privacy!
@@ -148,6 +148,23 @@ function safeWriteJson(store, key, value) {
 export class WebStorage {
   constructor() {
     this.config = { ...DEFAULT_CONFIG, ...safeReadJson(localStorage, "config", {}) };
+    const legacyModelMap = {
+      "gemini-2.0-flash": "gemini-3.8-flash",
+      "gemini-2.5-flash": "gemini-3.8-flash",
+      "deepseek-chat": "deepseek-flash",
+      "deepseek-reasoner": "deepseek-v4-pro",
+      "gpt-4o": "gpt-6-luna",
+      "gpt-4o-mini": "gpt-6-luna",
+      "gpt-4.1": "gpt-6-luna",
+      "gpt-4.1-mini": "gpt-6-luna",
+      "google/gemini-2.5-flash": "openrouter/free",
+      "openai/gpt-4o-mini": "openai/gpt-6-luna",
+    };
+    const mKey = String(this.config.model || "").trim().toLowerCase();
+    if (legacyModelMap[mKey]) {
+      this.config.model = legacyModelMap[mKey];
+      safeWriteJson(localStorage, "config", this.config);
+    }
     this.history = safeReadJson(localStorage, "history", []);
     this.memories = safeReadJson(localStorage, "memories", []);
     this.journals = safeReadJson(localStorage, "journals", []);

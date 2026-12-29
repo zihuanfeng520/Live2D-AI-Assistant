@@ -111,6 +111,23 @@ export const ANIME_LIGHT_DIRS = {
 
 export const ANIME_OUTLINE_COLOR = [0.045, 0.032, 0.058]; // Deep ink purple-black (~#1A1220)
 
+// Shared Skill Principle A & E Environment-to-Character Mood Harmonization Uniforms:
+// Stage PBR lights stay 100% isolated in Pass 1; Pass 2 character NPR only harmonizes
+// subtle shadow hue, back-rim hue/strength, and room-matched luminance without muddying skin!
+export const ANIME_ENV_MOOD_UNIFORMS = {
+  uEnvShadowTint: { value: new THREE.Color(1.0, 1.0, 1.0) },
+  uEnvRimTint:    { value: new THREE.Color(1.0, 1.0, 1.0) },
+  uEnvRimBoost:   { value: 1.0 },
+  uEnvValScale:   { value: 1.0 },
+};
+
+export function setAnimeEnvMood({ shadowTint = [1, 1, 1], rimTint = [1, 1, 1], rimBoost = 1.0, valScale = 1.0 } = {}) {
+  ANIME_ENV_MOOD_UNIFORMS.uEnvShadowTint.value.setRGB(shadowTint[0], shadowTint[1], shadowTint[2]);
+  ANIME_ENV_MOOD_UNIFORMS.uEnvRimTint.value.setRGB(rimTint[0], rimTint[1], rimTint[2]);
+  ANIME_ENV_MOOD_UNIFORMS.uEnvRimBoost.value = rimBoost;
+  ANIME_ENV_MOOD_UNIFORMS.uEnvValScale.value = valScale;
+}
+
 /**
  * Classifies a PMX material into 'eye' | 'face' | 'skin' | 'hair' | 'metal' | 'cloth'
  * based on its material name and texture filename.
@@ -415,6 +432,10 @@ export function createCinemaSoftWrapMaterial(srcMat, category = "cloth", opts = 
     shader.uniforms.uAllowSpec   = { value: basePreset.allowSpecular ? 1.0 : 0.0 };
     shader.uniforms.uSphereBlend = { value: useSphere ? basePreset.sphereBlend : 0.0 };
     shader.uniforms.uHeadCenter  = headCenterUniform;
+    shader.uniforms.uEnvShadowTint = ANIME_ENV_MOOD_UNIFORMS.uEnvShadowTint;
+    shader.uniforms.uEnvRimTint    = ANIME_ENV_MOOD_UNIFORMS.uEnvRimTint;
+    shader.uniforms.uEnvRimBoost   = ANIME_ENV_MOOD_UNIFORMS.uEnvRimBoost;
+    shader.uniforms.uEnvValScale   = ANIME_ENV_MOOD_UNIFORMS.uEnvValScale;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -453,8 +474,10 @@ export function createCinemaSoftWrapMaterial(srcMat, category = "cloth", opts = 
         `
         #include <common>
         uniform vec3 uKeyDir, uLitTint, uShTint, uSssTint, uCavityCol, uRimCol;
+        uniform vec3 uEnvShadowTint, uEnvRimTint;
         uniform float uSssStr, uCavityStr, uSat, uVal, uShadowStr, uRampLo, uRampHi;
         uniform float uRimStr, uRimEdge0, uRimEdge1, uHairSheen, uAllowSpec, uSphereBlend;
+        uniform float uEnvRimBoost, uEnvValScale;
         varying vec3 vSwWorldNormal;
         varying vec3 vSwSphereNormal;
         varying vec3 vSwViewDir;
@@ -473,14 +496,15 @@ export function createCinemaSoftWrapMaterial(srcMat, category = "cloth", opts = 
         float rawLit = smoothstep( uRampLo, uRampHi, ndl );
         float wrapLit = mix( 1.0 - uShadowStr, 1.0, rawLit );
 
-        // HSV-inspired saturation & anti-bleach richness
+        // HSV-inspired saturation & anti-bleach richness (harmonized with stage room luminance)
         vec3 baseCol = gl_FragColor.rgb;
         float luma = dot( baseCol, vec3( 0.299, 0.587, 0.114 ) );
-        vec3 richTex = max( vec3( 0.0 ), mix( vec3( luma ), baseCol, uSat ) ) * uVal;
+        vec3 richTex = max( vec3( 0.0 ), mix( vec3( luma ), baseCol, uSat ) ) * ( uVal * uEnvValScale );
 
-        // Warm SSS terminator blush along shadow transition midpoint
+        // Warm SSS terminator blush along shadow transition midpoint (with stage-harmonized shadow tint)
         float sssBand = 4.0 * rawLit * ( 1.0 - rawLit );
-        vec3 baseShade = mix( uShTint, uLitTint, wrapLit ) + uSssTint * sssBand * uSssStr;
+        vec3 harmShTint = uShTint * uEnvShadowTint;
+        vec3 baseShade = mix( harmShTint, uLitTint, wrapLit ) + uSssTint * sssBand * uSssStr;
 
         // Colored downward/crease AO (rosy-plum on skin, cool lavender-indigo on hair/cloth)
         if ( uCavityStr > 0.001 ) {
@@ -489,11 +513,12 @@ export function createCinemaSoftWrapMaterial(srcMat, category = "cloth", opts = 
           baseShade *= mix( vec3( 1.0 ), uCavityCol, clamp( wrapOcc, 0.0, 1.0 ) * uCavityStr );
         }
 
-        // Refined silhouette back-rim light (harmonized with base albedo so dark velvet & brown hair stay silky, never frosty)
+        // Adaptive silhouette back-rim light (Skill Principle E: scales inversely with stage brightness & echoes mood)
         float fresnel = 1.0 - clamp( dot( swN, swV ), 0.0, 1.0 );
         float topBias = clamp( swN.y * 0.45 + 0.65, 0.28, 1.0 );
         float crispRim = smoothstep( uRimEdge0, uRimEdge1, fresnel ) * mix( 0.25, 1.0, rawLit ) * topBias;
-        vec3 tintedRim = mix( richTex * 1.25 + vec3( 0.08 ), uRimCol, 0.52 );
+        vec3 harmRimCol = uRimCol * uEnvRimTint;
+        vec3 tintedRim = mix( richTex * 1.25 + vec3( 0.08 ), harmRimCol, 0.56 );
         float darkDamp = mix( 0.38, 1.0, smoothstep( 0.04, 0.35, luma ) );
 
         // Subtle base-tinted brushed angel-ring highlight on hair
@@ -513,7 +538,7 @@ export function createCinemaSoftWrapMaterial(srcMat, category = "cloth", opts = 
           specAdd = vec3( 0.62, 0.68, 0.84 ) * spec * 0.45;
         }
 
-        gl_FragColor.rgb = min( richTex * baseShade + hairAdd + specAdd + tintedRim * crispRim * uRimStr * darkDamp, vec3( 1.0 ) );
+        gl_FragColor.rgb = min( richTex * baseShade + hairAdd + specAdd + tintedRim * crispRim * ( uRimStr * uEnvRimBoost ) * darkDamp, vec3( 1.0 ) );
         #include <tonemapping_fragment>
         `
       );

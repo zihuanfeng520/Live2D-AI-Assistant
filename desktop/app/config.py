@@ -17,10 +17,10 @@ logger = logging.getLogger(__name__)
 
 class AIConfig(BaseModel):
     provider: Literal["gemini", "deepseek", "openai", "local_llm", "custom"] = "gemini"
-    gemini_model: str = "gemini-2.5-flash"
-    deepseek_model: str = "deepseek-chat"
+    gemini_model: str = "gemini-3.8-flash"
+    deepseek_model: str = "deepseek-flash"
     deepseek_base_url: str = "https://api.deepseek.com/v1"
-    openai_model: str = "gpt-4o-mini"
+    openai_model: str = "gpt-6-luna"
     openai_base_url: str = "https://api.openai.com/v1"
     local_llm_model: str = "qwen2.5:7b"
     local_llm_base_url: str = "http://127.0.0.1:11434/v1"
@@ -244,7 +244,11 @@ class ConfigManager:
             return cfg
         try:
             data = json.loads(self.config_path.read_text(encoding="utf-8"))
-            return AppConfig.model_validate(data)
+            cfg = AppConfig.model_validate(data)
+            migrated = _migrate_legacy_ai_models(cfg)
+            if migrated:
+                self.save(cfg)
+            return cfg
         except Exception as exc:
             logger.warning("Settings file invalid, restoring defaults (backup kept): %s", exc)
             bak = self.config_path.with_suffix(".json.corrupt")
@@ -312,6 +316,38 @@ class ConfigManager:
     def reload(self) -> AppConfig:
         self.config = self._load()
         return self.config
+
+
+def _migrate_legacy_ai_models(cfg: AppConfig) -> bool:
+    """Auto-migrates retired 2024/2025 model IDs to active 2026 equivalents."""
+    changed = False
+    ds_map = {
+        "deepseek-chat": "deepseek-flash",
+        "deepseek-reasoner": "deepseek-v4-pro",
+    }
+    oai_map = {
+        "gpt-4o": "gpt-6-luna",
+        "gpt-4o-mini": "gpt-6-luna",
+        "gpt-4.1": "gpt-6-luna",
+        "gpt-4.1-mini": "gpt-6-luna",
+    }
+    gem_map = {
+        "gemini-2.0-flash": "gemini-3.8-flash",
+        "gemini-2.5-flash": "gemini-3.8-flash",
+    }
+    ds = (cfg.ai.deepseek_model or "").strip().lower()
+    if ds in ds_map:
+        cfg.ai.deepseek_model = ds_map[ds]
+        changed = True
+    oai = (cfg.ai.openai_model or "").strip().lower()
+    if oai in oai_map:
+        cfg.ai.openai_model = oai_map[oai]
+        changed = True
+    gem = (cfg.ai.gemini_model or "").strip().lower()
+    if gem in gem_map:
+        cfg.ai.gemini_model = gem_map[gem]
+        changed = True
+    return changed
 
 
 def _deep_merge(dst: dict, src: dict) -> dict:

@@ -26,7 +26,11 @@ class ConfigStore(context: Context) {
             return def
         }
         return try {
-            gson.fromJson(file.readText(Charsets.UTF_8), AppConfig::class.java) ?: AppConfig()
+            val loaded = gson.fromJson(file.readText(Charsets.UTF_8), AppConfig::class.java) ?: AppConfig()
+            if (migrateLegacyAiModels(loaded)) {
+                save(loaded)
+            }
+            loaded
         } catch (_: Exception) {
             val def = AppConfig()
             save(def)
@@ -93,6 +97,37 @@ class ConfigStore(context: Context) {
     fun reload(): AppConfig {
         config = load()
         return config
+    }
+
+    private fun migrateLegacyAiModels(cfg: AppConfig): Boolean {
+        var changed = false
+        val dsMap = mapOf(
+            "deepseek-chat" to "deepseek-flash",
+            "deepseek-reasoner" to "deepseek-v4-pro"
+        )
+        val oaiMap = mapOf(
+            "gpt-4o" to "gpt-6-luna",
+            "gpt-4o-mini" to "gpt-6-luna",
+            "gpt-4.1" to "gpt-6-luna",
+            "gpt-4.1-mini" to "gpt-6-luna"
+        )
+        val gemMap = mapOf(
+            "gemini-2.0-flash" to "gemini-3.8-flash",
+            "gemini-2.5-flash" to "gemini-3.8-flash"
+        )
+        dsMap[cfg.ai.deepseek_model.trim().lowercase()]?.let {
+            cfg.ai.deepseek_model = it
+            changed = true
+        }
+        oaiMap[cfg.ai.openai_model.trim().lowercase()]?.let {
+            cfg.ai.openai_model = it
+            changed = true
+        }
+        gemMap[cfg.ai.gemini_model.trim().lowercase()]?.let {
+            cfg.ai.gemini_model = it
+            changed = true
+        }
+        return changed
     }
 
     private fun deepMerge(dst: JsonObject, src: JsonObject) {

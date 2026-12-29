@@ -1,25 +1,30 @@
 Bundled 3D Stage Assets — Open-Source Creative Commons Attribution (CC-BY 4.0)
 ================================================================================
 
-All 4 bundled 3D stage .glb models are sourced from the official Three.js repository
-(https://github.com/mrdoob/three.js/tree/dev/examples/models/gltf) under CC-BY 4.0:
+All 5 bundled 3D stage .glb models carry an explicit CC-BY 4.0 license:
 
 1. littlest_tokyo.glb — "Littlest Tokyo"
    Author: Glen Fox (glenatron, https://sketchfab.com/glenatron)
-   Source: https://sketchfab.com/models/94b24a60dc1b48248de50bf087c0f042
+   Source: https://sketchfab.com/3d-models/littlest-tokyo-94b24a60dc1b48248de50bf087c0f042
+   Also redistributed in Three.js official examples (mrdoob/three.js)
    License: CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/)
 
-2. forest_house.glb — "Forest House"
+2. jp_classroom.glb — "Japanese Classroom" (optimized with Draco compression)
+   Author: T I A N (https://sketchfab.com/TIAN)
+   Source: https://sketchfab.com/3d-models/japanese-classroom-2a1e3b294c1e4e91bed794bfa520c4f4
+   License: CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/)
+
+3. cyber_hacker_room.glb — "Futuristic Room" (optimized with WebP + Draco compression)
+   Author: denis_cliofas (https://sketchfab.com/denis_cliofas)
+   Source: https://sketchfab.com/3d-models/futuristic-room-a60be41028b049b6a488f5c6effcb6f8
+   License: CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/)
+
+4. ghibli_studio_room.glb — "Room (Maru)" (optimized with Draco compression)
+   Author: RitaMirgo (https://sketchfab.com/RitaMirgo)
+   Source: https://sketchfab.com/3d-models/room-maru-b6b278fe02594da4b869e1c38d58c3fe
+   License: CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/)
+
+5. forest_house.glb — "Forest House"
    Author: peachyroyalty (https://sketchfab.com/peachyroyalty)
    Source: https://github.com/mrdoob/three.js/tree/dev/examples/models/gltf/AVIFTest
-   License: CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/)
-
-3. bath_day.glb — "Bath day"
-   Author: StanSt (https://sketchfab.com/stanst)
-   Source: https://sketchfab.com/3d-models/bath-day-c1b0d6edd934423d965e3cd032eb358e
-   License: CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/)
-
-4. space_hallway.glb — "Space Ship Hallway"
-   Author: yeeyeeman (https://sketchfab.com/yeeyeeman)
-   Source: https://sketchfab.com/3d-models/space-ship-hallway-e97dce00ae5549a8a3795e06bc2cfc96
    License: CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/)

@@ -11,10 +11,10 @@ fun shortId(len: Int = 10): String = UUID.randomUUID().toString().replace("-", "
 
 data class AIConfig(
     var provider: String = "gemini",
-    var gemini_model: String = "gemini-2.5-flash",
-    var deepseek_model: String = "deepseek-chat",
+    var gemini_model: String = "gemini-3.8-flash",
+    var deepseek_model: String = "deepseek-flash",
     var deepseek_base_url: String = "https://api.deepseek.com/v1",
-    var openai_model: String = "gpt-4o-mini",
+    var openai_model: String = "gpt-6-luna",
     var openai_base_url: String = "https://api.openai.com/v1",
     var local_llm_model: String = "qwen2.5:7b",
     var local_llm_base_url: String = "http://127.0.0.1:11434/v1",
