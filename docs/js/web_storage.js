@@ -111,6 +111,7 @@ export const DEFAULT_CONFIG = {
   lookAtCursor: true,
   microMotion: true,
   uiTheme: "apple_auto",
+  uiLang: "zh-TW",
   onboardingDone: false,
 };
 

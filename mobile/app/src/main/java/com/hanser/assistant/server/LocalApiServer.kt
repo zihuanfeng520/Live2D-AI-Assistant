@@ -227,7 +227,8 @@ class LocalApiServer(
                                 enableLongTerm = cfg.memory.enable_long_term,
                                 query = cleanMsg,
                                 maxFacts = cfg.memory.max_retrieved_facts,
-                                availableDances = app.assetCatalog.listDances()
+                                availableDances = app.assetCatalog.listDances(),
+                                uiLanguage = cfg.system.ui_language
                             )
                             val recentImgs = getRecentImages(cfg)
                             val reply = app.aiService.chat(cfg, sysPrompt, history, cleanMsg, imgs, recentImgs)
@@ -348,7 +349,8 @@ class LocalApiServer(
                                     enableLongTerm = cfg.memory.enable_long_term,
                                     query = cleanMsg,
                                     maxFacts = cfg.memory.max_retrieved_facts,
-                                    availableDances = app.assetCatalog.listDances()
+                                    availableDances = app.assetCatalog.listDances(),
+                                    uiLanguage = cfg.system.ui_language
                                 )
                                 val ttsActive = cfg.tts.enabled && cfg.tts.mode != "off" && !cfg.tts.muted
                                 val fullRaw = StringBuilder()

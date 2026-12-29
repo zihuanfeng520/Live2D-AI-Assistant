@@ -128,7 +128,8 @@ data class SystemConfig(
     var streaming_chat: Boolean = true,
     var onboarding_completed: Boolean = false,
     var max_dpr: Double = 1.75,
-    var ui_theme: String = "apple_auto"
+    var ui_theme: String = "apple_auto",
+    var ui_language: String = "zh-TW"
 )
 
 data class MemoryConfig(

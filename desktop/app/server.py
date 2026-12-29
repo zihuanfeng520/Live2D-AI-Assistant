@@ -336,6 +336,7 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
                     query=clean_msg,
                     max_facts=cfg.memory.max_retrieved_facts,
                     available_dances=st.dance_mgr.list_dances(),
+                    ui_language=cfg.system.ui_language,
                 )
 
                 reply = await st.ai_service.chat(
@@ -529,6 +530,7 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
                         query=clean_msg,
                         max_facts=cfg.memory.max_retrieved_facts,
                         available_dances=st.dance_mgr.list_dances(),
+                        ui_language=cfg.system.ui_language,
                     )
                     tts_active = cfg.tts.enabled and cfg.tts.mode != "off" and not cfg.tts.muted
 

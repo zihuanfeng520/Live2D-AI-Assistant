@@ -5,6 +5,7 @@ import { DesktopBridge } from "/js/desktop_bridge.js";
 import { SettingsUI } from "/js/settings_ui.js";
 import { OnboardingWizard } from "/js/onboarding.js";
 import { icon, hydrateIcons } from "/js/icons.js";
+import { applyI18n, initLanguage, setLanguage, setTranslatedPlaceholder, setTranslatedText, translateText } from "/js/i18n.js";
 
 const EMOTION_LABELS = {
   neutral: "一般",
@@ -119,7 +120,9 @@ class HanserApp {
     this._bindEngines();
     this._exposeDesktopHooks();
     this.applyUiTheme(localStorage.getItem("hanser_ui_theme") || "apple_auto", false);
+    initLanguage();
     hydrateIcons(document);
+    applyI18n(document.body);
   }
 
   async init() {
@@ -243,6 +246,7 @@ class HanserApp {
     this._applyMuteVisuals(Boolean(cfg.tts.muted));
     this._applyWatchVisuals(Boolean(cfg.vision?.watch_mode_enabled && cfg.vision?.enabled));
     this.applyUiTheme(cfg.system?.ui_theme || "apple_auto", true);
+    this.applyUiLanguage(cfg.system?.ui_language || "zh-TW", true);
     this._syncHandsFreeFromConfig(cfg);
     this._syncHotkeyTooltips(cfg.hotkeys);
     this._updateVisionDisclosure();
@@ -270,6 +274,12 @@ class HanserApp {
     if (persistCache) {
       try { localStorage.setItem("hanser_ui_theme", next); } catch (_) {}
     }
+  }
+
+  applyUiLanguage(langId = "zh-TW", persistCache = false) {
+    setLanguage(langId, persistCache);
+    this._syncPersonaLabels();
+    this.renderHistory();
   }
 
   _applyMinimalModeVisuals(minimal) {
@@ -316,9 +326,12 @@ class HanserApp {
     const inp = document.getElementById("chat-input");
     if (inp) {
       const compact = window.innerWidth < 520;
-      inp.placeholder = compact ? `跟 ${name} 聊聊天…` : `跟 ${name} 聊聊天…（Enter 傳送 / +截圖）`;
+      const rawPh = compact ? `跟 ${name} 聊聊天…` : `跟 ${name} 聊聊天…（Enter 傳送 / +截圖）`;
+      setTranslatedPlaceholder(inp, rawPh);
     }
-    document.title = `${name} 桌面角色助理`;
+    const rawTitle = `${name} 桌面角色助理`;
+    window.__i18nOrigTitle = rawTitle;
+    document.title = translateText(rawTitle);
   }
 
   _bindDockClearanceObserver() {
@@ -458,19 +471,20 @@ class HanserApp {
   _setStatus(state, label) {
     const dot = document.getElementById("status-dot");
     dot.className = `status-dot ${state}`;
-    document.getElementById("status-label").textContent = label;
+    setTranslatedText(document.getElementById("status-label"), label);
   }
 
   showToast(message, type = "info", durationMs = 3400, iconName = "") {
     const container = document.getElementById("toast-container");
     const el = document.createElement("div");
     el.className = `toast ${type}`;
+    const localizedMsg = translateText(message);
     const defaultIcon = type === "success" ? "circle-check" : type === "error" ? "circle-alert" : "";
     const chosen = iconName || defaultIcon;
     if (chosen) {
-      el.innerHTML = `${icon(chosen, 14)}<span>${escapeHtml(message)}</span>`;
+      el.innerHTML = `${icon(chosen, 14)}<span>${escapeHtml(localizedMsg)}</span>`;
     } else {
-      el.textContent = message;
+      el.textContent = localizedMsg;
     }
     container.appendChild(el);
     setTimeout(() => {
@@ -481,8 +495,8 @@ class HanserApp {
 
   showSpeechBubble(text, emotion = "neutral", sourceLabel = "", autoHideMs = 11000) {
     const bubble = document.getElementById("speech-bubble");
-    document.getElementById("bubble-emotion").textContent = EMOTION_LABELS[emotion] || emotion;
-    document.getElementById("bubble-source").textContent = sourceLabel || "";
+    setTranslatedText(document.getElementById("bubble-emotion"), EMOTION_LABELS[emotion] || emotion);
+    document.getElementById("bubble-source").textContent = translateText(sourceLabel || "");
     document.getElementById("bubble-text").textContent = text;
     bubble.classList.remove("hidden");
     this.bridge.syncNow();
@@ -502,16 +516,16 @@ class HanserApp {
     const list = document.getElementById("history-list");
     const charName = this.persona?.name || "助理";
     if (!this.recentMessages.length) {
-      list.innerHTML = `<div class="resource-desc" style="text-align:center;margin-top:24px;">還沒有對話紀錄，快跟 ${escapeHtml(charName)} 打招呼吧！</div>`;
+      list.innerHTML = `<div class="resource-desc" style="text-align:center;margin-top:24px;">${escapeHtml(translateText(`還沒有對話紀錄，快跟 ${charName} 打招呼吧！`))}</div>`;
       return;
     }
     list.innerHTML = this.recentMessages
       .map((m) => {
-        const who = m.role === "user" ? "你" : escapeHtml(charName);
+        const who = m.role === "user" ? translateText("你") : escapeHtml(charName);
         const extra = m.has_screenshot
-          ? ` · <span class="inline-icon-text">${icon("camera", 11)}附帶截圖</span>`
+          ? ` · <span class="inline-icon-text">${icon("camera", 11)}${escapeHtml(translateText("附帶截圖"))}</span>`
           : m.role === "assistant"
-            ? ` · ${EMOTION_LABELS[m.emotion] || m.emotion}`
+            ? ` · ${escapeHtml(translateText(EMOTION_LABELS[m.emotion] || m.emotion))}`
             : "";
         return `
           <div class="msg-item ${m.role}">

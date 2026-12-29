@@ -448,6 +448,7 @@ class MemoryManager:
         query: str = "",
         max_facts: int = 12,
         available_dances: Optional[List[Dict[str, Any]]] = None,
+        ui_language: str = "zh-TW",
     ) -> str:
         p = self.data.persona
         lines = [
@@ -483,6 +484,13 @@ class MemoryManager:
         else:
             rule_end_num = "3"
 
+        lang_reply_hint = {
+            "zh-TW": "標籤之外只輸出角色自然說出的繁體中文對話內容，不要解釋標籤，不要使用過多 Markdown 符號影響語音朗讀。",
+            "zh-CN": "标签之外请一律使用自然口语的简体中文输出角色对话内容，不要解释标签，不要使用过多 Markdown 符号影响语音朗读。",
+            "ja": "タグ以外はキャラクターらしい自然な日本語の話し言葉で返答してください。タグの説明や読み上げの妨げになる Markdown 記号は使わないでください。",
+            "en": "Outside of tags, reply naturally in conversational English in character. Do not explain the tags or use heavy Markdown formatting.",
+        }.get(ui_language, "標籤之外只輸出角色自然說出的繁體中文對話內容，不要解釋標籤，不要使用過多 Markdown 符號影響語音朗讀。")
+
         lines.append(
             "【情緒、記憶與動作標記格式（務必遵守）】\n"
             "1. 每次回覆最開頭請加上一個情緒標籤，從以下動作情緒中選擇最適合當下語境的一種：\n"
@@ -496,6 +504,6 @@ class MemoryManager:
             "2. 如果使用者在這次對話中提到值得長期記住的重要個人資訊（例如姓名、喜好、工作、目標、寵物等），"
             "可在回覆結尾附上 [remember:簡短記憶內容]（沒有就不要加）。\n"
             f"{dance_hint}"
-            f"{rule_end_num}. 標籤之外只輸出角色自然說出的繁體中文對話內容，不要解釋標籤，不要使用過多 Markdown 符號影響語音朗讀。"
+            f"{rule_end_num}. {lang_reply_hint}"
         )
         return "\n\n".join(lines)

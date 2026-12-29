@@ -39,6 +39,14 @@ function buildSystemInstruction(storage, userText) {
   const base = storage.config.systemPrompt || "";
   const relevant = storage.retrieveMemories(userText, 6);
   const parts = [base];
+  const lang = storage.config.uiLang || "zh-TW";
+  if (lang === "zh-CN") {
+    parts.push("\n【回复语言要求】请一律使用自然口语的简体中文回复。");
+  } else if (lang === "ja") {
+    parts.push("\n【応答言語】タグ以外は自然な日本語の話し言葉で返答してください。");
+  } else if (lang === "en") {
+    parts.push("\n[Response Language] Outside of emotion tags, reply naturally in conversational English.");
+  }
   if (relevant.length) {
     parts.push(
       "\n【與本次話題相關的長期記憶】\n" +

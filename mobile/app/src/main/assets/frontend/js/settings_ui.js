@@ -2,6 +2,7 @@
  * Settings, Persona, Memory Manager, and Edition/Model Manager Modal UI.
  */
 import { icon } from "/js/icons.js";
+import { applyI18n, getLanguage, renderLanguagePickerHtml, setTranslatedText } from "/js/i18n.js";
 
 export class SettingsUI {
   constructor(app) {
@@ -197,13 +198,14 @@ export class SettingsUI {
       models: "版本與資產",
     };
     const paneTitle = document.getElementById("settings-pane-title");
-    if (paneTitle) paneTitle.textContent = tabTitles[this.activeTab] || "設定中心";
+    if (paneTitle) setTranslatedText(paneTitle, tabTitles[this.activeTab] || "設定中心");
     if (this.activeTab === "ai") this._renderAiTab();
     else if (this.activeTab === "voice") this._renderVoiceTab();
     else if (this.activeTab === "character") this._renderCharacterTab();
     else if (this.activeTab === "window") this._renderWindowTab();
     else if (this.activeTab === "memory") this._renderMemoryTab();
     else if (this.activeTab === "models") this._renderModelsTab();
+    applyI18n(this.bodyEl);
   }
 
   _toggleRow(bindPath, checked, title, desc = "") {
@@ -1307,7 +1309,9 @@ export class SettingsUI {
         dot: "#ff6fa5",
       },
     ];
+    const curLang = c.system?.ui_language || getLanguage();
     this.bodyEl.innerHTML = `
+      ${renderLanguagePickerHtml(curLang)}
       <div class="section-card">
         <h4 class="icon-heading">${icon("palette", 15)}介面外觀風格（點擊即時預覽，儲存後永久生效）</h4>
         <div class="theme-picker-grid">
@@ -1360,6 +1364,17 @@ export class SettingsUI {
       </div>
     `;
     this._wireBindings();
+
+    // Instant UI language switch & binding
+    this.bodyEl.querySelectorAll("[data-ui-lang]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const langId = btn.dataset.uiLang;
+        if (!this.draftConfig.system) this.draftConfig.system = {};
+        this.draftConfig.system.ui_language = langId;
+        this.app.applyUiLanguage(langId, true);
+        this.renderTab();
+      });
+    });
 
     // Instant UI theme preview & binding
     this.bodyEl.querySelectorAll("[data-ui-theme]").forEach((btn) => {

@@ -1,4 +1,5 @@
 import { hydrateIcons, icon } from "./icons.js";
+import { applyI18n, initLanguage, setLanguage, setTranslatedText, translateText } from "./i18n.js";
 import { AI_PROVIDERS, PERSONA_PRESETS, WebStorage } from "./web_storage.js";
 import { WebVoiceEngine } from "./web_voice.js";
 import { CAMERA_PRESETS, WebMMDStage } from "./web_stage.js";
@@ -55,7 +56,7 @@ function showToast(msg, type = "info") {
   const container = $("toast-container");
   const el = document.createElement("div");
   el.className = `toast ${type}`;
-  el.textContent = msg;
+  el.textContent = translateText(msg);
   container.appendChild(el);
   setTimeout(() => {
     el.style.opacity = "0";
@@ -67,7 +68,7 @@ function showToast(msg, type = "info") {
 function setStatus(state, label) {
   const dot = $("status-dot");
   dot.className = `status-dot ${state}`;
-  $("status-label").textContent = label;
+  setTranslatedText($("status-label"), label);
 }
 
 function updateKeyBadge() {
@@ -91,19 +92,36 @@ function applyUiTheme(themeId = "apple_auto", persist = false) {
   }
 }
 
+function applyUiLanguage(langId = "zh-TW", persist = false) {
+  const next = setLanguage(langId, persist);
+  document.querySelectorAll("[data-ui-lang]").forEach((btn) => {
+    const active = btn.dataset.uiLang === next;
+    btn.classList.toggle("active", active);
+    const badge = btn.querySelector(".pill-badge");
+    if (badge) badge.classList.toggle("accent", active);
+  });
+  if (persist) {
+    storage.saveConfig({ uiLang: next });
+  }
+  updateMuteButton();
+  renderHistory();
+  renderJournals();
+  renderMemories();
+}
+
 function updateMuteButton() {
   const muted = storage.config.voiceMode === "mute";
   const btn = $("btn-mute-toggle");
-  const label = muted ? "已靜音（點此開啟語音）" : "語音朗讀切換";
+  const label = translateText(muted ? "已靜音（點此開啟語音）" : "語音朗讀切換");
   btn.innerHTML = `${icon(muted ? "volume-x" : "volume-2", 15)}<span class="overflow-label">${label}</span>`;
   btn.classList.toggle("active", muted);
-  btn.title = muted ? "目前為純文字靜音（點擊開啟瀏覽器語音朗讀）" : "目前開啟語音朗讀（點擊靜音）";
+  btn.title = translateText(muted ? "目前為純文字靜音（點擊開啟瀏覽器語音朗讀）" : "目前開啟語音朗讀（點擊靜音）");
 }
 
 function showBubble(text, emotion = "neutral", source = "") {
   const bubble = $("speech-bubble");
-  $("bubble-emotion").textContent = EMOTION_LABELS[emotion] || "一般";
-  $("bubble-source").textContent = source || storage.config.charName || "Lumi";
+  setTranslatedText($("bubble-emotion"), EMOTION_LABELS[emotion] || "一般");
+  $("bubble-source").textContent = translateText(source || storage.config.charName || "Lumi");
   $("bubble-text").textContent = text;
   bubble.classList.remove("hidden");
   stage?.setEmotion(emotion);
@@ -674,6 +692,14 @@ function bindEvents() {
 
   $("btn-close-settings-pane")?.addEventListener("click", () => $("settings-modal").classList.remove("open"));
 
+  // Instant UI language switcher (zh-TW / zh-CN / ja / en)
+  document.querySelectorAll("[data-ui-lang]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      applyUiLanguage(btn.dataset.uiLang, true);
+      showToast(`已切換語言：${btn.querySelector("strong")?.textContent || btn.dataset.uiLang}`, "success");
+    });
+  });
+
   // Instant UI theme switcher (Apple Glass vs Classic Purple-Pink)
   document.querySelectorAll("[data-ui-theme]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -892,6 +918,8 @@ function init() {
   hydrateIcons(document);
   applyUiTheme(storage.config.uiTheme || "apple_auto", false);
   populateProviderSelectors();
+  initLanguage(storage.config.uiLang || "zh-TW");
+  applyUiLanguage(storage.config.uiLang || "zh-TW", false);
 
   stage = new WebMMDStage($("mmd-canvas"), voice);
   applyStageConfig();

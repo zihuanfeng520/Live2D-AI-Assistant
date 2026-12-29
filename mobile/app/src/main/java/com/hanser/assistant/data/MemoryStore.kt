@@ -398,7 +398,8 @@ class MemoryStore(context: Context) {
         enableLongTerm: Boolean = true,
         query: String = "",
         maxFacts: Int = 12,
-        availableDances: List<Map<String, Any?>> = emptyList()
+        availableDances: List<Map<String, Any?>> = emptyList(),
+        uiLanguage: String = "zh-TW"
     ): String {
         val p = data.persona
         val parts = ArrayList<String>()
@@ -425,6 +426,12 @@ class MemoryStore(context: Context) {
             "3. 若使用者要求你跳舞或表演一段舞步，可在回覆結尾加上 [dance:舞蹈ID]（可用：$names；或寫 [dance:random]）。沒被要求跳舞就不要加。\n"
         } else ""
         val endNum = if (danceHint.isNotEmpty()) "4" else "3"
+        val langReplyHint = when (uiLanguage) {
+            "zh-CN" -> "标签之外请一律使用自然口语的简体中文输出角色对话内容，适合语音朗读。"
+            "ja" -> "タグ以外はキャラクターらしい自然な日本語の話し言葉で返答してください。"
+            "en" -> "Outside of tags, reply naturally in conversational English in character."
+            else -> "標籤之外只輸出角色自然說出的繁體中文對話內容，適合語音朗讀。"
+        }
         parts.add(
             "【情緒、記憶與動作標記格式（務必遵守）】\n" +
                 "1. 每次回覆最開頭請加上一個情緒標籤，從以下動作情緒中選擇最適合的一種：\n" +
@@ -433,7 +440,7 @@ class MemoryStore(context: Context) {
                 "   [emotion:sad] 難過安慰 | [emotion:stretching] 伸展放鬆 | [emotion:sleepy] 犯睏想睡 | [emotion:hand_raise] 舉手回應 | [emotion:present] 展示說明 | [emotion:guard] 害羞防備 | [emotion:hair_flip] 撩頭髮\n" +
                 "2. 若使用者提到值得長期記住的重要個人資訊，可在結尾加 [remember:簡短記憶內容]（沒有就不要加）。\n" +
                 danceHint +
-                "$endNum. 標籤之外只輸出角色自然說出的繁體中文對話內容，適合語音朗讀。"
+                "$endNum. $langReplyHint"
         )
         return parts.joinToString("\n\n")
     }
