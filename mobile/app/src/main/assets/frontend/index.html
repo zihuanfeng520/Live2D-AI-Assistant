@@ -128,6 +128,26 @@
       </div>
     </div>
 
+    <!-- Software Update Prompt Dialog (Non-intrusive, Optional) -->
+    <div id="update-confirm-dialog" class="confirm-dialog">
+      <div class="confirm-card update-dialog-card">
+        <div class="update-dialog-head">
+          <h3 class="icon-heading"><span data-icon="download" data-size="16"></span><span id="update-dialog-title">發現新版本</span></h3>
+          <span id="update-version-badge" class="pill-badge accent"></span>
+        </div>
+        <div id="update-dialog-subtitle" class="update-dialog-subtitle"></div>
+        <div id="update-dialog-notes" class="update-dialog-notes"></div>
+        <div class="update-dialog-actions">
+          <button id="btn-update-download" type="button" class="btn-primary btn-with-icon"><span data-icon="external-link" data-size="14"></span>前往下載更新</button>
+          <button id="btn-update-later" type="button" class="btn-secondary">稍後再說</button>
+        </div>
+        <div class="update-dialog-secondary-actions">
+          <button id="btn-update-skip-ver" type="button" class="text-btn">略過此版本</button>
+          <button id="btn-update-disable-auto" type="button" class="text-btn">關閉開啟時自動檢查</button>
+        </div>
+      </div>
+    </div>
+
     <!-- Settings Modal Sheet -->
     <div id="settings-modal" class="modal-backdrop">
       <div class="modal-card">

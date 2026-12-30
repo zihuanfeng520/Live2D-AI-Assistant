@@ -131,7 +131,9 @@ data class SystemConfig(
     var onboarding_completed: Boolean = false,
     var max_dpr: Double = 1.75,
     var ui_theme: String = "apple_auto",
-    var ui_language: String = "zh-TW"
+    var ui_language: String = "zh-TW",
+    var auto_check_updates: Boolean = true,
+    var skipped_update_version: String = ""
 )
 
 data class MemoryConfig(

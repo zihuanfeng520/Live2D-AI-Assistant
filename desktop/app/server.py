@@ -17,8 +17,10 @@ from urllib.parse import unquote, urlparse
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+import httpx
 from pydantic import BaseModel
 
+from app import __version__ as APP_VERSION
 from app.ai_service import AIService, AIServiceError, VALID_EMOTIONS, extract_dance_tag, parse_ai_response
 from app.character_cards import CharacterCard, CharacterCardManager
 from app.config import ConfigManager
@@ -235,7 +237,7 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
         await st.watch_service.stop()
         st.local_sovits_mgr.stop_service()
 
-    app = FastAPI(title="Hanser Desktop Character Assistant", version="2.0.0", lifespan=lifespan)
+    app = FastAPI(title="Hanser Desktop Character Assistant", version=APP_VERSION, lifespan=lifespan)
     app.state.hanser = st
 
     # Strictly allow only localhost origins
@@ -279,7 +281,90 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
             "journals": [j.model_dump() for j in st.memory_mgr.data.journals[:20]],
             "watch_status": st.watch_service.get_status(),
             "desktop_app": st.desktop.is_desktop_app,
+            "app_version": APP_VERSION,
         }
+
+    def _parse_semver(ver: str) -> tuple:
+        cleaned = (ver or "").strip().lstrip("vV")
+        base = cleaned.split("-", 1)[0]
+        parts = []
+        for token in base.split("."):
+            digits = "".join(ch for ch in token if ch.isdigit())
+            parts.append(int(digits) if digits else 0)
+        while len(parts) < 3:
+            parts.append(0)
+        return tuple(parts[:3])
+
+    @app.get("/api/system/check-update")
+    async def check_system_update(manual: bool = False) -> dict:
+        cfg = st.config_mgr.config
+        current_ver = APP_VERSION
+        skipped_ver = (cfg.system.skipped_update_version or "").strip()
+        repo_api = "https://api.github.com/repos/zihuanfeng520/Live2D-AI-Assistant/releases/latest"
+        fallback_url = "https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases"
+        try:
+            async with httpx.AsyncClient(timeout=6.0, follow_redirects=True) as client:
+                resp = await client.get(
+                    repo_api,
+                    headers={
+                        "Accept": "application/vnd.github+json",
+                        "User-Agent": f"Live2D-AI-Assistant/{current_ver}",
+                    },
+                )
+            if resp.status_code != 200:
+                return {
+                    "ok": False,
+                    "current_version": current_ver,
+                    "has_update": False,
+                    "skipped": False,
+                    "should_prompt": False,
+                    "release_url": fallback_url,
+                    "error": f"GitHub API 回應 HTTP {resp.status_code}",
+                }
+            data = resp.json()
+            latest_tag = str(data.get("tag_name") or "").strip()
+            latest_ver = latest_tag.lstrip("vV")
+            release_url = str(data.get("html_url") or fallback_url).strip()
+            release_name = str(data.get("name") or latest_tag).strip()
+            release_notes = str(data.get("body") or "").strip()[:1200]
+            published_at = str(data.get("published_at") or "").strip()
+            download_url = release_url
+            for asset in data.get("assets") or []:
+                aname = str(asset.get("name") or "").lower()
+                aurl = str(asset.get("browser_download_url") or "").strip()
+                if aurl and ("windows" in aname or aname.endswith(".zip")):
+                    download_url = aurl
+                    break
+            has_update = bool(latest_tag) and (_parse_semver(latest_ver) > _parse_semver(current_ver))
+            is_skipped = (
+                bool(skipped_ver)
+                and latest_tag.lower().lstrip("v") == skipped_ver.lower().lstrip("v")
+            )
+            should_prompt = has_update and (manual or not is_skipped)
+            return {
+                "ok": True,
+                "current_version": current_ver,
+                "latest_version": latest_ver,
+                "latest_tag": latest_tag,
+                "has_update": has_update,
+                "skipped": is_skipped,
+                "should_prompt": should_prompt,
+                "release_name": release_name,
+                "release_notes": release_notes,
+                "release_url": release_url,
+                "download_url": download_url,
+                "published_at": published_at,
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "current_version": current_ver,
+                "has_update": False,
+                "skipped": False,
+                "should_prompt": False,
+                "release_url": fallback_url,
+                "error": f"無法連線檢查更新（{type(exc).__name__}）",
+            }
 
     # -----------------------------------------------------------------------
     # Chat & Vision

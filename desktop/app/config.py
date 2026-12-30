@@ -184,6 +184,8 @@ class SystemConfig(BaseModel):
     download_mirror: Literal["auto", "cn_mirror", "official"] = "auto"
     ui_theme: Literal["apple_auto", "apple_light", "apple_dark", "classic_purple_pink"] = "apple_auto"
     ui_language: Literal["zh-TW", "zh-CN", "ja", "en"] = "zh-TW"
+    auto_check_updates: bool = True
+    skipped_update_version: str = ""
 
 
 class MemoryConfig(BaseModel):

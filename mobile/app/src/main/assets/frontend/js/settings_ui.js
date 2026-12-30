@@ -1662,6 +1662,28 @@ export class SettingsUI {
       </div>
 
       <div class="section-card">
+        <h4>
+          <span class="icon-heading">${icon("download", 15)}版本檢查與更新</span>
+          <span class="pill-badge accent">目前版本 v${_esc(this.app.appVersion || "2.5.0")}</span>
+        </h4>
+        <div class="toggle-list">
+          ${this._toggleRow(
+            "system.auto_check_updates",
+            c.system?.auto_check_updates !== false,
+            "每次開啟時自動檢查新版本",
+            "啟動時於背景檢查 GitHub Releases 是否有新版；發現更新僅溫和彈窗提示，絕不強制更新"
+          )}
+        </div>
+        <div class="chip-group">
+          <button type="button" id="btn-check-update-now" class="btn-secondary btn-with-icon">${icon("refresh-cw", 13)}立即手動檢查更新</button>
+          ${c.system?.skipped_update_version ? `<button type="button" id="btn-clear-skipped-update" class="btn-secondary">清除已略過版本 (${_esc(c.system.skipped_update_version)})</button>` : ""}
+        </div>
+        <div id="update-check-status" class="resource-desc">
+          ${c.system?.skipped_update_version ? `目前已略過 ${_esc(c.system.skipped_update_version)} 的自動彈窗提醒，點擊「立即手動檢查更新」仍可隨時查看。` : "可隨時點擊手動檢查，或前往 GitHub Releases 下載最新公開版。"}
+        </div>
+      </div>
+
+      <div class="section-card">
         <h4 class="icon-heading">${icon("video", 15)}鏡頭視角與新手引導</h4>
         <div class="chip-group">
           <button type="button" id="btn-reset-camera" class="btn-secondary">重設預設鏡頭視角</button>
@@ -1704,6 +1726,39 @@ export class SettingsUI {
       await fetch("/api/mobile/vision/request-projection", { method: "POST" });
       this.close();
     });
+    document.getElementById("btn-check-update-now")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const statusEl = document.getElementById("update-check-status");
+      btn.disabled = true;
+      if (statusEl) statusEl.textContent = "正在連線 GitHub 檢查最新版本...";
+      const res = await this.app.checkForUpdates(true);
+      btn.disabled = false;
+      if (statusEl) {
+        if (!res?.ok) {
+          statusEl.textContent = res?.error || "檢查失敗，請稍後再試。";
+        } else if (res.has_update) {
+          statusEl.textContent = `發現新版本 ${res.latest_tag}（目前為 v${res.current_version}），已開啟更新提示視窗。`;
+        } else {
+          statusEl.textContent = `目前已是最新版本（v${res.current_version}）。`;
+        }
+      }
+    });
+
+    document.getElementById("btn-clear-skipped-update")?.addEventListener("click", async () => {
+      if (!this.draftConfig.system) this.draftConfig.system = {};
+      this.draftConfig.system.skipped_update_version = "";
+      try {
+        await fetch("/api/config", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ system: { skipped_update_version: "" } }),
+        });
+        if (this.app.config?.system) this.app.config.system.skipped_update_version = "";
+      } catch {}
+      this._renderWindowTab();
+      this.app.showToast("已清除略過版本紀錄", "info");
+    });
+
     document.getElementById("btn-reset-camera")?.addEventListener("click", () => {
       this.app.stage.resetCamera();
       this.draftConfig.camera = this.app.stage.getCameraState();

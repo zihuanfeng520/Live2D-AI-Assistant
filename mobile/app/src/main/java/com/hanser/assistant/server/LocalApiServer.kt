@@ -134,6 +134,7 @@ class LocalApiServer(
                     val cfg = app.configStore.config
                     val cards = app.assetCatalog.listCards()
                     val activeCard = app.assetCatalog.getCard(cfg.character.active_character_id) ?: cards.firstOrNull()
+                    val appVer = getInstalledVersionName()
                     call.respondJson(
                         mapOf(
                             "config" to cfg,
@@ -151,11 +152,99 @@ class LocalApiServer(
                             "watch_status" to getWatchStatus(),
                             "mobile_app" to true,
                             "desktop_app" to false,
+                            "app_version" to appVer,
                             "overlay_running" to OverlayPetService.isRunning,
                             "projection_granted" to ScreenCaptureService.isReady,
                             "hands_free_running" to VoiceCallService.isHandsFreeRunning
                         )
                     )
+                }
+
+                get("/api/system/check-update") {
+                    val manual = call.request.queryParameters["manual"]?.equals("true", ignoreCase = true) == true
+                    val cfg = app.configStore.config
+                    val currentVer = getInstalledVersionName()
+                    val currentClean = currentVer.trim().removePrefix("v").removePrefix("V").substringBefore("-")
+                    val skippedVer = cfg.system.skipped_update_version.trim()
+                    val repoApi = "https://api.github.com/repos/zihuanfeng520/Live2D-AI-Assistant/releases/latest"
+                    val fallbackUrl = "https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases"
+                    try {
+                        val client = okhttp3.OkHttpClient.Builder()
+                            .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+                            .readTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+                            .build()
+                        val req = okhttp3.Request.Builder()
+                            .url(repoApi)
+                            .addHeader("Accept", "application/vnd.github+json")
+                            .addHeader("User-Agent", "Live2D-AI-Assistant/$currentVer")
+                            .get()
+                            .build()
+                        client.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) {
+                                call.respondJson(
+                                    mapOf(
+                                        "ok" to false,
+                                        "current_version" to currentClean,
+                                        "has_update" to false,
+                                        "skipped" to false,
+                                        "should_prompt" to false,
+                                        "release_url" to fallbackUrl,
+                                        "error" to "GitHub API 回應 HTTP ${resp.code}"
+                                    )
+                                )
+                                return@get
+                            }
+                            val raw = resp.body?.string().orEmpty()
+                            val obj = gson.fromJson(raw, JsonObject::class.java) ?: JsonObject()
+                            val latestTag = obj.get("tag_name")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+                            val latestVer = latestTag.removePrefix("v").removePrefix("V")
+                            val releaseUrl = obj.get("html_url")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty().ifEmpty { fallbackUrl }
+                            val releaseName = obj.get("name")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty().ifEmpty { latestTag }
+                            val releaseNotes = obj.get("body")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty().take(1200)
+                            val publishedAt = obj.get("published_at")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+                            var downloadUrl = releaseUrl
+                            obj.getAsJsonArray("assets")?.forEach { el ->
+                                val aObj = el.asJsonObject
+                                val aname = aObj.get("name")?.takeIf { !it.isJsonNull }?.asString?.lowercase().orEmpty()
+                                val aurl = aObj.get("browser_download_url")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+                                if (aurl.isNotEmpty() && ("android" in aname || aname.endsWith(".apk"))) {
+                                    downloadUrl = aurl
+                                }
+                            }
+                            val hasUpdate = latestTag.isNotEmpty() && compareSemver(latestVer, currentClean) > 0
+                            val isSkipped = skippedVer.isNotEmpty() &&
+                                latestTag.lowercase().removePrefix("v") == skippedVer.lowercase().removePrefix("v")
+                            val shouldPrompt = hasUpdate && (manual || !isSkipped)
+                            call.respondJson(
+                                mapOf(
+                                    "ok" to true,
+                                    "current_version" to currentClean,
+                                    "latest_version" to latestVer,
+                                    "latest_tag" to latestTag,
+                                    "has_update" to hasUpdate,
+                                    "skipped" to isSkipped,
+                                    "should_prompt" to shouldPrompt,
+                                    "release_name" to releaseName,
+                                    "release_notes" to releaseNotes,
+                                    "release_url" to releaseUrl,
+                                    "download_url" to downloadUrl,
+                                    "published_at" to publishedAt
+                                )
+                            )
+                        }
+                    } catch (e: Exception) {
+                        call.respondJson(
+                            mapOf(
+                                "ok" to false,
+                                "current_version" to currentClean,
+                                "has_update" to false,
+                                "skipped" to false,
+                                "should_prompt" to false,
+                                "release_url" to fallbackUrl,
+                                "error" to "無法連線檢查更新（${e.javaClass.simpleName}）"
+                            )
+                        )
+                    }
                 }
 
                 // -----------------------------------------------------------
@@ -1140,6 +1229,32 @@ class LocalApiServer(
                 }
             }
         }
+    }
+
+    private fun getInstalledVersionName(): String {
+        return try {
+            val pi = appContext.packageManager.getPackageInfo(appContext.packageName, 0)
+            pi.versionName ?: "2.5.0-mobile"
+        } catch (_: Exception) {
+            "2.5.0-mobile"
+        }
+    }
+
+    private fun parseSemverParts(ver: String): IntArray {
+        val base = ver.trim().removePrefix("v").removePrefix("V").substringBefore("-")
+        val tokens = base.split(".")
+        return IntArray(3) { idx ->
+            tokens.getOrNull(idx)?.filter { it.isDigit() }?.toIntOrNull() ?: 0
+        }
+    }
+
+    private fun compareSemver(a: String, b: String): Int {
+        val pa = parseSemverParts(a)
+        val pb = parseSemverParts(b)
+        for (i in 0..2) {
+            if (pa[i] != pb[i]) return pa[i].compareTo(pb[i])
+        }
+        return 0
     }
 
     private fun getWatchStatus(): Map<String, Any> {

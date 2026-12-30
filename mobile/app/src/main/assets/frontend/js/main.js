@@ -151,6 +151,8 @@ class HanserApp {
       this.recentMessages = data.recent_messages || [];
       this.secrets = data.secrets || {};
       this.isDesktopApp = false;
+      this.appVersion = String(data.app_version || "2.5.0").replace(/^v/i, "").split("-")[0];
+      this._pendingUpdateInfo = null;
       this.overlayRunning = Boolean(data.overlay_running);
       this.projectionGranted = Boolean(data.projection_granted);
       this.handsFreeRunning = Boolean(data.hands_free_running);
@@ -170,6 +172,9 @@ class HanserApp {
         this.onboarding.open();
       } else if (!this.isOverlayMode) {
         this.showToast("已上線！輕點角色可互動，頂部圖層鈕可開啟桌面懸浮桌寵", "success");
+        if (this.config?.system?.auto_check_updates !== false) {
+          setTimeout(() => this.checkForUpdates(false), 2600);
+        }
       }
     } catch (err) {
       this._setLoading(true, `初始化失敗：${err.message}`);
@@ -833,6 +838,108 @@ class HanserApp {
         this.sendChat(pending.message, true, true, ids);
       }
     });
+
+    // Software Update Prompt Dialog
+    const closeUpdateDlg = () => {
+      document.getElementById("update-confirm-dialog")?.classList.remove("open");
+      this.bridge.syncNow();
+    };
+    document.getElementById("btn-update-later")?.addEventListener("click", closeUpdateDlg);
+    document.getElementById("update-confirm-dialog")?.addEventListener("click", (e) => {
+      if (e.target.id === "update-confirm-dialog") closeUpdateDlg();
+    });
+    document.getElementById("btn-update-download")?.addEventListener("click", async () => {
+      const info = this._pendingUpdateInfo;
+      const targetUrl = info?.release_url || info?.download_url || "https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases";
+      closeUpdateDlg();
+      try {
+        const resp = await fetch("/api/desktop/open-url", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: targetUrl }),
+        });
+        if (!resp.ok) window.open(targetUrl, "_blank", "noopener");
+      } catch {
+        window.open(targetUrl, "_blank", "noopener");
+      }
+    });
+    document.getElementById("btn-update-skip-ver")?.addEventListener("click", async () => {
+      const tag = this._pendingUpdateInfo?.latest_tag || this._pendingUpdateInfo?.latest_version || "";
+      closeUpdateDlg();
+      if (!tag) return;
+      try {
+        const resp = await fetch("/api/config", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ system: { skipped_update_version: tag } }),
+        });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data.config) this.applyConfig(data.config, data.provider_summary);
+        }
+        this.showToast(`已略過 ${tag} 的更新提示（日後有更新版本仍會通知）`, "info", 3600);
+      } catch {}
+    });
+    document.getElementById("btn-update-disable-auto")?.addEventListener("click", async () => {
+      closeUpdateDlg();
+      try {
+        const resp = await fetch("/api/config", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ system: { auto_check_updates: false } }),
+        });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data.config) this.applyConfig(data.config, data.provider_summary);
+        }
+        this.showToast("已關閉開啟時自動檢查更新（隨時可在設定中手動檢查）", "info", 3800);
+      } catch {}
+    });
+  }
+
+  _showUpdateDialog(info) {
+    this._pendingUpdateInfo = info;
+    const dlg = document.getElementById("update-confirm-dialog");
+    if (!dlg) return;
+    const titleEl = document.getElementById("update-dialog-title");
+    const badgeEl = document.getElementById("update-version-badge");
+    const subEl = document.getElementById("update-dialog-subtitle");
+    const notesEl = document.getElementById("update-dialog-notes");
+    if (titleEl) titleEl.textContent = "發現新版本可更新";
+    if (badgeEl) badgeEl.textContent = info.latest_tag || `v${info.latest_version}`;
+    if (subEl) {
+      subEl.textContent = `目前版本 v${info.current_version} → 最新版本 ${info.latest_tag || "v" + info.latest_version}（不強制更新，可自由決定）`;
+    }
+    if (notesEl) {
+      const cleanNotes = String(info.release_notes || info.release_name || "包含功能升級與體驗優化，歡迎前往 GitHub Releases 查看完整更新日誌。")
+        .replace(/^#{1,6}\s*/gm, "")
+        .replace(/\*\*(.*?)\*\*/g, "$1")
+        .replace(/`([^`]+)`/g, "$1")
+        .trim();
+      notesEl.textContent = cleanNotes;
+    }
+    dlg.classList.add("open");
+    this.bridge.syncNow();
+  }
+
+  async checkForUpdates(manual = false) {
+    try {
+      const resp = await fetch(`/api/system/check-update?manual=${manual ? "true" : "false"}`);
+      const info = await resp.json();
+      if (!info.ok) {
+        if (manual) this.showToast(info.error || "檢查更新失敗，請確認網路連線。", "error", 3600);
+        return info;
+      }
+      if (info.should_prompt) {
+        this._showUpdateDialog(info);
+      } else if (manual) {
+        this.showToast(`目前已是最新版本 (v${info.current_version})`, "success", 3000, "circle-check");
+      }
+      return info;
+    } catch (err) {
+      if (manual) this.showToast(`檢查更新失敗：${err.message}`, "error", 3600);
+      return { ok: false, error: err.message };
+    }
   }
 
   _bindEngines() {
