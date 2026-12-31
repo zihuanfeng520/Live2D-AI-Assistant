@@ -36,6 +36,7 @@ from app.win32_control import (
     UIElementInfo,
     background_uia_invoke,
     background_uia_set_value,
+    extract_password_field_rects,
     find_visible_password_manager_rects,
     format_uia_for_prompt,
     get_foreground_hwnd,
@@ -484,12 +485,12 @@ class ComputerControlService:
                     await self._broadcast_state("ask_user", self._last_message, emotion="guard")
                     break
 
-                # Detect side-by-side visible password manager windows for automatic screenshot redaction
-                redact_rects = (
-                    await asyncio.to_thread(find_visible_password_manager_rects)
-                    if ctrl_cfg.redact_password_windows
-                    else []
-                )
+                # Detect side-by-side visible password manager windows AND individual UIA IsPassword fields
+                # (e.g. Chrome/Edge <input type="password">) for automatic screenshot black-out redaction
+                redact_rects = []
+                if ctrl_cfg.redact_password_windows:
+                    redact_rects.extend(await asyncio.to_thread(find_visible_password_manager_rects))
+                    redact_rects.extend(extract_password_field_rects(elements, pad=6))
 
                 shot: Optional[ScreenshotPayload] = None
                 if ctrl_cfg.use_vision_in_control and cfg.vision.enabled:

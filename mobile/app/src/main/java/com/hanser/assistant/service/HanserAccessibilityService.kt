@@ -329,7 +329,11 @@ class HanserAccessibilityService : AccessibilityService() {
      * Captures current screen via Android 11+ AccessibilityService.takeScreenshot(),
      * falling back to ScreenCaptureService (MediaProjection) on Android 8-10.
      */
-    suspend fun captureScreen(maxWidth: Int = 900, jpegQuality: Int = 75): StagedImage? {
+    suspend fun captureScreen(
+        maxWidth: Int = 900,
+        jpegQuality: Int = 75,
+        redactPasswordElements: List<MobileUiElement> = emptyList()
+    ): StagedImage? {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val result = CompletableDeferred<StagedImage?>()
             try {
@@ -345,8 +349,9 @@ class HanserAccessibilityService : AccessibilityService() {
                                     result.complete(null)
                                     return
                                 }
-                                val softBmp = hwBmp.copy(Bitmap.Config.ARGB_8888, false)
+                                val softBmp = hwBmp.copy(Bitmap.Config.ARGB_8888, true)
                                 hwBmp.recycle()
+                                applyPasswordRedaction(softBmp, redactPasswordElements)
                                 result.complete(encodeBitmap(softBmp, maxWidth, jpegQuality))
                                 softBmp.recycle()
                             } catch (_: Exception) {
@@ -366,6 +371,32 @@ class HanserAccessibilityService : AccessibilityService() {
             if (shot != null) return shot
         }
         return ScreenCaptureService.instance?.captureCurrentScreen(maxWidth, jpegQuality, excludeMainActivity = false)
+    }
+
+    private fun applyPasswordRedaction(bmp: Bitmap, elements: List<MobileUiElement>) {
+        val pwdEls = elements.filter { it.isPassword && it.width >= 6 && it.height >= 6 }
+        if (pwdEls.isEmpty()) return
+        val canvas = android.graphics.Canvas(bmp)
+        val fill = android.graphics.Paint().apply {
+            color = Color.rgb(12, 12, 16)
+            style = android.graphics.Paint.Style.FILL
+        }
+        val stroke = android.graphics.Paint().apply {
+            color = Color.rgb(235, 64, 96)
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = 3f
+        }
+        val pad = 8
+        for (el in pwdEls) {
+            val l = (el.x - el.width / 2 - pad).coerceIn(0, bmp.width).toFloat()
+            val t = (el.y - el.height / 2 - pad).coerceIn(0, bmp.height).toFloat()
+            val r = (el.x + el.width / 2 + pad).coerceIn(0, bmp.width).toFloat()
+            val b = (el.y + el.height / 2 + pad).coerceIn(0, bmp.height).toFloat()
+            if (r - l >= 6f && b - t >= 6f) {
+                canvas.drawRect(l, t, r, b, fill)
+                canvas.drawRect(l, t, r, b, stroke)
+            }
+        }
     }
 
     private fun encodeBitmap(src: Bitmap, maxWidth: Int, jpegQuality: Int): StagedImage {

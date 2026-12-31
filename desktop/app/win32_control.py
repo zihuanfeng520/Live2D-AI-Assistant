@@ -86,8 +86,12 @@ PASSWORD_MANAGER_HINTS = (
     "nordpass",
     "proton pass",
     "credential manager",
+    "password manager",
+    "google password manager",
     "認證管理員",
     "凭据管理器",
+    "密碼管理員",
+    "密码管理器",
     "密碼管理",
     "密码管理",
 )
@@ -1097,6 +1101,23 @@ def read_focused_uia_text() -> Optional[str]:
             comtypes.CoUninitialize()
         except Exception:
             pass
+
+
+def extract_password_field_rects(elements: List[UIElementInfo], pad: int = 6) -> List[Tuple[int, int, int, int]]:
+    """Returns padded (left, top, right, bottom) screen rects for every UIA IsPassword=True control
+    (e.g. Chrome/Edge <input type='password'> fields) so screenshots black them out even if 'show password' is toggled."""
+    rects: List[Tuple[int, int, int, int]] = []
+    for el in elements or []:
+        if el.is_password and el.width >= 6 and el.height >= 6:
+            half_w = el.width // 2
+            half_h = el.height // 2
+            rects.append((
+                el.x - half_w - pad,
+                el.y - half_h - pad,
+                el.x + half_w + pad,
+                el.y + half_h + pad,
+            ))
+    return rects
 
 
 def format_uia_for_prompt(
