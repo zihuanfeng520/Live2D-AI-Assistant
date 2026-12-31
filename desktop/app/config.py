@@ -188,6 +188,14 @@ class SystemConfig(BaseModel):
     skipped_update_version: str = ""
 
 
+class DeviceControlConfig(BaseModel):
+    enabled: bool = False
+    disclaimer_accepted: bool = False
+    confirm_high_risk: bool = True
+    use_vision_in_control: bool = True
+    action_delay_ms: int = Field(default=600, ge=150, le=3000)
+
+
 class MemoryConfig(BaseModel):
     max_short_term_turns: int = Field(default=16, ge=4, le=60)
     auto_summarize_threshold: int = Field(default=24, ge=10, le=100)
@@ -209,6 +217,7 @@ class AppConfig(BaseModel):
     hotkeys: HotkeysConfig = Field(default_factory=HotkeysConfig)
     system: SystemConfig = Field(default_factory=SystemConfig)
     memory: MemoryConfig = Field(default_factory=MemoryConfig)
+    device_control: DeviceControlConfig = Field(default_factory=DeviceControlConfig)
 
     def active_provider_summary(self) -> Dict[str, str]:
         p = self.ai.provider

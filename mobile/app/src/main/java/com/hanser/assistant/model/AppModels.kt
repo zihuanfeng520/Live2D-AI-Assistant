@@ -136,6 +136,14 @@ data class SystemConfig(
     var skipped_update_version: String = ""
 )
 
+data class DeviceControlConfig(
+    var enabled: Boolean = false,
+    var disclaimer_accepted: Boolean = false,
+    var confirm_high_risk: Boolean = true,
+    var use_vision_in_control: Boolean = true,
+    var action_delay_ms: Int = 750
+)
+
 data class MemoryConfig(
     var max_short_term_turns: Int = 16,
     var auto_summarize_threshold: Int = 24,
@@ -155,7 +163,8 @@ data class AppConfig(
     var ghost: GhostConfig = GhostConfig(),
     var character: CharacterConfig = CharacterConfig(),
     var system: SystemConfig = SystemConfig(),
-    var memory: MemoryConfig = MemoryConfig()
+    var memory: MemoryConfig = MemoryConfig(),
+    var device_control: DeviceControlConfig = DeviceControlConfig()
 ) {
     fun activeProviderSummary(): Map<String, String> {
         val model = when (ai.provider) {

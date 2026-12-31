@@ -72,6 +72,12 @@
       <div id="bubble-text" class="speech-bubble-text"></div>
     </div>
 
+    <!-- Active AI Phone Control Banner -->
+    <div id="control-banner" class="control-banner hidden">
+      <span class="inline-icon-text"><span data-icon="smartphone" data-size="14"></span><span id="control-banner-title">AI 正在操控手機...</span></span>
+      <button id="btn-stop-control" type="button" class="btn-danger mini-btn btn-with-icon"><span data-icon="square" data-size="11"></span>立即停止</button>
+    </div>
+
     <!-- Bottom Floating Chat Input Bar -->
     <footer id="chat-dock" class="chat-dock">
       <!-- Quick Vision Picker Sheet (Gallery / Camera / Screen Freeze-Frame) -->
@@ -96,6 +102,7 @@
 
       <div class="chat-input-row">
         <button id="btn-attach-shot" class="dock-btn" title="附帶圖片（相簿／拍照／定格螢幕）" aria-label="附帶圖片"><span data-icon="camera" data-size="17"></span></button>
+        <button id="btn-control-mode" class="dock-btn hidden" title="切換 AI 手機操控模式（開啟後傳送文字或語音將透過無障礙服務自動操作手機）" aria-label="AI 手機操控模式"><span data-icon="smartphone" data-size="17"></span></button>
         <button id="btn-mic" class="dock-btn" title="原生語音輸入（免費繁中即時辨識）" aria-label="語音輸入"><span data-icon="mic" data-size="17"></span></button>
         <button id="btn-hands-free" class="dock-btn" title="免按鍵連續語音對話（硬體回音消除＋隨時打斷）" aria-label="免按鍵語音對話"><span data-icon="audio-lines" data-size="17"></span></button>
         <textarea id="chat-input" rows="1" placeholder="開始聊聊天…"></textarea>
@@ -144,6 +151,47 @@
         <div class="update-dialog-secondary-actions">
           <button id="btn-update-skip-ver" type="button" class="text-btn">略過此版本</button>
           <button id="btn-update-disable-auto" type="button" class="text-btn">關閉開啟時自動檢查</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- AI Phone Control Disclaimer Dialog (Must Accept Before Enabling) -->
+    <div id="control-disclaimer-dialog" class="confirm-dialog">
+      <div class="confirm-card update-dialog-card">
+        <div class="update-dialog-head">
+          <h3 class="icon-heading"><span data-icon="shield-alert" data-size="17"></span><span>啟用「AI 手機操控」免責聲明</span></h3>
+          <span class="pill-badge accent">無障礙高權限</span>
+        </div>
+        <div class="control-disclaimer-box">
+          <p><strong>請務必詳細閱讀以下風險告知：</strong></p>
+          <p>1. 啟用後，AI 將透過 Android 系統「無障礙服務」讀取畫面元件並模擬觸控點擊、滑動與文字輸入。</p>
+          <p>2. AI 模型可能因辨識偏差造成誤點、誤刪檔案、誤觸付款、軟體異常或任何硬體／系統／資料損壞。</p>
+          <p>3. <strong>本專案與開發者對啟用本功能所造成之任何硬體損壞、系統故障或資料／財產損失概不負責</strong>，所有風險均由使用者自行承擔。</p>
+          <p>4. 操控期間畫面右上角會常駐紅色「停止 AI 操控」按鈕，隨時一點即刻急停；高風險操作預設先彈窗二次確認，密碼欄強制遮罩。</p>
+        </div>
+        <label class="check-row" style="margin-bottom: 10px;">
+          <input type="checkbox" id="chk-control-disclaimer" />
+          <span>我已充分了解上述風險，同意由本人自行承擔一切責任（含硬體與資料損失）</span>
+        </label>
+        <div class="confirm-actions">
+          <button id="btn-control-disclaimer-cancel" type="button" class="btn-secondary">維持關閉</button>
+          <button id="btn-control-disclaimer-ok" type="button" class="btn-primary" disabled>確認並啟用</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- High-Risk Control Step Second Confirmation Dialog -->
+    <div id="control-risk-confirm-dialog" class="confirm-dialog">
+      <div class="confirm-card update-dialog-card">
+        <div class="update-dialog-head">
+          <h3 class="icon-heading"><span data-icon="shield-alert" data-size="17"></span><span>高風險操作二次確認</span></h3>
+          <span class="pill-badge accent">安全閘門</span>
+        </div>
+        <div id="control-risk-summary" class="update-dialog-notes"></div>
+        <div id="control-risk-reason" class="update-dialog-subtitle"></div>
+        <div class="confirm-actions">
+          <button id="btn-control-risk-reject" type="button" class="btn-danger">取消並停止</button>
+          <button id="btn-control-risk-approve" type="button" class="btn-primary">允許這一步</button>
         </div>
       </div>
     </div>

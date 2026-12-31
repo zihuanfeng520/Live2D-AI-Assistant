@@ -82,6 +82,12 @@
       <button id="btn-stop-dance" type="button" class="btn-danger mini-btn">停止跳舞</button>
     </div>
 
+    <!-- Active AI Computer Control Banner -->
+    <div id="control-banner" class="control-banner hidden" data-interactive="true">
+      <span class="inline-icon-text"><span data-icon="mouse-pointer-click" data-size="14"></span><span id="control-banner-title">AI 正在操控電腦（按 Esc 或動滑鼠隨時急停）</span></span>
+      <button id="btn-stop-control" type="button" class="btn-danger mini-btn btn-with-icon"><span data-icon="square" data-size="11"></span>立即停止</button>
+    </div>
+
     <!-- Speech Subtitle Bubble -->
     <div id="speech-bubble" class="speech-bubble hidden" data-interactive="true">
       <div class="speech-bubble-header">
@@ -106,6 +112,7 @@
       </div>
       <div class="chat-input-row">
         <button id="btn-attach-shot" class="dock-btn" title="本次訊息附帶螢幕截圖（等同輸入 +截圖）" aria-label="附帶螢幕截圖"><span data-icon="camera" data-size="16"></span></button>
+        <button id="btn-control-mode" class="dock-btn hidden" title="切換 AI 電腦操控模式（開啟後傳送文字或語音將直接讓助理操作電腦，按 Esc 隨時急停）" aria-label="AI 電腦操控模式"><span data-icon="mouse-pointer-click" data-size="16"></span></button>
         <button id="btn-mic" class="dock-btn" title="單次語音輸入（點擊開始／停止錄音）" aria-label="語音輸入"><span data-icon="mic" data-size="16"></span></button>
         <button id="btn-hands-free" class="dock-btn" title="免按鍵全雙工連續語音對話（自動偵測開口、停頓送出、可隨時打斷）" aria-label="免按鍵語音對話"><span data-icon="audio-lines" data-size="16"></span></button>
         <textarea
@@ -157,6 +164,47 @@
         <div class="update-dialog-secondary-actions">
           <button id="btn-update-skip-ver" type="button" class="text-btn">略過此版本</button>
           <button id="btn-update-disable-auto" type="button" class="text-btn">關閉開啟時自動檢查</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- AI Computer Control Disclaimer Dialog (Must Accept Before Enabling) -->
+    <div id="control-disclaimer-dialog" class="confirm-dialog">
+      <div class="confirm-card update-dialog-card">
+        <div class="update-dialog-head">
+          <h3 class="icon-heading"><span data-icon="shield-alert" data-size="17"></span><span>啟用「AI 電腦操控」免責聲明</span></h3>
+          <span class="pill-badge accent">實驗性高權限</span>
+        </div>
+        <div class="control-disclaimer-box">
+          <p><strong>請務必詳細閱讀以下風險告知：</strong></p>
+          <p>1. 啟用後，AI 將透過 Windows UI Automation 與原生鍵鼠輸入（SendInput）直接操作您的電腦。</p>
+          <p>2. AI 模型可能因畫面辨識誤差或指令理解偏差，導致誤點擊、誤刪檔案、軟體異常、系統設定變更或衍生任何軟硬體異常與資料損失。</p>
+          <p>3. <strong>本專案與開發者對啟用本功能所造成之任何硬體損壞、系統故障或資料／財產損失概不負責</strong>，所有使用風險均由使用者自行承擔。</p>
+          <p>4. 執行期間您隨時可透過<strong>按下 Esc 或移動滑鼠／點擊鍵盤</strong>立即急停並接管電腦；系統亦預設於高風險操作前彈出二次確認視窗。</p>
+        </div>
+        <label class="check-row" style="margin-bottom: 10px;">
+          <input type="checkbox" id="chk-control-disclaimer" />
+          <span>我已充分了解上述風險，同意由本人自行承擔一切責任（含硬體與資料損失）</span>
+        </label>
+        <div class="confirm-actions">
+          <button id="btn-control-disclaimer-cancel" type="button" class="btn-secondary">維持關閉</button>
+          <button id="btn-control-disclaimer-ok" type="button" class="btn-primary" disabled>確認並啟用操控功能</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- High-Risk Control Step Second Confirmation Dialog -->
+    <div id="control-risk-confirm-dialog" class="confirm-dialog">
+      <div class="confirm-card update-dialog-card">
+        <div class="update-dialog-head">
+          <h3 class="icon-heading"><span data-icon="shield-alert" data-size="17"></span><span>高風險操作二次確認</span></h3>
+          <span class="pill-badge accent">安全閘門</span>
+        </div>
+        <div id="control-risk-summary" class="update-dialog-notes"></div>
+        <div id="control-risk-reason" class="update-dialog-subtitle"></div>
+        <div class="confirm-actions">
+          <button id="btn-control-risk-reject" type="button" class="btn-danger">取消並停止任務</button>
+          <button id="btn-control-risk-approve" type="button" class="btn-primary">確認執行這一步</button>
         </div>
       </div>
     </div>

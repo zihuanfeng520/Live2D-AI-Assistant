@@ -27,6 +27,10 @@ class ConfigStore(context: Context) {
         }
         return try {
             val loaded = gson.fromJson(file.readText(Charsets.UTF_8), AppConfig::class.java) ?: AppConfig()
+            @Suppress("SENSELESS_COMPARISON")
+            if (loaded.device_control == null) {
+                loaded.device_control = com.hanser.assistant.model.DeviceControlConfig()
+            }
             if (migrateLegacyAiModels(loaded)) {
                 save(loaded)
             }

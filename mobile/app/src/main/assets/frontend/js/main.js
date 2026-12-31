@@ -151,8 +151,9 @@ class HanserApp {
       this.recentMessages = data.recent_messages || [];
       this.secrets = data.secrets || {};
       this.isDesktopApp = false;
-      this.appVersion = String(data.app_version || "2.5.0").replace(/^v/i, "").split("-")[0];
+      this.appVersion = String(data.app_version || "2.6.0").replace(/^v/i, "").split("-")[0];
       this._pendingUpdateInfo = null;
+      this.accessibilityEnabled = Boolean(data.control_status?.accessibility_enabled);
       this.overlayRunning = Boolean(data.overlay_running);
       this.projectionGranted = Boolean(data.projection_granted);
       this.handsFreeRunning = Boolean(data.hands_free_running);
@@ -214,6 +215,16 @@ class HanserApp {
   applyConfig(cfg, providerSummary = null) {
     this.config = cfg;
     if (providerSummary) this.providerSummary = providerSummary;
+
+    const ctrlEnabled = Boolean(cfg.device_control?.enabled && cfg.device_control?.disclaimer_accepted);
+    const ctrlBtn = document.getElementById("btn-control-mode");
+    if (ctrlBtn) {
+      ctrlBtn.classList.toggle("hidden", !ctrlEnabled);
+      if (!ctrlEnabled) {
+        this.controlModeActive = false;
+        ctrlBtn.classList.remove("control-on");
+      }
+    }
 
     this.audio.setVolume(cfg.tts.muted ? 0 : cfg.tts.volume);
     if (cfg.tts.muted && this.audio.isPlaying) {
@@ -696,6 +707,54 @@ class HanserApp {
     document.getElementById("btn-attach-shot").addEventListener("click", () => {
       vPicker?.classList.toggle("hidden");
     });
+    document.getElementById("btn-control-mode")?.addEventListener("click", () => {
+      const enabled = Boolean(this.config?.device_control?.enabled && this.config?.device_control?.disclaimer_accepted);
+      if (!enabled) {
+        this.showToast("AI 手機操控預設關閉，請至「設定 → 浮窗與系統」同意免責聲明並開啟無障礙服務。", "info", 4200);
+        return;
+      }
+      this.controlModeActive = !this.controlModeActive;
+      document.getElementById("btn-control-mode")?.classList.toggle("control-on", this.controlModeActive);
+      const inp = document.getElementById("chat-input");
+      if (inp) {
+        inp.placeholder = this.controlModeActive
+          ? "已開啟手機操控模式：輸入或說出任務（例如：打開 YouTube 搜尋 Hanser）…"
+          : `跟 ${this.persona?.name || "Hanser"} 聊聊天…`;
+      }
+      this.showToast(
+        this.controlModeActive
+          ? "已切換為「AI 手機操控模式」：傳送文字或語音即可自動操作手機（右上角紅色按鈕隨時急停）"
+          : "已切回一般聊天模式",
+        "info",
+        3800,
+        "smartphone"
+      );
+    });
+    document.getElementById("btn-stop-control")?.addEventListener("click", () => this.stopControlTask());
+    const discChk = document.getElementById("chk-control-disclaimer");
+    const discOk = document.getElementById("btn-control-disclaimer-ok");
+    discChk?.addEventListener("change", () => {
+      if (discOk) discOk.disabled = !discChk.checked;
+    });
+    document.getElementById("btn-control-disclaimer-cancel")?.addEventListener("click", () => {
+      document.getElementById("control-disclaimer-dialog")?.classList.remove("open");
+      if (this._pendingDisclaimerResolve) {
+        const fn = this._pendingDisclaimerResolve;
+        this._pendingDisclaimerResolve = null;
+        fn(false);
+      }
+    });
+    discOk?.addEventListener("click", () => {
+      if (!discChk?.checked) return;
+      document.getElementById("control-disclaimer-dialog")?.classList.remove("open");
+      if (this._pendingDisclaimerResolve) {
+        const fn = this._pendingDisclaimerResolve;
+        this._pendingDisclaimerResolve = null;
+        fn(true);
+      }
+    });
+    document.getElementById("btn-control-risk-approve")?.addEventListener("click", () => this._resolveControlRisk(true));
+    document.getElementById("btn-control-risk-reject")?.addEventListener("click", () => this._resolveControlRisk(false));
     document.getElementById("btn-close-vpicker")?.addEventListener("click", () => vPicker?.classList.add("hidden"));
     document.getElementById("btn-pick-gallery")?.addEventListener("click", () => {
       vPicker?.classList.add("hidden");
@@ -1013,6 +1072,10 @@ class HanserApp {
 
     this.voiceInput.onResult = ({ text, engine }) => {
       this.showToast(`語音辨識完成 (${engine})：「${text}」`, "success", 2800);
+      if (this.controlModeActive) {
+        this.startControlTask(text);
+        return;
+      }
       const stagedIds = this.stagedScreenshots.map((s) => s.id);
       const includeShot = this.attachScreenshotNext || stagedIds.length > 0;
       this._clearStagedScreenshots(false);
@@ -1091,6 +1154,8 @@ class HanserApp {
       if (payload.detail) this.showToast(payload.detail, "error", 5200);
     } else if (type === "sovits_download_progress") {
       this.settingsUI.onSovitsDownloadProgress(payload);
+    } else if (type === "control_status") {
+      this._handleControlStatusEvent(payload);
     } else if (type === "character_changed") {
       if (payload.persona) this.persona = payload.persona;
       if (payload.active_character_id) this.activeCharacterId = payload.active_character_id;
@@ -1549,7 +1614,130 @@ class HanserApp {
     inp.value = "";
     inp.style.height = "auto";
     this._clearStagedScreenshots(false);
+    const prefixMatch = text.match(/^\/(?:控|control)\s+([\s\S]+)$/i);
+    if (prefixMatch) {
+      this.startControlTask(prefixMatch[1].trim());
+      return;
+    }
+    if (this.controlModeActive) {
+      this.startControlTask(text);
+      return;
+    }
     this.sendChat(text, includeShot, false, stagedIds);
+  }
+
+  openControlDisclaimerModal() {
+    return new Promise((resolve) => {
+      this._pendingDisclaimerResolve = resolve;
+      const dlg = document.getElementById("control-disclaimer-dialog");
+      const chk = document.getElementById("chk-control-disclaimer");
+      const okBtn = document.getElementById("btn-control-disclaimer-ok");
+      if (!dlg) {
+        resolve(false);
+        return;
+      }
+      if (chk) chk.checked = false;
+      if (okBtn) okBtn.disabled = true;
+      dlg.classList.add("open");
+    });
+  }
+
+  async startControlTask(goal) {
+    const enabled = Boolean(this.config?.device_control?.enabled && this.config?.device_control?.disclaimer_accepted);
+    if (!enabled) {
+      this.showToast("AI 手機操控預設關閉，請至「設定 → 浮窗與系統」同意免責聲明並手動啟用。", "info", 4600);
+      return;
+    }
+    try {
+      const resp = await fetch("/api/control/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ goal }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        const detail = data.detail || `啟動失敗 (${resp.status})`;
+        this.showToast(detail, "error", 5200);
+        if (detail.includes("無障礙")) {
+          fetch("/api/control/open-accessibility", { method: "POST" }).catch(() => {});
+        }
+        return;
+      }
+      this._updateControlBanner(true, `準備執行：${goal.slice(0, 26)}`);
+    } catch (err) {
+      this.showToast(err.message || "無法啟動 AI 手機操控", "error", 4800);
+    }
+  }
+
+  async stopControlTask() {
+    try {
+      await fetch("/api/control/stop", { method: "POST" });
+    } catch {}
+    this._updateControlBanner(false);
+    document.getElementById("control-risk-confirm-dialog")?.classList.remove("open");
+  }
+
+  async _resolveControlRisk(approved) {
+    const cid = this._pendingControlConfirmId;
+    this._pendingControlConfirmId = null;
+    document.getElementById("control-risk-confirm-dialog")?.classList.remove("open");
+    if (!cid) return;
+    try {
+      await fetch("/api/control/confirm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm_id: cid, approved }),
+      });
+    } catch {}
+  }
+
+  _updateControlBanner(visible, text = "") {
+    const banner = document.getElementById("control-banner");
+    const title = document.getElementById("control-banner-title");
+    if (!banner) return;
+    if (text && title) title.textContent = text;
+    banner.classList.toggle("hidden", !visible);
+  }
+
+  _handleControlStatusEvent(payload) {
+    const phase = payload.phase || "";
+    const msg = payload.message || "";
+    const emotion = payload.emotion || "confident";
+    const st = payload.status || {};
+    if (typeof st.accessibility_enabled === "boolean") {
+      this.accessibilityEnabled = st.accessibility_enabled;
+    }
+    if (phase === "accessibility_changed") {
+      if (this.settingsUI?.isOpen && this.settingsUI.activeTab === "window") {
+        this.settingsUI.renderTab();
+      }
+      return;
+    }
+    if (phase === "started" || phase === "running") {
+      this._updateControlBanner(true, `第 ${st.step || 1} 步：${msg}`);
+      this._setStatus("thinking", "AI 操控手機中...");
+      if (msg) this.showSpeechBubble(msg, emotion, "手機操控", 6500);
+      this.stage.setEmotion(emotion, { loop: false });
+    } else if (phase === "confirm_required") {
+      const pending = st.pending_confirm;
+      if (pending?.confirm_id) {
+        this._pendingControlConfirmId = pending.confirm_id;
+        const sumEl = document.getElementById("control-risk-summary");
+        const rsnEl = document.getElementById("control-risk-reason");
+        if (sumEl) sumEl.textContent = `即將執行：${pending.summary || pending.action || "高風險動作"}`;
+        if (rsnEl) rsnEl.textContent = `觸發原因：${pending.reason || "高風險操作"}`;
+        document.getElementById("control-risk-confirm-dialog")?.classList.add("open");
+      }
+    } else {
+      this._updateControlBanner(false);
+      document.getElementById("control-risk-confirm-dialog")?.classList.remove("open");
+      this._setStatus("idle", this.handsFreeRunning ? "免按鍵聆聽中" : "待機中");
+      if (msg) {
+        this.showSpeechBubble(msg, emotion, "手機操控", 9000);
+        this.showToast(msg, phase === "done" ? "success" : phase === "error" ? "error" : "info", 4200);
+      }
+      this.stage.setEmotion(phase === "done" ? "happy" : "neutral", { loop: false });
+    }
   }
 
   async sendChat(message, includeScreenshot = false, confirmedVision = false, stagedScreenshotIds = null) {

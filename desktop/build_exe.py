@@ -276,6 +276,12 @@ def _run_pyinstaller_build() -> int:
         "msgpack",
         "--hidden-import",
         "websockets",
+        "--hidden-import",
+        "comtypes",
+        "--hidden-import",
+        "comtypes.client",
+        "--hidden-import",
+        "comtypes.stream",
         # Defense-in-depth exclusions (even inside isolated venv)
         "--exclude-module",
         "torch",

@@ -130,6 +130,63 @@ class LocalApiServer(
                     call.respondJson(mapOf("status" to "ok", "mobile_app" to true, "desktop_app" to false))
                 }
 
+                // -----------------------------------------------------------
+                // Autonomous Android Phone Control (AccessibilityService)
+                // -----------------------------------------------------------
+                get("/api/control/status") {
+                    call.respondJson(app.phoneControl.getStatus())
+                }
+
+                post("/api/control/start") {
+                    val body = gson.fromJson(call.receiveText(), JsonObject::class.java) ?: JsonObject()
+                    val goal = body.get("goal")?.asString.orEmpty()
+                    try {
+                        call.respondJson(app.phoneControl.startTask(goal))
+                    } catch (e: SecurityException) {
+                        call.respondJson(mapOf("detail" to (e.message ?: "未啟用操控權限")), HttpStatusCode.Forbidden)
+                    } catch (e: Exception) {
+                        call.respondJson(mapOf("detail" to (e.message ?: "無法啟動手機操控")), HttpStatusCode.BadRequest)
+                    }
+                }
+
+                post("/api/control/stop") {
+                    call.respondJson(app.phoneControl.stopTask("使用者點擊停止按鈕"))
+                }
+
+                post("/api/control/confirm") {
+                    val body = gson.fromJson(call.receiveText(), JsonObject::class.java) ?: JsonObject()
+                    val cid = body.get("confirm_id")?.asString.orEmpty()
+                    val approved = body.get("approved")?.asBoolean == true
+                    call.respondJson(app.phoneControl.resolveConfirmation(cid, approved))
+                }
+
+                post("/api/control/open-accessibility") {
+                    try {
+                        val intent = android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        app.startActivity(intent)
+                        call.respondJson(mapOf("ok" to true))
+                    } catch (e: Exception) {
+                        call.respondJson(mapOf("ok" to false, "detail" to (e.message ?: "無法開啟無障礙設定")), HttpStatusCode.BadRequest)
+                    }
+                }
+
+                post("/api/control/open-app-details") {
+                    try {
+                        val intent = android.content.Intent(
+                            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            android.net.Uri.parse("package:${app.packageName}")
+                        ).apply {
+                            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        app.startActivity(intent)
+                        call.respondJson(mapOf("ok" to true))
+                    } catch (e: Exception) {
+                        call.respondJson(mapOf("ok" to false, "detail" to (e.message ?: "無法開啟應用程式資訊")), HttpStatusCode.BadRequest)
+                    }
+                }
+
                 get("/api/bootstrap") {
                     val cfg = app.configStore.config
                     val cards = app.assetCatalog.listCards()
@@ -150,6 +207,7 @@ class LocalApiServer(
                             "dances" to app.assetCatalog.listDances(),
                             "journals" to app.memoryStore.data.journals.take(20),
                             "watch_status" to getWatchStatus(),
+                            "control_status" to app.phoneControl.getStatus(),
                             "mobile_app" to true,
                             "desktop_app" to false,
                             "app_version" to appVer,

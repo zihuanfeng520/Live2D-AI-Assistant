@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Hanser 桌面助理</string>
+    <string name="accessibility_service_description">僅於您在設定中手動同意免責聲明並啟用「AI 手機操控」後運作：讀取螢幕可互動元件並執行點擊、滑動與輸入。嚴格跳過密碼欄，操控期間可隨時點擊紅色浮動按鈕立即停止。</string>
 </resources>

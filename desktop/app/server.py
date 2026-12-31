@@ -23,6 +23,7 @@ from pydantic import BaseModel
 from app import __version__ as APP_VERSION
 from app.ai_service import AIService, AIServiceError, VALID_EMOTIONS, extract_dance_tag, parse_ai_response
 from app.character_cards import CharacterCard, CharacterCardManager
+from app.computer_control import ComputerControlService
 from app.config import ConfigManager
 from app.dance_manager import DanceManager
 from app.local_sovits import LocalSoVITSManager
@@ -64,6 +65,15 @@ class TTSCloneRequest(BaseModel):
 
 class OpenUrlRequest(BaseModel):
     url: str
+
+
+class ControlStartRequest(BaseModel):
+    goal: str
+
+
+class ControlConfirmRequest(BaseModel):
+    confirm_id: str
+    approved: bool
 
 
 class SecretUpdateRequest(BaseModel):
@@ -191,6 +201,7 @@ class AppState:
         self.character_mgr = CharacterCardManager()
         self.dance_mgr = DanceManager()
         self.watch_service = WatchCompanionService(self)
+        self.control_service = ComputerControlService(self)
         self.ws_hub = WebSocketHub()
         self.desktop = DesktopBridgeHooks()
         self._chat_lock: Optional[asyncio.Lock] = None
@@ -235,6 +246,8 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
         st.watch_service.start()
         yield
         await st.watch_service.stop()
+        if st.control_service.get_status().get("running"):
+            await st.control_service.stop_task("應用程式關閉")
         st.local_sovits_mgr.stop_service()
 
     app = FastAPI(title="Hanser Desktop Character Assistant", version=APP_VERSION, lifespan=lifespan)
@@ -280,8 +293,54 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
             "dances": st.dance_mgr.list_dances(),
             "journals": [j.model_dump() for j in st.memory_mgr.data.journals[:20]],
             "watch_status": st.watch_service.get_status(),
+            "control_status": st.control_service.get_status(),
             "desktop_app": st.desktop.is_desktop_app,
             "app_version": APP_VERSION,
+        }
+
+    # -----------------------------------------------------------------------
+    # Autonomous Computer Control (Plan B: Vision + Windows UIA + SendInput)
+    # -----------------------------------------------------------------------
+    @app.get("/api/control/status")
+    async def control_status() -> dict:
+        return st.control_service.get_status()
+
+    @app.post("/api/control/start")
+    async def control_start(req: ControlStartRequest) -> dict:
+        try:
+            return await st.control_service.start_task(req.goal)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/control/stop")
+    async def control_stop() -> dict:
+        return await st.control_service.stop_task("使用者點擊停止按鈕")
+
+    @app.post("/api/control/confirm")
+    async def control_confirm(req: ControlConfirmRequest) -> dict:
+        return await st.control_service.resolve_confirmation(req.confirm_id, req.approved)
+
+    @app.get("/api/control/uia-preview")
+    async def control_uia_preview() -> dict:
+        from app.win32_control import inspect_foreground_uia_elements
+        title, els, blocked = await asyncio.to_thread(inspect_foreground_uia_elements, 40, 6)
+        return {
+            "window_title": title,
+            "password_manager_blocked": blocked,
+            "element_count": len(els),
+            "elements": [
+                {
+                    "id": e.element_id,
+                    "type": e.control_type,
+                    "name": e.name,
+                    "x": e.x,
+                    "y": e.y,
+                    "is_password": e.is_password,
+                }
+                for e in els[:25]
+            ],
         }
 
     def _parse_semver(ver: str) -> tuple:

@@ -1,0 +1,839 @@
+"""Windows native computer control (Plan B):
+1. Pure-ctypes Win32 SendInput for mouse & keyboard (tagged with OUR_TAG in dwExtraInfo)
+2. Low-level WH_KEYBOARD_LL + WH_MOUSE_LL emergency stop monitor (double-Esc or real human takeover)
+3. Windows UI Automation (UIAutomationCore.dll via lightweight comtypes) to extract
+   interactive UI elements with accurate coordinates while strictly masking password fields
+   and password-manager windows.
+"""
+from __future__ import annotations
+
+import ctypes
+import ctypes.wintypes as wintypes
+import logging
+import os
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from typing import Callable, Dict, List, Optional, Tuple
+
+from app.paths import get_data_dir
+from app.win32_helper import get_assistant_hwnd
+
+logger = logging.getLogger(__name__)
+
+# Unique dwExtraInfo tag ("HANS") so our low-level hook distinguishes AI input from real user input
+OUR_TAG = 0x48414E53
+
+INPUT_MOUSE = 0
+INPUT_KEYBOARD = 1
+
+MOUSEEVENTF_MOVE = 0x0001
+MOUSEEVENTF_LEFTDOWN = 0x0002
+MOUSEEVENTF_LEFTUP = 0x0004
+MOUSEEVENTF_RIGHTDOWN = 0x0008
+MOUSEEVENTF_RIGHTUP = 0x0010
+MOUSEEVENTF_MIDDLEDOWN = 0x0020
+MOUSEEVENTF_MIDDLEUP = 0x0040
+MOUSEEVENTF_WHEEL = 0x0800
+MOUSEEVENTF_HWHEEL = 0x1000
+MOUSEEVENTF_VIRTUALDESK = 0x4000
+MOUSEEVENTF_ABSOLUTE = 0x8000
+
+KEYEVENTF_EXTENDEDKEY = 0x0001
+KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_UNICODE = 0x0004
+
+WHEEL_DELTA = 120
+
+SM_XVIRTUALSCREEN = 76
+SM_YVIRTUALSCREEN = 77
+SM_CXVIRTUALSCREEN = 78
+SM_CYVIRTUALSCREEN = 79
+
+WH_KEYBOARD_LL = 13
+WH_MOUSE_LL = 14
+WM_QUIT = 0x0012
+WM_KEYDOWN = 0x0100
+WM_SYSKEYDOWN = 0x0104
+WM_MOUSEMOVE = 0x0200
+WM_LBUTTONDOWN = 0x0201
+WM_RBUTTONDOWN = 0x0204
+WM_MBUTTONDOWN = 0x0207
+WM_MOUSEWHEEL = 0x020A
+
+ULONG_PTR = ctypes.c_size_t
+LRESULT = ctypes.c_ssize_t
+
+# Known password manager process/window hints that must never be inspected or clicked
+PASSWORD_MANAGER_HINTS = (
+    "1password",
+    "bitwarden",
+    "keepass",
+    "lastpass",
+    "dashlane",
+    "enpass",
+    "nordpass",
+    "proton pass",
+    "credential manager",
+    "認證管理員",
+    "凭据管理器",
+)
+
+# Common app aliases for open_app
+APP_ALIASES: Dict[str, str] = {
+    "notepad": "notepad.exe",
+    "記事本": "notepad.exe",
+    "记事本": "notepad.exe",
+    "calc": "calc.exe",
+    "calculator": "calc.exe",
+    "計算機": "calc.exe",
+    "计算器": "calc.exe",
+    "小算盤": "calc.exe",
+    "paint": "mspaint.exe",
+    "小畫家": "mspaint.exe",
+    "画图": "mspaint.exe",
+    "explorer": "explorer.exe",
+    "檔案總管": "explorer.exe",
+    "文件资源管理器": "explorer.exe",
+    "edge": "msedge",
+    "chrome": "chrome",
+    "settings": "ms-settings:",
+    "設定": "ms-settings:",
+    "设置": "ms-settings:",
+    "taskmgr": "taskmgr.exe",
+    "工作管理員": "taskmgr.exe",
+    "任务管理器": "taskmgr.exe",
+}
+
+VK_MAP: Dict[str, int] = {
+    "backspace": 0x08,
+    "tab": 0x09,
+    "enter": 0x0D,
+    "return": 0x0D,
+    "shift": 0x10,
+    "lshift": 0xA0,
+    "rshift": 0xA1,
+    "ctrl": 0x11,
+    "control": 0x11,
+    "lctrl": 0xA2,
+    "rctrl": 0xA3,
+    "alt": 0x12,
+    "menu": 0x12,
+    "lalt": 0xA4,
+    "ralt": 0xA5,
+    "pause": 0x13,
+    "capslock": 0x14,
+    "esc": 0x1B,
+    "escape": 0x1B,
+    "space": 0x20,
+    "pageup": 0x21,
+    "pgup": 0x21,
+    "pagedown": 0x22,
+    "pgdn": 0x22,
+    "end": 0x23,
+    "home": 0x24,
+    "left": 0x25,
+    "up": 0x26,
+    "right": 0x27,
+    "down": 0x28,
+    "printscreen": 0x2C,
+    "insert": 0x2D,
+    "delete": 0x2E,
+    "del": 0x2E,
+    "win": 0x5B,
+    "lwin": 0x5B,
+    "rwin": 0x5C,
+    "meta": 0x5B,
+    "super": 0x5B,
+    "cmd": 0x5B,
+    "apps": 0x5D,
+    "volume_mute": 0xAD,
+    "volume_down": 0xAE,
+    "volume_up": 0xAF,
+    "media_next": 0xB0,
+    "media_prev": 0xB1,
+    "media_play_pause": 0xB3,
+    ";": 0xBA,
+    "=": 0xBB,
+    ",": 0xBC,
+    "-": 0xBD,
+    ".": 0xBE,
+    "/": 0xBF,
+    "`": 0xC0,
+    "[": 0xDB,
+    "\\": 0xDC,
+    "]": 0xDD,
+    "'": 0xDE,
+}
+for _c in "abcdefghijklmnopqrstuvwxyz":
+    VK_MAP[_c] = ord(_c.upper())
+for _c in "0123456789":
+    VK_MAP[_c] = ord(_c)
+for _i in range(1, 13):
+    VK_MAP[f"f{_i}"] = 0x6F + _i
+
+EXTENDED_VKS = {
+    0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28,
+    0x2D, 0x2E, 0x5B, 0x5C, 0x5D, 0xA3, 0xA5,
+}
+
+# Interactive UIA control types worth surfacing to the AI
+UIA_INTERACTIVE_CONTROL_TYPES = {
+    50000: "Button",
+    50002: "CheckBox",
+    50003: "ComboBox",
+    50004: "Edit",
+    50005: "Hyperlink",
+    50007: "ListItem",
+    50008: "List",
+    50009: "Menu",
+    50011: "MenuItem",
+    50013: "RadioButton",
+    50015: "Slider",
+    50016: "Spinner",
+    50018: "Tab",
+    50019: "TabItem",
+    50020: "Text",
+    50021: "ToolBar",
+    50024: "TreeItem",
+    50030: "Document",
+    50031: "SplitButton",
+    50032: "Window",
+    50033: "Pane",
+    50029: "DataItem",
+}
+
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", wintypes.LONG),
+        ("dy", wintypes.LONG),
+        ("mouseData", wintypes.DWORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ULONG_PTR),
+    ]
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", wintypes.WORD),
+        ("wScan", wintypes.WORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ULONG_PTR),
+    ]
+
+
+class HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [
+        ("uMsg", wintypes.DWORD),
+        ("wParamL", wintypes.WORD),
+        ("wParamH", wintypes.WORD),
+    ]
+
+
+class _INPUTUNION(ctypes.Union):
+    _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("hi", HARDWAREINPUT)]
+
+
+class INPUT(ctypes.Structure):
+    _anonymous_ = ("u",)
+    _fields_ = [("type", wintypes.DWORD), ("u", _INPUTUNION)]
+
+
+class KBDLLHOOKSTRUCT(ctypes.Structure):
+    _fields_ = [
+        ("vkCode", wintypes.DWORD),
+        ("scanCode", wintypes.DWORD),
+        ("flags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ULONG_PTR),
+    ]
+
+
+class MSLLHOOKSTRUCT(ctypes.Structure):
+    _fields_ = [
+        ("pt", wintypes.POINT),
+        ("mouseData", wintypes.DWORD),
+        ("flags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ULONG_PTR),
+    ]
+
+
+HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+
+
+def _init_user32():
+    if sys.platform != "win32":
+        return None
+    u32 = ctypes.WinDLL("user32", use_last_error=True)
+    u32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
+    u32.SendInput.restype = wintypes.UINT
+    u32.GetSystemMetrics.argtypes = [ctypes.c_int]
+    u32.GetSystemMetrics.restype = ctypes.c_int
+    u32.GetForegroundWindow.argtypes = []
+    u32.GetForegroundWindow.restype = wintypes.HWND
+    u32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    u32.GetWindowTextLengthW.restype = ctypes.c_int
+    u32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    u32.GetWindowTextW.restype = ctypes.c_int
+    u32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    u32.GetWindowRect.restype = wintypes.BOOL
+    u32.WindowFromPoint.argtypes = [wintypes.POINT]
+    u32.WindowFromPoint.restype = wintypes.HWND
+    u32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    u32.GetAncestor.restype = wintypes.HWND
+    u32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
+    u32.SetWindowsHookExW.restype = wintypes.HHOOK
+    u32.UnhookWindowsHookEx.argtypes = [wintypes.HHOOK]
+    u32.UnhookWindowsHookEx.restype = wintypes.BOOL
+    u32.CallNextHookEx.argtypes = [wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
+    u32.CallNextHookEx.restype = LRESULT
+    u32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
+    u32.GetMessageW.restype = wintypes.BOOL
+    u32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    u32.PostThreadMessageW.restype = wintypes.BOOL
+    u32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+    u32.GetCursorPos.restype = wintypes.BOOL
+    return u32
+
+
+_U32 = _init_user32()
+_K32 = ctypes.WinDLL("kernel32", use_last_error=True) if sys.platform == "win32" else None
+if _K32 is not None:
+    _K32.GetCurrentThreadId.argtypes = []
+    _K32.GetCurrentThreadId.restype = wintypes.DWORD
+    _K32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+    _K32.GetModuleHandleW.restype = wintypes.HMODULE
+
+
+@dataclass
+class UIElementInfo:
+    element_id: int
+    control_type: str
+    name: str
+    x: int
+    y: int
+    width: int
+    height: int
+    value_preview: str = ""
+    is_password: bool = False
+
+
+def get_screen_bounds() -> Tuple[int, int, int, int]:
+    """Returns (left, top, width, height) of the primary/virtual screen."""
+    if _U32 is None:
+        return (0, 0, 1920, 1080)
+    w = _U32.GetSystemMetrics(0)  # SM_CXSCREEN
+    h = _U32.GetSystemMetrics(1)  # SM_CYSCREEN
+    return (0, 0, max(1, w), max(1, h))
+
+
+def get_virtual_screen_bounds() -> Tuple[int, int, int, int]:
+    if _U32 is None:
+        return (0, 0, 1920, 1080)
+    left = _U32.GetSystemMetrics(SM_XVIRTUALSCREEN)
+    top = _U32.GetSystemMetrics(SM_YVIRTUALSCREEN)
+    width = max(1, _U32.GetSystemMetrics(SM_CXVIRTUALSCREEN))
+    height = max(1, _U32.GetSystemMetrics(SM_CYVIRTUALSCREEN))
+    return (left, top, width, height)
+
+
+def get_foreground_window_title() -> str:
+    if _U32 is None:
+        return ""
+    hwnd = _U32.GetForegroundWindow()
+    if not hwnd:
+        return ""
+    n = _U32.GetWindowTextLengthW(hwnd)
+    if n <= 0:
+        return ""
+    buf = ctypes.create_unicode_buffer(n + 1)
+    _U32.GetWindowTextW(hwnd, buf, n + 1)
+    return buf.value.strip()
+
+
+def is_password_manager_title(title: str) -> bool:
+    low = (title or "").lower()
+    return any(h in low for h in PASSWORD_MANAGER_HINTS)
+
+
+def is_point_inside_assistant_window(x: int, y: int) -> bool:
+    """Hard safety guard: prevents AI from clicking Hanser's own overlay/UI window."""
+    if _U32 is None:
+        return False
+    own_hwnd = get_assistant_hwnd()
+    if not own_hwnd:
+        return False
+    pt = wintypes.POINT(int(x), int(y))
+    hit_hwnd = _U32.WindowFromPoint(pt)
+    if not hit_hwnd:
+        return False
+    GA_ROOT = 2
+    root_hwnd = _U32.GetAncestor(hit_hwnd, GA_ROOT) or hit_hwnd
+    return int(root_hwnd) == int(own_hwnd) or int(hit_hwnd) == int(own_hwnd)
+
+
+def _normalize_absolute(x: int, y: int) -> Tuple[int, int]:
+    left, top, width, height = get_virtual_screen_bounds()
+    ax = int(round((x - left) * 65535 / max(1, width - 1)))
+    ay = int(round((y - top) * 65535 / max(1, height - 1)))
+    return max(0, min(65535, ax)), max(0, min(65535, ay))
+
+
+def _send_inputs(items: List[INPUT]) -> int:
+    if _U32 is None or not items:
+        return 0
+    arr = (INPUT * len(items))(*items)
+    return int(_U32.SendInput(len(items), arr, ctypes.sizeof(INPUT)))
+
+
+def _mouse_event(flags: int, dx: int = 0, dy: int = 0, data: int = 0) -> INPUT:
+    inp = INPUT()
+    inp.type = INPUT_MOUSE
+    inp.mi = MOUSEINPUT(dx, dy, data & 0xFFFFFFFF, flags, 0, OUR_TAG)
+    return inp
+
+
+def _key_event(vk: int = 0, scan: int = 0, flags: int = 0) -> INPUT:
+    inp = INPUT()
+    inp.type = INPUT_KEYBOARD
+    inp.ki = KEYBDINPUT(vk, scan, flags, 0, OUR_TAG)
+    return inp
+
+
+def release_all_modifiers() -> None:
+    """Releases any held modifier keys so emergency stops never leave Ctrl/Alt/Shift/Win stuck."""
+    if _U32 is None:
+        return
+    mod_vks = [0x10, 0xA0, 0xA1, 0x11, 0xA2, 0xA3, 0x12, 0xA4, 0xA5, 0x5B, 0x5C]
+    items = []
+    for vk in mod_vks:
+        fl = KEYEVENTF_KEYUP | (KEYEVENTF_EXTENDEDKEY if vk in EXTENDED_VKS else 0)
+        items.append(_key_event(vk=vk, flags=fl))
+    _send_inputs(items)
+
+
+def mouse_move(x: int, y: int) -> None:
+    ax, ay = _normalize_absolute(x, y)
+    _send_inputs([_mouse_event(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay)])
+
+
+def mouse_click(x: int, y: int, button: str = "left", clicks: int = 1) -> None:
+    if is_point_inside_assistant_window(x, y):
+        raise PermissionError("安全護欄已攔截：禁止點擊助理自身視窗。")
+    ax, ay = _normalize_absolute(x, y)
+    if button == "right":
+        down_f, up_f = MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP
+    elif button == "middle":
+        down_f, up_f = MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP
+    else:
+        down_f, up_f = MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP
+    _send_inputs([_mouse_event(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay)])
+    time.sleep(0.03)
+    for i in range(max(1, clicks)):
+        _send_inputs([_mouse_event(down_f), _mouse_event(up_f)])
+        if i + 1 < clicks:
+            time.sleep(0.06)
+
+
+def mouse_drag(x1: int, y1: int, x2: int, y2: int, steps: int = 12) -> None:
+    if is_point_inside_assistant_window(x1, y1) or is_point_inside_assistant_window(x2, y2):
+        raise PermissionError("安全護欄已攔截：禁止在助理自身視窗上拖曳。")
+    ax1, ay1 = _normalize_absolute(x1, y1)
+    _send_inputs([_mouse_event(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax1, ay1)])
+    time.sleep(0.03)
+    _send_inputs([_mouse_event(MOUSEEVENTF_LEFTDOWN)])
+    time.sleep(0.04)
+    n = max(4, min(30, steps))
+    for i in range(1, n + 1):
+        cx = int(x1 + (x2 - x1) * (i / n))
+        cy = int(y1 + (y2 - y1) * (i / n))
+        ax, ay = _normalize_absolute(cx, cy)
+        _send_inputs([_mouse_event(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay)])
+        time.sleep(0.015)
+    _send_inputs([_mouse_event(MOUSEEVENTF_LEFTUP)])
+
+
+def mouse_scroll(delta: int, x: Optional[int] = None, y: Optional[int] = None) -> None:
+    if x is not None and y is not None and not is_point_inside_assistant_window(x, y):
+        mouse_move(x, y)
+        time.sleep(0.02)
+    notches = max(-20, min(20, int(delta)))
+    _send_inputs([_mouse_event(MOUSEEVENTF_WHEEL, data=notches * WHEEL_DELTA)])
+
+
+def type_unicode_text(text: str, stop_check: Optional[Callable[[], bool]] = None) -> None:
+    """Types arbitrary Unicode text (including Chinese/Japanese/English/symbols) via SendInput with 15ms pacing."""
+    if not text:
+        return
+    # Encode as UTF-16LE pairs so BMP & supplementary plane chars work reliably on Windows
+    for ch in text:
+        if stop_check and stop_check():
+            release_all_modifiers()
+            return
+        if ch == "\n":
+            press_key("enter")
+            time.sleep(0.02)
+            continue
+        if ch == "\t":
+            press_key("tab")
+            time.sleep(0.02)
+            continue
+        code_units = ch.encode("utf-16-le")
+        for i in range(0, len(code_units), 2):
+            unit = int.from_bytes(code_units[i : i + 2], "little")
+            _send_inputs([
+                _key_event(vk=0, scan=unit, flags=KEYEVENTF_UNICODE),
+                _key_event(vk=0, scan=unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
+            ])
+        time.sleep(0.015)
+
+
+def press_key(key_name: str) -> None:
+    k = (key_name or "").strip().lower()
+    vk = VK_MAP.get(k)
+    if vk is None:
+        if len(k) == 1:
+            type_unicode_text(k)
+            return
+        raise ValueError(f"不支援的按鍵名稱：{key_name}")
+    ext = KEYEVENTF_EXTENDEDKEY if vk in EXTENDED_VKS else 0
+    _send_inputs([
+        _key_event(vk=vk, flags=ext),
+        _key_event(vk=vk, flags=ext | KEYEVENTF_KEYUP),
+    ])
+
+
+def press_hotkey(keys: List[str]) -> None:
+    vks: List[int] = []
+    for raw in keys:
+        k = (raw or "").strip().lower()
+        vk = VK_MAP.get(k)
+        if vk is None:
+            raise ValueError(f"不支援的快捷鍵元素：{raw}")
+        vks.append(vk)
+    if not vks:
+        return
+    try:
+        for vk in vks:
+            ext = KEYEVENTF_EXTENDEDKEY if vk in EXTENDED_VKS else 0
+            _send_inputs([_key_event(vk=vk, flags=ext)])
+            time.sleep(0.015)
+        time.sleep(0.03)
+        for vk in reversed(vks):
+            ext = KEYEVENTF_EXTENDEDKEY if vk in EXTENDED_VKS else 0
+            _send_inputs([_key_event(vk=vk, flags=ext | KEYEVENTF_KEYUP)])
+            time.sleep(0.012)
+    finally:
+        release_all_modifiers()
+
+
+def open_application(app_name: str) -> str:
+    """Safely launches an application or URI on Windows via os.startfile / ShellExecute."""
+    target = (app_name or "").strip()
+    if not target:
+        raise ValueError("未指定要開啟的應用程式名稱。")
+    resolved = APP_ALIASES.get(target.lower(), APP_ALIASES.get(target, target))
+    if sys.platform != "win32":
+        return f"Non-Windows skip: {resolved}"
+    try:
+        os.startfile(resolved)  # type: ignore[attr-defined]
+        return resolved
+    except OSError:
+        # Fallback: try launching via Start Menu / PATH without shell=True injection
+        subprocess.Popen(["cmd", "/c", "start", "", resolved], creationflags=0x08000000)
+        return resolved
+
+
+# ---------------------------------------------------------------------------
+# Low-level Emergency Stop Monitor (Double-Esc OR Real Human Mouse/Key Takeover)
+# ---------------------------------------------------------------------------
+class EmergencyStopMonitor:
+    """Listens passively via WH_KEYBOARD_LL & WH_MOUSE_LL on a background thread.
+    Ignores events tagged with OUR_TAG; triggers callback on:
+      - Double Esc within 1.2s
+      - Real human mouse click or >= 32px mouse movement
+      - Real human key press
+    """
+
+    def __init__(self, on_trigger: Callable[[str], None]) -> None:
+        self._on_trigger = on_trigger
+        self._thread: Optional[threading.Thread] = None
+        self._thread_id: int = 0
+        self._stop_evt = threading.Event()
+        self._triggered = False
+        self._last_esc_ts = 0.0
+        self._anchor_pt: Optional[Tuple[int, int]] = None
+        self._kb_hook = None
+        self._ms_hook = None
+        # Keep strong refs to ctypes callbacks so GC never collects them while hooked
+        self._kb_cb = None
+        self._ms_cb = None
+
+    def start(self) -> None:
+        if _U32 is None or _K32 is None:
+            return
+        self._triggered = False
+        self._stop_evt.clear()
+        self._anchor_pt = None
+        pt = wintypes.POINT()
+        if _U32.GetCursorPos(ctypes.byref(pt)):
+            self._anchor_pt = (pt.x, pt.y)
+        self._thread = threading.Thread(target=self._run, name="HanserControlKillSwitch", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_evt.set()
+        if _U32 is not None and self._thread_id:
+            try:
+                _U32.PostThreadMessageW(self._thread_id, WM_QUIT, 0, 0)
+            except Exception:
+                pass
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=1.0)
+        self._thread = None
+        self._thread_id = 0
+
+    def _fire(self, reason: str) -> None:
+        if self._triggered:
+            return
+        self._triggered = True
+        release_all_modifiers()
+        try:
+            self._on_trigger(reason)
+        except Exception as exc:
+            logger.debug("Emergency stop callback error: %s", exc)
+
+    def _run(self) -> None:
+        self._thread_id = int(_K32.GetCurrentThreadId())
+
+        def _kb_proc(n_code: int, w_param: int, l_param: int) -> int:
+            if n_code >= 0 and not self._triggered:
+                info = ctypes.cast(l_param, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
+                if info.dwExtraInfo != OUR_TAG and w_param in (WM_KEYDOWN, WM_SYSKEYDOWN):
+                    if info.vkCode == 0x1B:  # VK_ESCAPE
+                        now = time.monotonic()
+                        if now - self._last_esc_ts <= 1.2:
+                            self._fire("使用者連按兩下 Esc 緊急停止")
+                        else:
+                            self._last_esc_ts = now
+                            # Single Esc also interrupts cleanly during active control
+                            self._fire("使用者按下 Esc 緊急停止")
+                    else:
+                        self._fire("偵測到真人鍵盤輸入，已交還控制權")
+            return _U32.CallNextHookEx(self._kb_hook, n_code, w_param, l_param)
+
+        def _ms_proc(n_code: int, w_param: int, l_param: int) -> int:
+            if n_code >= 0 and not self._triggered:
+                info = ctypes.cast(l_param, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
+                if info.dwExtraInfo != OUR_TAG:
+                    if w_param in (WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN):
+                        self._fire("偵測到真人點擊滑鼠，已交還控制權")
+                    elif w_param == WM_MOUSEMOVE:
+                        x, y = info.pt.x, info.pt.y
+                        if self._anchor_pt is None:
+                            self._anchor_pt = (x, y)
+                        else:
+                            dx = abs(x - self._anchor_pt[0])
+                            dy = abs(y - self._anchor_pt[1])
+                            if dx + dy >= 36:
+                                self._fire("偵測到真人移動滑鼠，已交還控制權")
+            return _U32.CallNextHookEx(self._ms_hook, n_code, w_param, l_param)
+
+        self._kb_cb = HOOKPROC(_kb_proc)
+        self._ms_cb = HOOKPROC(_ms_proc)
+        hmod = _K32.GetModuleHandleW(None)
+        self._kb_hook = _U32.SetWindowsHookExW(WH_KEYBOARD_LL, self._kb_cb, hmod, 0)
+        self._ms_hook = _U32.SetWindowsHookExW(WH_MOUSE_LL, self._ms_cb, hmod, 0)
+        try:
+            msg = wintypes.MSG()
+            while not self._stop_evt.is_set():
+                ret = _U32.GetMessageW(ctypes.byref(msg), None, 0, 0)
+                if ret <= 0:
+                    break
+        finally:
+            if self._kb_hook:
+                _U32.UnhookWindowsHookEx(self._kb_hook)
+                self._kb_hook = None
+            if self._ms_hook:
+                _U32.UnhookWindowsHookEx(self._ms_hook)
+                self._ms_hook = None
+
+
+# ---------------------------------------------------------------------------
+# Windows UI Automation (Plan B) via lightweight comtypes -> UIAutomationCore.dll
+# ---------------------------------------------------------------------------
+_UIA_LOCK = threading.Lock()
+_UIA_READY = False
+_UIA_MOD = None
+
+
+def _ensure_uia_module():
+    global _UIA_READY, _UIA_MOD
+    if _UIA_READY:
+        return _UIA_MOD
+    with _UIA_LOCK:
+        if _UIA_READY:
+            return _UIA_MOD
+        if sys.platform != "win32":
+            _UIA_READY = True
+            return None
+        try:
+            import comtypes
+            import comtypes.client
+
+            # Keep comtypes generated cache strictly inside <app>\data\comtypes_gen (never Drive C!)
+            gen_dir = get_data_dir() / "comtypes_gen"
+            gen_dir.mkdir(parents=True, exist_ok=True)
+            comtypes.client.gen_dir = str(gen_dir)
+            _UIA_MOD = comtypes.client.GetModule("UIAutomationCore.dll")
+        except Exception as exc:
+            logger.warning("UIAutomationCore initialization unavailable (falling back to pure vision): %s", exc)
+            _UIA_MOD = None
+        _UIA_READY = True
+        return _UIA_MOD
+
+
+def inspect_foreground_uia_elements(max_elements: int = 85, max_depth: int = 7) -> Tuple[str, List[UIElementInfo], bool]:
+    """
+    Walks the active foreground window's Windows UI Automation tree and returns:
+      (window_title, interactive_elements, is_password_manager_blocked)
+    Strictly masks any IsPassword control and skips Hanser's own window.
+    """
+    title = get_foreground_window_title()
+    if is_password_manager_title(title):
+        return (title, [], True)
+
+    if sys.platform != "win32" or _U32 is None:
+        return (title, [], False)
+
+    uia_mod = _ensure_uia_module()
+    if uia_mod is None:
+        return (title, [], False)
+
+    own_hwnd = get_assistant_hwnd()
+    fg_hwnd = _U32.GetForegroundWindow()
+    if own_hwnd and fg_hwnd and int(fg_hwnd) == int(own_hwnd):
+        return (title, [], False)
+
+    elements: List[UIElementInfo] = []
+    import comtypes
+    import comtypes.client
+
+    comtypes.CoInitialize()
+    try:
+        uia = comtypes.client.CreateObject(
+            "{ff48dba4-60ef-4201-aa87-54103eef594e}",  # CUIAutomation
+            interface=uia_mod.IUIAutomation,
+        )
+        root = uia.ElementFromHandle(fg_hwnd) if fg_hwnd else uia.GetRootElement()
+        if not root:
+            return (title, [], False)
+
+        walker = uia.ControlViewWalker
+        _, _, scr_w, scr_h = get_screen_bounds()
+        stack: List[Tuple[object, int]] = [(root, 0)]
+        seen = 0
+        max_visits = 650
+
+        while stack and len(elements) < max_elements and seen < max_visits:
+            node, depth = stack.pop()
+            seen += 1
+            try:
+                if bool(node.CurrentIsOffscreen):
+                    continue
+                is_pwd = bool(node.CurrentIsPassword)
+                ctrl_id = int(node.CurrentControlType)
+                ctrl_name = UIA_INTERACTIVE_CONTROL_TYPES.get(ctrl_id, "")
+                rect = node.CurrentBoundingRectangle
+                left, top, right, bottom = int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
+                w = right - left
+                h = bottom - top
+                cx = left + w // 2
+                cy = top + h // 2
+
+                raw_name = (node.CurrentName or "").strip()
+                if is_pwd:
+                    # Strictly mask password fields: never expose value, mark password so agent refuses clicking
+                    if w >= 8 and h >= 8:
+                        elements.append(
+                            UIElementInfo(
+                                element_id=len(elements) + 1,
+                                control_type="PasswordField",
+                                name="[已遮罩密碼欄 - 禁止讀取或操作]",
+                                x=cx,
+                                y=cy,
+                                width=w,
+                                height=h,
+                                is_password=True,
+                            )
+                        )
+                    continue
+
+                if (
+                    ctrl_name
+                    and ctrl_name not in ("Window", "Pane")
+                    and w >= 6
+                    and h >= 6
+                    and 0 <= cx <= scr_w
+                    and 0 <= cy <= scr_h
+                    and (raw_name or ctrl_name in ("Edit", "ComboBox", "Document", "Button", "Slider"))
+                ):
+                    label = raw_name[:72] if raw_name else f"({ctrl_name})"
+                    if not (own_hwnd and is_point_inside_assistant_window(cx, cy)):
+                        elements.append(
+                            UIElementInfo(
+                                element_id=len(elements) + 1,
+                                control_type=ctrl_name,
+                                name=label,
+                                x=cx,
+                                y=cy,
+                                width=w,
+                                height=h,
+                                is_password=False,
+                            )
+                        )
+
+                if depth < max_depth:
+                    children = []
+                    child = walker.GetFirstChildElement(node)
+                    c_count = 0
+                    while child and c_count < 48:
+                        children.append((child, depth + 1))
+                        child = walker.GetNextSiblingElement(child)
+                        c_count += 1
+                    for item in reversed(children):
+                        stack.append(item)
+            except Exception:
+                continue
+    except Exception as exc:
+        logger.debug("UIA inspection error: %s", exc)
+    finally:
+        try:
+            comtypes.CoUninitialize()
+        except Exception:
+            pass
+
+    return (title, elements, False)
+
+
+def format_uia_for_prompt(title: str, elements: List[UIElementInfo]) -> str:
+    _, _, w, h = get_screen_bounds()
+    lines = [f"目前前景視窗：{title or '(無標題)'} | 螢幕解析度：{w}x{h}"]
+    if not elements:
+        lines.append("（未擷取到可互動 UIA 元件，請直接依截圖像素座標 (x, y) 操作）")
+        return "\n".join(lines)
+    lines.append("可互動 UI 元件清單（優先使用 element_id，或精準 (x, y) 像素座標）：")
+    for el in elements:
+        if el.is_password:
+            lines.append(f"  #{el.element_id} [PasswordField] [已遮罩密碼欄，嚴禁點擊或輸入]")
+        else:
+            lines.append(
+                f"  #{el.element_id} [{el.control_type}] \"{el.name}\" @ ({el.x}, {el.y}) [{el.width}x{el.height}]"
+            )
+    return "\n".join(lines)

@@ -1663,8 +1663,50 @@ export class SettingsUI {
 
       <div class="section-card">
         <h4>
+          <span class="icon-heading">${icon("smartphone", 15)}AI 手機操控（無障礙服務・預設關閉）</span>
+          <span id="badge-a11y-status" class="pill-badge ${this.app.accessibilityEnabled ? "accent" : ""}">${this.app.accessibilityEnabled ? "無障礙已開啟" : "尚未開啟無障礙"}</span>
+        </h4>
+        <div class="toggle-list">
+          <div class="toggle-row">
+            <div class="toggle-info">
+              <div class="toggle-title">啟用 AI 控制手機功能（實驗性高權限）</div>
+              <div class="toggle-desc">開啟後透過聊天欄手機圖示或輸入 <code>/控 任務</code> 讓助理自動點擊、滑動、開 App 與打字；不設步數上限，任何軟硬體或資料損壞本專案概不負責。</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="chk-device-control-enabled" ${c.device_control?.enabled ? "checked" : ""} />
+              <span class="slider"></span>
+            </label>
+          </div>
+          ${this._toggleRow(
+            "device_control.confirm_high_risk",
+            c.device_control?.confirm_high_risk !== false,
+            "高風險操作前彈出二次確認視窗（推薦開啟）",
+            "偵測到刪除、解除安裝、系統重置、付款／轉帳等敏感操作時先暫停詢問你確認"
+          )}
+          ${this._toggleRow(
+            "device_control.use_vision_in_control",
+            c.device_control?.use_vision_in_control !== false,
+            "操控時附帶畫面截圖（視覺＋無障礙元件樹雙重感知）",
+            "支援所有雲端與本地 AI API；若使用純文字模型將自動降級為純元件樹模式"
+          )}
+        </div>
+        <div class="field">
+          <label>每步操作緩衝間隔 (<span id="lbl-ctrl-delay">${c.device_control?.action_delay_ms ?? 750}</span> ms)</label>
+          <input type="range" min="150" max="3000" step="50" value="${c.device_control?.action_delay_ms ?? 750}" data-bind-int="device_control.action_delay_ms" data-label="lbl-ctrl-delay" />
+        </div>
+        <div class="chip-group">
+          <button type="button" id="btn-open-a11y-settings" class="btn-primary btn-with-icon">${icon("external-link", 13)}前往系統無障礙設定開啟</button>
+          <button type="button" id="btn-open-app-details" class="btn-secondary">Android 13+ 受限設定（應用程式資訊）</button>
+        </div>
+        <div class="resource-desc">
+          若 Android 13 以上開啟無障礙時顯示「受限設定」，請先點右側「應用程式資訊」→ 右上角 <code>⋮</code> →「允許受限設定」，再回無障礙設定開啟「Hanser 桌面助理」。操控期間右上角會常駐紅色急停按鈕，密碼欄強制遮罩。
+        </div>
+      </div>
+
+      <div class="section-card">
+        <h4>
           <span class="icon-heading">${icon("download", 15)}版本檢查與更新</span>
-          <span class="pill-badge accent">目前版本 v${_esc(this.app.appVersion || "2.5.0")}</span>
+          <span class="pill-badge accent">目前版本 v${_esc(this.app.appVersion || "2.6.0")}</span>
         </h4>
         <div class="toggle-list">
           ${this._toggleRow(
@@ -1725,6 +1767,56 @@ export class SettingsUI {
     document.getElementById("btn-req-projection")?.addEventListener("click", async () => {
       await fetch("/api/mobile/vision/request-projection", { method: "POST" });
       this.close();
+    });
+
+    // Live refresh of Android AccessibilityService status badge
+    fetch("/api/control/status")
+      .then((r) => r.json())
+      .then((st) => {
+        this.app.accessibilityEnabled = Boolean(st?.accessibility_enabled);
+        const badge = document.getElementById("badge-a11y-status");
+        if (badge) {
+          badge.textContent = this.app.accessibilityEnabled ? "無障礙已開啟" : "尚未開啟無障礙";
+          badge.classList.toggle("accent", this.app.accessibilityEnabled);
+        }
+      })
+      .catch(() => {});
+
+    document.getElementById("chk-device-control-enabled")?.addEventListener("change", async (e) => {
+      const box = e.currentTarget;
+      if (!this.draftConfig.device_control) {
+        this.draftConfig.device_control = {
+          enabled: false,
+          disclaimer_accepted: false,
+          confirm_high_risk: true,
+          use_vision_in_control: true,
+          action_delay_ms: 750,
+        };
+      }
+      if (box.checked) {
+        box.checked = false;
+        const agreed = await this.app.openControlDisclaimerModal();
+        if (agreed) {
+          box.checked = true;
+          this.draftConfig.device_control.enabled = true;
+          this.draftConfig.device_control.disclaimer_accepted = true;
+          if (!this.app.accessibilityEnabled) {
+            this.app.showToast("已同意免責聲明！請點「儲存並套用」，並點擊下方按鈕前往系統無障礙開啟服務。", "info", 5200);
+            fetch("/api/control/open-accessibility", { method: "POST" }).catch(() => {});
+          } else {
+            this.app.showToast("已同意免責聲明，請點擊下方「儲存並套用」正式啟用手機操控。", "info", 4200);
+          }
+        }
+      } else {
+        this.draftConfig.device_control.enabled = false;
+      }
+    });
+
+    document.getElementById("btn-open-a11y-settings")?.addEventListener("click", async () => {
+      await fetch("/api/control/open-accessibility", { method: "POST" }).catch(() => {});
+    });
+    document.getElementById("btn-open-app-details")?.addEventListener("click", async () => {
+      await fetch("/api/control/open-app-details", { method: "POST" }).catch(() => {});
     });
     document.getElementById("btn-check-update-now")?.addEventListener("click", async (e) => {
       const btn = e.currentTarget;

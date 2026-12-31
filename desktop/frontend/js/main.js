@@ -230,6 +230,16 @@ class HanserApp {
     this.config = cfg;
     if (providerSummary) this.providerSummary = providerSummary;
 
+    const ctrlEnabled = Boolean(cfg.device_control?.enabled && cfg.device_control?.disclaimer_accepted);
+    const ctrlBtn = document.getElementById("btn-control-mode");
+    if (ctrlBtn) {
+      ctrlBtn.classList.toggle("hidden", !ctrlEnabled);
+      if (!ctrlEnabled) {
+        this.controlModeActive = false;
+        ctrlBtn.classList.remove("control-on");
+      }
+    }
+
     this.audio.setVolume(cfg.tts.muted ? 0 : cfg.tts.volume);
     if (cfg.tts.muted && this.audio.isPlaying) {
       this.audio.stopAll();
@@ -641,6 +651,58 @@ class HanserApp {
         this._updateVisionDisclosure();
       }
     });
+    document.getElementById("btn-control-mode")?.addEventListener("click", () => {
+      const enabled = Boolean(this.config?.device_control?.enabled && this.config?.device_control?.disclaimer_accepted);
+      if (!enabled) {
+        this.showToast("AI 電腦操控目前預設關閉，請至「設定 → 視窗與系統」閱讀免責聲明後手動啟用。", "info", 4200);
+        return;
+      }
+      this.controlModeActive = !this.controlModeActive;
+      document.getElementById("btn-control-mode")?.classList.toggle("control-on", this.controlModeActive);
+      const inp = document.getElementById("chat-input");
+      if (inp) {
+        inp.placeholder = this.controlModeActive
+          ? "已開啟電腦操控模式：輸入或說出任務（例如：幫我打開記事本）…"
+          : `跟 ${this.persona?.name || "Hanser"} 聊聊天…（Enter 傳送 / +截圖）`;
+      }
+      this.showToast(
+        this.controlModeActive
+          ? "已切換為「AI 電腦操控模式」：傳送文字或語音即可讓助理操作電腦（按 Esc 或動滑鼠隨時急停）"
+          : "已切回一般聊天模式",
+        "info",
+        3800,
+        "mouse-pointer-click"
+      );
+    });
+    document.getElementById("btn-stop-control")?.addEventListener("click", () => this.stopControlTask());
+    // Disclaimer modal bindings
+    const discChk = document.getElementById("chk-control-disclaimer");
+    const discOk = document.getElementById("btn-control-disclaimer-ok");
+    discChk?.addEventListener("change", () => {
+      if (discOk) discOk.disabled = !discChk.checked;
+    });
+    document.getElementById("btn-control-disclaimer-cancel")?.addEventListener("click", () => {
+      document.getElementById("control-disclaimer-dialog")?.classList.remove("open");
+      this.bridge.syncNow();
+      if (this._pendingDisclaimerResolve) {
+        const fn = this._pendingDisclaimerResolve;
+        this._pendingDisclaimerResolve = null;
+        fn(false);
+      }
+    });
+    discOk?.addEventListener("click", () => {
+      if (!discChk?.checked) return;
+      document.getElementById("control-disclaimer-dialog")?.classList.remove("open");
+      this.bridge.syncNow();
+      if (this._pendingDisclaimerResolve) {
+        const fn = this._pendingDisclaimerResolve;
+        this._pendingDisclaimerResolve = null;
+        fn(true);
+      }
+    });
+    // High-risk confirmation modal bindings
+    document.getElementById("btn-control-risk-approve")?.addEventListener("click", () => this._resolveControlRisk(true));
+    document.getElementById("btn-control-risk-reject")?.addEventListener("click", () => this._resolveControlRisk(false));
     document.getElementById("btn-retake-shot")?.addEventListener("click", () => this._stageScreenshotNow());
     document.getElementById("btn-cancel-shot")?.addEventListener("click", () => this._clearStagedScreenshot(true));
     document.getElementById("btn-mic").addEventListener("click", () => {
@@ -963,6 +1025,10 @@ class HanserApp {
 
     this.voiceInput.onResult = ({ text, engine }) => {
       this.showToast(`語音辨識完成 (${engine})：「${text}」`, "success", 2800);
+      if (this.controlModeActive) {
+        this.startControlTask(text);
+        return;
+      }
       const stagedId = this.stagedScreenshot?.id || null;
       const includeShot = this.attachScreenshotNext || Boolean(stagedId);
       this._clearStagedScreenshot(false);
@@ -1051,6 +1117,8 @@ class HanserApp {
       if (payload.detail) this.showToast(payload.detail, "error", 5200);
     } else if (type === "sovits_download_progress") {
       this.settingsUI.onSovitsDownloadProgress(payload);
+    } else if (type === "control_status") {
+      this._handleControlStatusEvent(payload);
     } else if (type === "character_changed") {
       if (payload.persona) this.persona = payload.persona;
       if (payload.active_character_id) this.activeCharacterId = payload.active_character_id;
@@ -1503,7 +1571,120 @@ class HanserApp {
     inp.value = "";
     inp.style.height = "auto";
     this._clearStagedScreenshot(false);
+    const prefixMatch = text.match(/^\/(?:控|control)\s+([\s\S]+)$/i);
+    if (prefixMatch) {
+      this.startControlTask(prefixMatch[1].trim());
+      return;
+    }
+    if (this.controlModeActive) {
+      this.startControlTask(text);
+      return;
+    }
     this.sendChat(text, includeShot, false, stagedId);
+  }
+
+  openControlDisclaimerModal() {
+    return new Promise((resolve) => {
+      this._pendingDisclaimerResolve = resolve;
+      const dlg = document.getElementById("control-disclaimer-dialog");
+      const chk = document.getElementById("chk-control-disclaimer");
+      const okBtn = document.getElementById("btn-control-disclaimer-ok");
+      if (!dlg) {
+        resolve(false);
+        return;
+      }
+      if (chk) chk.checked = false;
+      if (okBtn) okBtn.disabled = true;
+      dlg.classList.add("open");
+      this.bridge.syncNow();
+    });
+  }
+
+  async startControlTask(goal) {
+    const enabled = Boolean(this.config?.device_control?.enabled && this.config?.device_control?.disclaimer_accepted);
+    if (!enabled) {
+      this.showToast("AI 電腦操控預設關閉，請至「設定 → 視窗與系統」同意免責聲明後手動啟用。", "info", 4600);
+      return;
+    }
+    try {
+      const resp = await fetch("/api/control/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ goal }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.detail || `啟動失敗 (${resp.status})`);
+      this._updateControlBanner(true, `準備執行：${goal.slice(0, 32)}（按 Esc 或動滑鼠隨時急停）`);
+    } catch (err) {
+      this.showToast(err.message || "無法啟動 AI 電腦操控", "error", 4800);
+    }
+  }
+
+  async stopControlTask() {
+    try {
+      await fetch("/api/control/stop", { method: "POST" });
+    } catch {}
+    this._updateControlBanner(false);
+    document.getElementById("control-risk-confirm-dialog")?.classList.remove("open");
+    this.bridge.syncNow();
+  }
+
+  async _resolveControlRisk(approved) {
+    const cid = this._pendingControlConfirmId;
+    this._pendingControlConfirmId = null;
+    document.getElementById("control-risk-confirm-dialog")?.classList.remove("open");
+    this.bridge.syncNow();
+    if (!cid) return;
+    try {
+      await fetch("/api/control/confirm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm_id: cid, approved }),
+      });
+    } catch {}
+  }
+
+  _updateControlBanner(visible, text = "") {
+    const banner = document.getElementById("control-banner");
+    const title = document.getElementById("control-banner-title");
+    if (!banner) return;
+    if (text && title) title.textContent = text;
+    banner.classList.toggle("hidden", !visible);
+    this.bridge.syncNow();
+  }
+
+  _handleControlStatusEvent(payload) {
+    const phase = payload.phase || "";
+    const msg = payload.message || "";
+    const emotion = payload.emotion || "confident";
+    const st = payload.status || {};
+
+    if (phase === "started" || phase === "running") {
+      this._updateControlBanner(true, `第 ${st.step || 1} 步：${msg}（按 Esc / 動滑鼠急停）`);
+      this._setStatus("thinking", "AI 操控電腦中...");
+      if (msg) this.showSpeechBubble(msg, emotion, "電腦操控", 6500);
+      this.stage.setEmotion(emotion, { loop: false });
+    } else if (phase === "confirm_required") {
+      const pending = st.pending_confirm;
+      if (pending?.confirm_id) {
+        this._pendingControlConfirmId = pending.confirm_id;
+        const sumEl = document.getElementById("control-risk-summary");
+        const rsnEl = document.getElementById("control-risk-reason");
+        if (sumEl) sumEl.textContent = `即將執行：${pending.summary || pending.action || "高風險動作"}`;
+        if (rsnEl) rsnEl.textContent = `觸發原因：${pending.reason || "高風險操作"}`;
+        document.getElementById("control-risk-confirm-dialog")?.classList.add("open");
+        this.bridge.syncNow();
+      }
+    } else {
+      this._updateControlBanner(false);
+      document.getElementById("control-risk-confirm-dialog")?.classList.remove("open");
+      this._setStatus("idle", "待機中");
+      if (msg) {
+        this.showSpeechBubble(msg, emotion, "電腦操控", 9000);
+        this.showToast(msg, phase === "done" ? "success" : phase === "error" ? "error" : "info", 4200);
+      }
+      this.stage.setEmotion(phase === "done" ? "happy" : "neutral", { loop: false });
+    }
   }
 
   async sendChat(message, includeScreenshot = false, confirmedVision = false, stagedScreenshotId = null) {

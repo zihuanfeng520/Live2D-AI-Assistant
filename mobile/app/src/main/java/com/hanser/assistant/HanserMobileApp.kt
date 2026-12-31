@@ -11,6 +11,7 @@ import com.hanser.assistant.data.SecretVault
 import com.hanser.assistant.net.AiService
 import com.hanser.assistant.net.TtsService
 import com.hanser.assistant.server.LocalApiServer
+import com.hanser.assistant.service.PhoneControlService
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +42,8 @@ class HanserMobileApp : Application() {
         private set
     lateinit var ttsService: TtsService
         private set
+    lateinit var phoneControl: PhoneControlService
+        private set
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val serverReady = CompletableDeferred<Int>()
@@ -62,6 +65,7 @@ class HanserMobileApp : Application() {
         applyOptionalPrivateSeedOnce()
         aiService = AiService(secretVault)
         ttsService = TtsService(secretVault, assetCatalog)
+        phoneControl = PhoneControlService(this)
 
         // Start embedded Ktor localhost server on IO thread & probe until listening
         appScope.launch {

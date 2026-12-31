@@ -1699,8 +1699,46 @@ export class SettingsUI {
 
       <div class="section-card">
         <h4>
+          <span class="icon-heading">${icon("mouse-pointer-click", 15)}AI 電腦操控（方案 B：視覺＋Windows UIA・預設關閉）</span>
+          <span class="pill-badge ${c.device_control?.enabled ? "accent" : ""}">${c.device_control?.enabled ? "已啟用" : "預設關閉"}</span>
+        </h4>
+        <div class="toggle-list">
+          <div class="toggle-row">
+            <div class="toggle-info">
+              <div class="toggle-title">啟用 AI 控制電腦功能（實驗性高權限）</div>
+              <div class="toggle-desc">開啟後可透過聊天欄的「電腦操控」按鈕或輸入 <code>/控 任務</code> 讓助理代為操作滑鼠鍵盤；不設步數上限，按 Esc 或移動滑鼠隨時急停。任何軟硬體或資料損壞本專案概不負責。</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="chk-device-control-enabled" ${c.device_control?.enabled ? "checked" : ""} />
+              <span class="slider"></span>
+            </label>
+          </div>
+          ${this._toggleRow(
+            "device_control.confirm_high_risk",
+            c.device_control?.confirm_high_risk !== false,
+            "高風險操作前彈出二次確認視窗（推薦開啟）",
+            "偵測到刪除檔案、終端機、系統設定、付款／轉帳、關機重啟等操作時先暫停詢問你確認"
+          )}
+          ${this._toggleRow(
+            "device_control.use_vision_in_control",
+            c.device_control?.use_vision_in_control !== false,
+            "操控時附帶螢幕截圖（視覺＋UIA 雙重感知）",
+            "支援所有雲端與本地 AI API；若目前選用的是純文字模型，會自動降級為純 UIA 元件樹模式繼續運作"
+          )}
+        </div>
+        <div class="field">
+          <label>每步操作緩衝間隔 (<span id="lbl-ctrl-delay">${c.device_control?.action_delay_ms ?? 600}</span> ms)</label>
+          <input type="range" min="150" max="3000" step="50" value="${c.device_control?.action_delay_ms ?? 600}" data-bind-int="device_control.action_delay_ms" data-label="lbl-ctrl-delay" />
+        </div>
+        <div class="resource-desc">
+          安全保護：自動遮罩密碼欄與密碼管理器視窗、嚴禁點擊助理自身視窗；不設單次任務步數上限，任務完成或隨時按 <code>Esc</code>／移動滑鼠即立刻中止並釋放按鍵。
+        </div>
+      </div>
+
+      <div class="section-card">
+        <h4>
           <span class="icon-heading">${icon("download", 15)}版本檢查與更新</span>
-          <span class="pill-badge accent">目前版本 v${_esc(this.app.appVersion || "2.5.0")}</span>
+          <span class="pill-badge accent">目前版本 v${_esc(this.app.appVersion || "2.6.0")}</span>
         </h4>
         <div class="toggle-list">
           ${this._toggleRow(
@@ -1816,6 +1854,32 @@ export class SettingsUI {
       };
       this._renderWindowTab();
       this.app.showToast("已重設為預設快捷鍵 F1–F4 / F11（點擊儲存並套用生效）", "info");
+    });
+
+    document.getElementById("chk-device-control-enabled")?.addEventListener("change", async (e) => {
+      const box = e.currentTarget;
+      if (!this.draftConfig.device_control) {
+        this.draftConfig.device_control = {
+          enabled: false,
+          disclaimer_accepted: false,
+          confirm_high_risk: true,
+          use_vision_in_control: true,
+          action_delay_ms: 600,
+        };
+      }
+      if (box.checked) {
+        // Always require explicit disclaimer confirmation when turning ON from OFF
+        box.checked = false;
+        const agreed = await this.app.openControlDisclaimerModal();
+        if (agreed) {
+          box.checked = true;
+          this.draftConfig.device_control.enabled = true;
+          this.draftConfig.device_control.disclaimer_accepted = true;
+          this.app.showToast("已同意免責聲明，請點擊下方「儲存並套用」正式啟用電腦操控功能。", "info", 4200);
+        }
+      } else {
+        this.draftConfig.device_control.enabled = false;
+      }
     });
 
     document.getElementById("btn-check-update-now")?.addEventListener("click", async (e) => {

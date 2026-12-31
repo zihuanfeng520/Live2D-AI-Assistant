@@ -11,6 +11,7 @@ websockets>=12.0
 # Desktop Overlay Window (Windows Transparent Always-on-Top + Click-Through + Global Hotkeys)
 PyQt6>=6.7.0
 PyQt6-WebEngine>=6.7.0
+comtypes>=1.4.0
 
 # Voice Input (STT) - Remote Voice & Full Local Voice Editions
 SpeechRecognition>=3.10.0
