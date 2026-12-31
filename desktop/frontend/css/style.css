@@ -1280,6 +1280,55 @@ body.desktop-mode .top-bar:hover {
   color: #d70015;
 }
 
+.btn-override-white {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  background: #ffffff;
+  color: #1c1c1e;
+  font-family: inherit;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s ease, transform 0.12s ease, background 0.15s ease;
+}
+
+.btn-override-white:hover:not(:disabled) {
+  background: #ececef;
+}
+
+.btn-override-white:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.btn-keep-red {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 16px;
+  border-radius: var(--radius-md);
+  border: none;
+  background: #e53935;
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s ease, transform 0.12s ease, background 0.15s ease;
+}
+
+.btn-keep-red:hover {
+  background: #d32f2f;
+}
+
 .modal-header {
   display: flex;
   align-items: center;
