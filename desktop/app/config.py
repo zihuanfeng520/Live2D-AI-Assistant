@@ -197,6 +197,8 @@ class DeviceControlConfig(BaseModel):
     multi_monitor: bool = True
     instant_shortcuts: bool = True
     redact_password_windows: bool = True
+    block_during_anticheat_games: bool = True
+    anticheat_override_accepted: bool = False
     action_delay_ms: int = Field(default=600, ge=150, le=3000)
 
 

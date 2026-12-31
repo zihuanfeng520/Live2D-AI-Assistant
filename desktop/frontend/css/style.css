@@ -1208,6 +1208,78 @@ body.desktop-mode .top-bar:hover {
   box-shadow: inset 0 0 0 1.5px var(--accent);
 }
 
+.anticheat-warning-card {
+  border-color: rgba(255, 69, 58, 0.72) !important;
+}
+
+.danger-warning-title {
+  color: #ff453a !important;
+}
+
+.danger-warning-icon,
+.danger-warning-title .ui-icon {
+  color: #ff453a !important;
+  flex-shrink: 0;
+}
+
+.pill-badge.danger-pill {
+  background: rgba(255, 69, 58, 0.18);
+  color: #ff453a;
+  border: 0.5px solid rgba(255, 69, 58, 0.55);
+}
+
+.anticheat-warning-box {
+  max-height: 310px;
+  overflow-y: auto;
+  padding: 12px 14px;
+  margin: 8px 0 12px;
+  border-radius: var(--radius-md);
+  background: rgba(255, 69, 58, 0.10);
+  border: 1px solid rgba(255, 69, 58, 0.62);
+  font-size: 0.82rem;
+  line-height: 1.58;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.anticheat-warning-box p {
+  margin: 0;
+}
+
+.danger-warning-text {
+  color: #ff453a !important;
+}
+
+[data-theme="apple_light"] .danger-warning-title,
+[data-theme="apple_light"] .danger-warning-icon,
+[data-theme="apple_light"] .danger-warning-text,
+[data-theme="apple_light"] .pill-badge.danger-pill {
+  color: #d70015 !important;
+}
+
+.danger-warning-sub {
+  color: var(--label-2);
+  font-size: 0.79rem;
+}
+
+.anticheat-live-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: rgba(255, 69, 58, 0.12);
+  border: 0.5px solid rgba(255, 69, 58, 0.55);
+  color: #ff453a;
+  font-size: 0.8rem;
+  line-height: 1.48;
+}
+
+[data-theme="apple_light"] .anticheat-live-alert {
+  color: #d70015;
+}
+
 .modal-header {
   display: flex;
   align-items: center;

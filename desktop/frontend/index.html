@@ -209,6 +209,30 @@
       </div>
     </div>
 
+    <!-- Anti-Cheat Game Auto-Lock Override Warning Dialog (Red Warning Copy + Warning Icon) -->
+    <div id="anticheat-override-dialog" class="confirm-dialog">
+      <div class="confirm-card update-dialog-card anticheat-warning-card">
+        <div class="update-dialog-head">
+          <h3 class="icon-heading danger-warning-title"><span class="danger-warning-icon" data-icon="triangle-alert" data-size="20"></span><span>高風險警告：解除反作弊遊戲禁控鎖</span></h3>
+          <span class="pill-badge danger-pill">封號高風險</span>
+        </div>
+        <div class="anticheat-warning-box">
+          <p class="danger-warning-text"><strong>嚴重警告：關閉「反作弊遊戲自動禁控鎖」可能導致您的遊戲帳號遭到永久封禁（BAN）！</strong></p>
+          <p class="danger-warning-text">1. 當電腦執行 Riot Vanguard（Valorant / LOL）、Easy Anti-Cheat（Apex / Fortnite）、BattlEye（PUBG / R6）、騰訊 ACE（SGuard64 / 三角洲行動 / 鳴潮 / CF / DNF）、HoYoKProtect（原神 / 星穹鐵道 / 絕區零）、網易 NEAC、EA AntiCheat、FACEIT 等核心級反作弊時，任何模擬鍵鼠輸入（SendInput）與低階 Hook 都極易被直接判定為外掛或腳本。</p>
+          <p class="danger-warning-text">2. 關閉此保護鎖後，系統將不再自動阻擋或中途停止 AI 操控；<strong>因解除此保護而引發之任何遊戲帳號封禁、處罰或財產／資料損失，本專案與開發者概不負責</strong>。</p>
+          <p class="danger-warning-sub">強烈建議維持「反作弊遊戲自動禁控鎖」為開啟狀態，僅在確定完全未執行受保護線上遊戲時再使用 AI 電腦操控。</p>
+        </div>
+        <label class="check-row" style="margin-bottom: 10px;">
+          <input type="checkbox" id="chk-anticheat-override" />
+          <span class="danger-warning-text">我已充分了解可能導致遊戲帳號永久封禁的風險，仍堅持手動解除禁控鎖並自行承擔一切後果</span>
+        </label>
+        <div class="confirm-actions">
+          <button id="btn-anticheat-override-cancel" type="button" class="btn-secondary">維持保護開啟（推薦）</button>
+          <button id="btn-anticheat-override-ok" type="button" class="btn-danger" disabled>確認解除禁控鎖</button>
+        </div>
+      </div>
+    </div>
+
     <!-- Settings / Persona / Memory / Model Manager Modal -->
     <div id="settings-modal" class="modal-backdrop">
       <div class="modal-card">

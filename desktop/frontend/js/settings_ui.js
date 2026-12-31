@@ -1741,9 +1741,20 @@ export class SettingsUI {
             "device_control.redact_password_windows",
             c.device_control?.redact_password_windows !== false,
             "並排密碼管理器截圖自動塗黑（隱私防護）",
-            "掃描所有可見視窗，送給 AI 前自動於截圖上將 Bitwarden / 1Password / KeePass 等並排視窗塗黑遮蔽"
+            "掃描所有可見視窗，送給 AI 前自動於截圖上將 Bitwarden / 1Password / KeePass / 瀏覽器密碼管理員與單一密碼框塗黑遮蔽"
           )}
+          <label class="toggle-row">
+            <span class="toggle-copy">
+              <span class="toggle-title">反作弊遊戲自動禁控鎖（預設開啟・強烈推薦）</span>
+              <span class="toggle-desc">自動偵測全螢幕遊戲與主流反作弊進程（Vanguard、EAC、BattlEye、騰訊 ACE / SGuard、HoYoKProtect、網易 NEAC、EA AntiCheat、FACEIT 等）；偵測到即禁止啟動或立即中止 AI 操控，避免帳號誤封。</span>
+            </span>
+            <span class="switch">
+              <input type="checkbox" id="chk-anticheat-guard" ${c.device_control?.block_during_anticheat_games !== false ? "checked" : ""} />
+              <span class="switch-track"></span>
+            </span>
+          </label>
         </div>
+        <div id="anticheat-live-status" class="hidden"></div>
         <div class="field">
           <label>操控運作模式（可選背景不搶滑鼠或只指不點引導）</label>
           ${this._customSelect("device_control.control_mode", c.device_control?.control_mode || "auto", [
@@ -1764,7 +1775,7 @@ export class SettingsUI {
       <div class="section-card">
         <h4>
           <span class="icon-heading">${icon("download", 15)}版本檢查與更新</span>
-          <span class="pill-badge accent">目前版本 v${_esc(this.app.appVersion || "2.7.0")}</span>
+          <span class="pill-badge accent">目前版本 v${_esc(this.app.appVersion || "2.7.2")}</span>
         </h4>
         <div class="toggle-list">
           ${this._toggleRow(
@@ -1905,6 +1916,44 @@ export class SettingsUI {
         }
       } else {
         this.draftConfig.device_control.enabled = false;
+      }
+    });
+
+    // Live check if any anti-cheat/game process is currently detected
+    fetch("/api/control/status")
+      .then((r) => r.json())
+      .then((st) => {
+        const box = document.getElementById("anticheat-live-status");
+        if (!box) return;
+        const hit = st?.anticheat_detected;
+        if (hit && hit.reason) {
+          box.className = "anticheat-live-alert";
+          box.innerHTML = `${icon("triangle-alert", 16, "danger-warning-icon")}<span><strong>防封號禁控鎖生效中：</strong>${_esc(hit.reason)}，已自動鎖定 AI 電腦操控。</span>`;
+        } else {
+          box.className = "hidden";
+          box.innerHTML = "";
+        }
+      })
+      .catch(() => {});
+
+    document.getElementById("chk-anticheat-guard")?.addEventListener("change", async (e) => {
+      const box = e.currentTarget;
+      if (!this.draftConfig.device_control) {
+        this.draftConfig.device_control = { block_during_anticheat_games: true, anticheat_override_accepted: false };
+      }
+      if (!box.checked) {
+        // Switching OFF anti-cheat protection requires explicit red warning confirmation!
+        box.checked = true;
+        const confirmed = await this.app.openAntiCheatOverrideModal();
+        if (confirmed) {
+          box.checked = false;
+          this.draftConfig.device_control.block_during_anticheat_games = false;
+          this.draftConfig.device_control.anticheat_override_accepted = true;
+          this.app.showToast("已確認解除反作弊遊戲禁控鎖（請點擊「儲存並套用」，遊玩線上遊戲時請務必自行關閉控機）", "error", 5200, "triangle-alert");
+        }
+      } else {
+        this.draftConfig.device_control.block_during_anticheat_games = true;
+        this.app.showToast("已恢復開啟反作弊遊戲自動禁控鎖", "success", 3200);
       }
     });
 

@@ -36,6 +36,7 @@ from app.win32_control import (
     UIElementInfo,
     background_uia_invoke,
     background_uia_set_value,
+    detect_active_anticheat_or_game,
     extract_password_field_rects,
     find_visible_password_manager_rects,
     format_uia_for_prompt,
@@ -279,6 +280,7 @@ class ComputerControlService:
 
     def get_status(self) -> Dict[str, Any]:
         cfg = self.st.config_mgr.config.device_control
+        ac_hit = detect_active_anticheat_or_game(include_fullscreen=False) if cfg.block_during_anticheat_games else None
         return {
             "enabled": cfg.enabled,
             "disclaimer_accepted": cfg.disclaimer_accepted,
@@ -287,6 +289,8 @@ class ComputerControlService:
             "multi_monitor": cfg.multi_monitor,
             "instant_shortcuts": cfg.instant_shortcuts,
             "redact_password_windows": cfg.redact_password_windows,
+            "block_during_anticheat_games": cfg.block_during_anticheat_games,
+            "anticheat_detected": ac_hit,
             "running": self._running,
             "goal": self._goal,
             "step": self._step_count,
@@ -312,6 +316,12 @@ class ComputerControlService:
         cfg = self.st.config_mgr.config.device_control
         if not cfg.enabled or not cfg.disclaimer_accepted:
             raise PermissionError("AI 電腦操控功能目前預設關閉，請先至「設定 → 視窗與系統」閱讀免責聲明並手動啟用。")
+        if cfg.block_during_anticheat_games:
+            ac_hit = await asyncio.to_thread(detect_active_anticheat_or_game, True)
+            if ac_hit is not None:
+                raise PermissionError(
+                    f"【防封號禁控鎖已觸發】{ac_hit['reason']}，已自動禁止啟動 AI 電腦操控以保護您的遊戲帳號安全！（如需強制解除，可於「設定 → 視窗與系統」手動關閉禁控鎖）"
+                )
         clean_goal = (goal or "").strip()
         if not clean_goal:
             raise ValueError("請告訴我你希望幫你操作什麼任務。")
@@ -475,6 +485,16 @@ class ComputerControlService:
                     self._stop_reason = "電腦操控開關已關閉"
                     break
 
+                # Real-time anti-cheat & fullscreen game watchdog: immediately halt AI control if launched mid-task!
+                if ctrl_cfg.block_during_anticheat_games:
+                    ac_hit = await asyncio.to_thread(detect_active_anticheat_or_game, True)
+                    if ac_hit is not None:
+                        self._stop_requested = True
+                        self._stop_reason = f"{ac_hit['reason']}，已自動停止 AI 電腦操控以防帳號誤封"
+                        release_all_modifiers()
+                        self._hide_guide()
+                        break
+
                 self._step_count += 1
                 all_screens = bool(ctrl_cfg.multi_monitor)
                 title, elements, is_pwd_mgr = await asyncio.to_thread(
@@ -633,7 +653,8 @@ class ComputerControlService:
             self._pending_confirm_id = None
             self._pending_confirm_info = None
             if was_running and self._stop_requested:
-                await self._broadcast_state("stopped", f"已停止電腦操控：{self._stop_reason or '已中止'}", emotion="bow")
+                self._last_message = f"已停止電腦操控：{self._stop_reason or '已中止'}"
+                await self._broadcast_state("stopped", self._last_message, emotion="bow")
 
     def _resolve_xy(self, action_obj: Dict[str, Any], target_el: Optional[UIElementInfo], all_screens: bool) -> Tuple[int, int]:
         if target_el is not None:

@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Tuple
 
 from app.paths import get_data_dir
-from app.win32_helper import get_assistant_hwnd
+from app.win32_helper import get_assistant_hwnd, is_fullscreen_app_active
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +95,108 @@ PASSWORD_MANAGER_HINTS = (
     "密碼管理",
     "密码管理",
 )
+
+# Major global & Chinese kernel/user-mode anti-cheat engines + protected online game executables
+ANTICHEAT_PROCESS_CATALOG: Dict[str, str] = {
+    # Riot Vanguard (Valorant / League of Legends)
+    "vgc.exe": "Riot Vanguard 反作弊服務",
+    "vgtray.exe": "Riot Vanguard 系統常駐",
+    "valorant.exe": "Valorant (Vanguard)",
+    "valorant-win64-shipping.exe": "Valorant (Vanguard)",
+    "league of legends.exe": "League of Legends (Vanguard)",
+    # Tencent ACE / Anti-Cheat Expert / TenProtect (Delta Force, Wuthering Waves, CF, DNF, etc.)
+    "sguard64.exe": "騰訊 ACE 反作弊 (SGuard64)",
+    "sguard32.exe": "騰訊 ACE 反作弊 (SGuard32)",
+    "sguardsvc64.exe": "騰訊 ACE 反作弊服務 (AntiCheatExpert)",
+    "sguardsvc32.exe": "騰訊 ACE 反作弊服務 (AntiCheatExpert)",
+    "sguardupdate64.exe": "騰訊 ACE 更新進程",
+    "anticheatexpert.exe": "騰訊 ACE (AntiCheatExpert)",
+    "tphelper.exe": "騰訊 TenProtect (TP)",
+    "tesSafe.exe".lower(): "騰訊 TenProtect (TesSafe)",
+    "deltaforceclient-win64-shipping.exe": "三角洲行動 (騰訊 ACE)",
+    "client-win64-shipping.exe": "鳴潮 / Unreal 線上遊戲 (ACE)",
+    "crossfire.exe": "穿越火線 CF (騰訊 ACE)",
+    "dnf.exe": "地下城與勇士 DNF (騰訊 ACE)",
+    # Easy Anti-Cheat (Apex Legends, Fortnite, Rust, Dead by Daylight, Elden Ring, etc.)
+    "easyanticheat.exe": "Easy Anti-Cheat (EAC)",
+    "easyanticheat_eos.exe": "Easy Anti-Cheat EOS",
+    "r5apex.exe": "Apex Legends (EAC)",
+    "r5apex_dx12.exe": "Apex Legends DX12 (EAC)",
+    "fortniteclient-win64-shipping.exe": "Fortnite (EAC)",
+    "rustclient.exe": "Rust (EAC)",
+    "deadbydaylight-win64-shipping.exe": "Dead by Daylight (EAC)",
+    # BattlEye (PUBG, Rainbow Six Siege, Tarkov, DayZ, ARK)
+    "beservice.exe": "BattlEye 反作弊服務",
+    "bedaisy.exe": "BattlEye 驅動守護",
+    "tslgame.exe": "PUBG (BattlEye / ACE)",
+    "rainbowsix.exe": "Rainbow Six Siege (BattlEye)",
+    "rainbowsix_be.exe": "Rainbow Six Siege (BattlEye)",
+    "escapefromtarkov.exe": "Escape from Tarkov (BattlEye)",
+    # EA AntiCheat / Javelin (Battlefield, EA Sports FC)
+    "eaanticheat.gameservice.exe": "EA AntiCheat 服務",
+    "eaanticheat.gameservicelauncher.exe": "EA AntiCheat 啟動器",
+    "bf2042.exe": "Battlefield 2042 (EA AntiCheat)",
+    "fc25.exe": "EA Sports FC 25 (EA AntiCheat)",
+    "fc26.exe": "EA Sports FC 26 (EA AntiCheat)",
+    # HoYoverse / miHoYo (HoYoKProtect / mhyprot)
+    "yuanshen.exe": "原神 (HoYoKProtect)",
+    "genshinimpact.exe": "Genshin Impact (HoYoKProtect)",
+    "starrail.exe": "崩壞：星穹鐵道 (HoYoKProtect)",
+    "zenlesszonezero.exe": "絕區零 (HoYoKProtect)",
+    # NetEase Anti-Cheat / NEAC / Yidun (Naraka, Marvel Rivals, Once Human, FragPunk)
+    "neacclient.exe": "網易 NEAC 反作弊",
+    "neacsafe.exe": "網易 NEAC 安全守護",
+    "narakabladepoint.exe": "永劫無間 (NEAC / ACE)",
+    "marvel-win64-shipping.exe": "Marvel Rivals (NEAC)",
+    # FACEIT / Valve VAC / Activision Ricochet / Blizzard / Korean Anti-Cheats
+    "faceitservice.exe": "FACEIT 反作弊服務",
+    "faceitclient.exe": "FACEIT 反作弊客戶端",
+    "cs2.exe": "Counter-Strike 2 (VAC / FACEIT)",
+    "overwatch.exe": "Overwatch 2 (Blizzard Defense Matrix)",
+    "cod.exe": "Call of Duty (Ricochet Anti-Cheat)",
+    "gamemon.des": "nProtect GameGuard",
+    "gamemon64.des": "nProtect GameGuard 64",
+    "gamemon.exe": "nProtect GameGuard",
+    "xigncode.exe": "XIGNCODE3 反作弊",
+    "xdva.exe": "XIGNCODE3 模組",
+    "blackcipher.aes": "Nexon BlackCipher 反作弊",
+    "blackcipher64.aes": "Nexon BlackCipher64 反作弊",
+    "pnkbstra.exe": "PunkBuster A",
+    "pnkbstrb.exe": "PunkBuster B",
+    "blackdesert64.exe": "黑色沙漠 (XIGNCODE3 / EAC)",
+    "lostark.exe": "Lost Ark (EAC)",
+    "zksvc.exe": "反作弊防護服務 (zksvc)",
+}
+
+ANTICHEAT_PREFIX_RULES: Tuple[Tuple[str, str], ...] = (
+    ("easyanticheat", "Easy Anti-Cheat (EAC)"),
+    ("sguard", "騰訊 ACE 反作弊 (SGuard)"),
+    ("eaanticheat", "EA AntiCheat"),
+    ("anticheatexpert", "騰訊 ACE (AntiCheatExpert)"),
+    ("blackcipher", "Nexon BlackCipher 反作弊"),
+    ("gamemon", "nProtect GameGuard"),
+    ("neacsafe", "網易 NEAC 反作弊"),
+    ("xigncode", "XIGNCODE3 反作弊"),
+)
+
+TH32CS_SNAPPROCESS = 0x00000002
+INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+
+class PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ULONG_PTR),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", wintypes.LONG),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", wintypes.WCHAR * 260),
+    ]
+
 
 # Common app aliases for open_app and Instant Router
 APP_ALIASES: Dict[str, str] = {
@@ -355,6 +457,91 @@ if _K32 is not None:
     _K32.GetCurrentThreadId.restype = wintypes.DWORD
     _K32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
     _K32.GetModuleHandleW.restype = wintypes.HMODULE
+    _K32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    _K32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    _K32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    _K32.Process32FirstW.restype = wintypes.BOOL
+    _K32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    _K32.Process32NextW.restype = wintypes.BOOL
+    _K32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _K32.CloseHandle.restype = wintypes.BOOL
+
+
+def list_running_process_names() -> List[str]:
+    """Zero-console, zero-dependency (<2ms) Win32 Toolhelp32 running process enumerator."""
+    if sys.platform != "win32" or _K32 is None:
+        return []
+    snap = _K32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if not snap or int(snap) == int(INVALID_HANDLE_VALUE):
+        return []
+    names: List[str] = []
+    try:
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        if _K32.Process32FirstW(snap, ctypes.byref(entry)):
+            while True:
+                exe = (entry.szExeFile or "").strip()
+                if exe:
+                    names.append(exe)
+                if not _K32.Process32NextW(snap, ctypes.byref(entry)):
+                    break
+    finally:
+        _K32.CloseHandle(snap)
+    return names
+
+
+def match_anticheat_process(process_names: List[str]) -> Optional[Dict[str, str]]:
+    """Checks a list of running executable names against major global & Chinese anti-cheat/game catalogs."""
+    for raw in process_names:
+        low = raw.lower()
+        if low in ANTICHEAT_PROCESS_CATALOG:
+            label = ANTICHEAT_PROCESS_CATALOG[low]
+            return {
+                "kind": "process",
+                "process": raw,
+                "label": label,
+                "reason": f"偵測到反作弊／線上遊戲進程：{label}（{raw}）",
+            }
+        if low.endswith("_be.exe"):
+            return {
+                "kind": "process",
+                "process": raw,
+                "label": "BattlEye 保護遊戲",
+                "reason": f"偵測到 BattlEye 保護遊戲進程：{raw}",
+            }
+        for prefix, label in ANTICHEAT_PREFIX_RULES:
+            if low.startswith(prefix):
+                return {
+                    "kind": "process",
+                    "process": raw,
+                    "label": label,
+                    "reason": f"偵測到反作弊進程：{label}（{raw}）",
+                }
+    return None
+
+
+def detect_active_anticheat_or_game(include_fullscreen: bool = True) -> Optional[Dict[str, str]]:
+    """
+    Detects whether any known kernel/user-mode anti-cheat engine (Vanguard, EAC, BattlEye,
+    Tencent ACE / SGuard, HoYoKProtect, NetEase NEAC, EA AntiCheat, FACEIT, GameGuard, XIGNCODE3, etc.),
+    protected online game executable, or fullscreen exclusive game is currently running.
+    """
+    hit = match_anticheat_process(list_running_process_names())
+    if hit is not None:
+        return hit
+    if include_fullscreen and sys.platform == "win32":
+        try:
+            if is_fullscreen_app_active(get_assistant_hwnd()):
+                fg_title = get_foreground_window_title() or "全螢幕應用程式"
+                return {
+                    "kind": "fullscreen",
+                    "process": fg_title,
+                    "label": "全螢幕遊戲／應用程式",
+                    "reason": f"偵測到全螢幕遊戲／程式運行中（{fg_title}）",
+                }
+        except Exception:
+            pass
+    return None
 
 
 @dataclass

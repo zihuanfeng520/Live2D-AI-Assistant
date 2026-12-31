@@ -703,6 +703,32 @@ class HanserApp {
     // High-risk confirmation modal bindings
     document.getElementById("btn-control-risk-approve")?.addEventListener("click", () => this._resolveControlRisk(true));
     document.getElementById("btn-control-risk-reject")?.addEventListener("click", () => this._resolveControlRisk(false));
+
+    // Anti-Cheat Override Warning modal bindings
+    const acChk = document.getElementById("chk-anticheat-override");
+    const acOk = document.getElementById("btn-anticheat-override-ok");
+    acChk?.addEventListener("change", () => {
+      if (acOk) acOk.disabled = !acChk.checked;
+    });
+    document.getElementById("btn-anticheat-override-cancel")?.addEventListener("click", () => {
+      document.getElementById("anticheat-override-dialog")?.classList.remove("open");
+      this.bridge.syncNow();
+      if (this._pendingAntiCheatResolve) {
+        const fn = this._pendingAntiCheatResolve;
+        this._pendingAntiCheatResolve = null;
+        fn(false);
+      }
+    });
+    acOk?.addEventListener("click", () => {
+      if (!acChk?.checked) return;
+      document.getElementById("anticheat-override-dialog")?.classList.remove("open");
+      this.bridge.syncNow();
+      if (this._pendingAntiCheatResolve) {
+        const fn = this._pendingAntiCheatResolve;
+        this._pendingAntiCheatResolve = null;
+        fn(true);
+      }
+    });
     document.getElementById("btn-retake-shot")?.addEventListener("click", () => this._stageScreenshotNow());
     document.getElementById("btn-cancel-shot")?.addEventListener("click", () => this._clearStagedScreenshot(true));
     document.getElementById("btn-mic").addEventListener("click", () => {
@@ -1589,6 +1615,23 @@ class HanserApp {
       const dlg = document.getElementById("control-disclaimer-dialog");
       const chk = document.getElementById("chk-control-disclaimer");
       const okBtn = document.getElementById("btn-control-disclaimer-ok");
+      if (!dlg) {
+        resolve(false);
+        return;
+      }
+      if (chk) chk.checked = false;
+      if (okBtn) okBtn.disabled = true;
+      dlg.classList.add("open");
+      this.bridge.syncNow();
+    });
+  }
+
+  openAntiCheatOverrideModal() {
+    return new Promise((resolve) => {
+      this._pendingAntiCheatResolve = resolve;
+      const dlg = document.getElementById("anticheat-override-dialog");
+      const chk = document.getElementById("chk-anticheat-override");
+      const okBtn = document.getElementById("btn-anticheat-override-ok");
       if (!dlg) {
         resolve(false);
         return;
