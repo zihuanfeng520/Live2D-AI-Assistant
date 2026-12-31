@@ -1667,16 +1667,16 @@ export class SettingsUI {
           <span id="badge-a11y-status" class="pill-badge ${this.app.accessibilityEnabled ? "accent" : ""}">${this.app.accessibilityEnabled ? "無障礙已開啟" : "尚未開啟無障礙"}</span>
         </h4>
         <div class="toggle-list">
-          <div class="toggle-row">
-            <div class="toggle-info">
-              <div class="toggle-title">啟用 AI 控制手機功能（實驗性高權限）</div>
-              <div class="toggle-desc">開啟後透過聊天欄手機圖示或輸入 <code>/控 任務</code> 讓助理自動點擊、滑動、開 App 與打字；不設步數上限，任何軟硬體或資料損壞本專案概不負責。</div>
-            </div>
-            <label class="switch">
+          <label class="toggle-row">
+            <span class="toggle-copy">
+              <span class="toggle-title">啟用 AI 控制手機功能（實驗性高權限）</span>
+              <span class="toggle-desc">開啟後透過聊天欄手機圖示或輸入 <code>/控 任務</code> 讓助理自動點擊、滑動、開 App 與打字；不設步數上限，任何軟硬體或資料損壞本專案概不負責。</span>
+            </span>
+            <span class="switch">
               <input type="checkbox" id="chk-device-control-enabled" ${c.device_control?.enabled ? "checked" : ""} />
-              <span class="slider"></span>
-            </label>
-          </div>
+              <span class="switch-track"></span>
+            </span>
+          </label>
           ${this._toggleRow(
             "device_control.confirm_high_risk",
             c.device_control?.confirm_high_risk !== false,

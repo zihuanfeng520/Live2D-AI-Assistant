@@ -1703,16 +1703,16 @@ export class SettingsUI {
           <span class="pill-badge ${c.device_control?.enabled ? "accent" : ""}">${c.device_control?.enabled ? "已啟用" : "預設關閉"}</span>
         </h4>
         <div class="toggle-list">
-          <div class="toggle-row">
-            <div class="toggle-info">
-              <div class="toggle-title">啟用 AI 控制電腦功能（實驗性高權限）</div>
-              <div class="toggle-desc">開啟後可透過聊天欄的「電腦操控」按鈕或輸入 <code>/控 任務</code> 讓助理代為操作滑鼠鍵盤；不設步數上限，按 Esc 或移動滑鼠隨時急停。任何軟硬體或資料損壞本專案概不負責。</div>
-            </div>
-            <label class="switch">
+          <label class="toggle-row">
+            <span class="toggle-copy">
+              <span class="toggle-title">啟用 AI 控制電腦功能（實驗性高權限）</span>
+              <span class="toggle-desc">開啟後可透過聊天欄的「電腦操控」按鈕或輸入 <code>/控 任務</code> 讓助理代為操作滑鼠鍵盤；不設步數上限，按 Esc 或移動滑鼠隨時急停。任何軟硬體或資料損壞本專案概不負責。</span>
+            </span>
+            <span class="switch">
               <input type="checkbox" id="chk-device-control-enabled" ${c.device_control?.enabled ? "checked" : ""} />
-              <span class="slider"></span>
-            </label>
-          </div>
+              <span class="switch-track"></span>
+            </span>
+          </label>
           ${this._toggleRow(
             "device_control.confirm_high_risk",
             c.device_control?.confirm_high_risk !== false,

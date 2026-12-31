@@ -2,9 +2,31 @@
 
 跨平台、開源、注重隱私的 3D 二次元 AI 角色伴侶，同步支援 **Windows 透明置頂穿透桌面版（`desktop/`）**、**Android 原生懸浮桌寵版（`mobile/`）**，以及**免安裝純瀏覽器線上體驗版（`docs/`）**。
 
-> **目前最新版本：`v2.6.0`**（支援 Windows 10/11 與 Android 8.0–16+）
-> - **安裝包下載（GitHub Releases）**：https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases/latest
-> - **免安裝線上體驗版（GitHub Pages）**：https://zihuanfeng520.github.io/Live2D-AI-Assistant/
+### 立即體驗與安裝包下載（v2.6.0）
+
+- **免安裝線上預覽版（GitHub Pages）**：https://zihuanfeng520.github.io/Live2D-AI-Assistant/
+- **完整版本與更新紀錄（GitHub Releases）**：https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases/latest
+
+| 平台 | 公開乾淨版安裝包（零版權素材・內建原創 3D 角色 Lumi） | 系統需求 | 直接下載 |
+| :--- | :--- | :--- | :--- |
+| **Windows 桌面版** | `HanserAssistant-Windows-Public-v2.6.0.zip`（免安裝綠色版） | Windows 10 / 11 (64-bit) | [下載 Windows 版 (.zip)](https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases/download/v2.6.0/HanserAssistant-Windows-Public-v2.6.0.zip) |
+| **Android 手機版** | `HanserAssistant-Android-Public-v2.6.0.apk`（`versionCode 15`） | Android 8.0 – 16+ | [下載 Android 版 (.apk)](https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases/download/v2.6.0/HanserAssistant-Android-Public-v2.6.0.apk) |
+| **純網頁體驗版** | 100% 純靜態前端運行（零後端、本機拖放模型） | 任意現代瀏覽器 | [開啟 GitHub Pages 線上版](https://zihuanfeng520.github.io/Live2D-AI-Assistant/) |
+
+![Live2D-AI-Assistant 3D 動漫舞台與互動演示](./docs/media/demo.gif)
+
+---
+
+## 畫面預覽 / Screenshots
+
+### 主畫面：原創 3D 示範角色 Lumi × 東京動漫街角 3D 舞台（Apple Liquid Glass 介面）
+![主畫面與 3D 舞台展示](./docs/media/hero-stage.png)
+
+### 內建 5 款明確 CC-BY 4.0 授權二次元 3D 舞台（雙 Pass 舞台與角色解耦光照）
+![CC-BY 4.0 動漫 3D 舞台總覽](./docs/media/feature-stages.png)
+
+### 設定中心：AI 電腦／手機操控（預設關閉＋高風險二次確認）與非強制版本更新檢查
+![設定中心：AI 電腦操控與版本檢查](./docs/media/feature-settings.png)
 
 ---
 
@@ -62,6 +84,7 @@ Live2D-AI-Assistant/
 ├── desktop/    # Windows 桌面版（FastAPI + PyQt6 WebEngine + Three.js + Win32 UIA/SendInput）
 ├── mobile/     # Android 手機版（Kotlin + 內嵌 Ktor + AndroidKeyStore + AccessibilityService）
 └── docs/       # GitHub Pages 純靜態線上體驗版（純瀏覽器運行，零後端）
+    └── media/  # README 展示動圖與截圖（demo.gif / hero-stage.png / feature-*.png）
 ```
 
 ---
