@@ -193,6 +193,10 @@ class DeviceControlConfig(BaseModel):
     disclaimer_accepted: bool = False
     confirm_high_risk: bool = True
     use_vision_in_control: bool = True
+    control_mode: Literal["auto", "background", "guide"] = "auto"
+    multi_monitor: bool = True
+    instant_shortcuts: bool = True
+    redact_password_windows: bool = True
     action_delay_ms: int = Field(default=600, ge=150, le=3000)
 
 

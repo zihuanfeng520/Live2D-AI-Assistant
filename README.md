@@ -2,15 +2,15 @@
 
 跨平台、開源、注重隱私的 3D 二次元 AI 角色伴侶，同步支援 **Windows 透明置頂穿透桌面版（`desktop/`）**、**Android 原生懸浮桌寵版（`mobile/`）**，以及**免安裝純瀏覽器線上體驗版（`docs/`）**。
 
-### 立即體驗與安裝包下載（v2.6.0）
+### 立即體驗與安裝包下載（v2.7.0）
 
 - **免安裝線上預覽版（GitHub Pages）**：https://zihuanfeng520.github.io/Live2D-AI-Assistant/
 - **完整版本與更新紀錄（GitHub Releases）**：https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases/latest
 
 | 平台 | 公開乾淨版安裝包（零版權素材・內建原創 3D 角色 Lumi） | 系統需求 | 直接下載 |
 | :--- | :--- | :--- | :--- |
-| **Windows 桌面版** | `HanserAssistant-Windows-Public-v2.6.0.zip`（免安裝綠色版） | Windows 10 / 11 (64-bit) | [下載 Windows 版 (.zip)](https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases/download/v2.6.0/HanserAssistant-Windows-Public-v2.6.0.zip) |
-| **Android 手機版** | `HanserAssistant-Android-Public-v2.6.0.apk`（`versionCode 15`） | Android 8.0 – 16+ | [下載 Android 版 (.apk)](https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases/download/v2.6.0/HanserAssistant-Android-Public-v2.6.0.apk) |
+| **Windows 桌面版** | `HanserAssistant-Windows-Public-v2.7.0.zip`（免安裝綠色版） | Windows 10 / 11 (64-bit) | [下載 Windows 版 (.zip)](https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases/download/v2.7.0/HanserAssistant-Windows-Public-v2.7.0.zip) |
+| **Android 手機版** | `HanserAssistant-Android-Public-v2.7.0.apk`（`versionCode 16`） | Android 8.0 – 16+ | [下載 Android 版 (.apk)](https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases/download/v2.7.0/HanserAssistant-Android-Public-v2.7.0.apk) |
 | **純網頁體驗版** | 100% 純靜態前端運行（零後端、本機拖放模型） | 任意現代瀏覽器 | [開啟 GitHub Pages 線上版](https://zihuanfeng520.github.io/Live2D-AI-Assistant/) |
 
 ![Live2D-AI-Assistant 3D 動漫舞台與互動演示](./docs/media/demo.gif)
@@ -47,15 +47,16 @@
 - **OpenRouter & 自訂相容端點**：內建 `openrouter/free` 與任意 OpenAI 相容端點
 - **100% 本地離線免費 LLM**：支援 **Ollama / LM Studio / llama.cpp / vLLM**，零費用、資料不出本機。
 
-### 3. 實驗性 AI 電腦操控 × Android 無障礙手機操控（`v2.6.0` 新增・預設關閉）
+### 3. 實驗性 AI 電腦操控 × Android 無障礙手機操控（`v2.7.0` 全能升級・預設關閉）
 > **免責聲明**：本功能在 Windows 與 Android 兩端**預設強制關閉**，須由使用者手動至設定中閱讀並勾選同意免責聲明後方可啟用。因 AI 辨識偏差或自動化操作所造成之任何**硬體損壞、系統故障或資料／財產損失，本專案與開發者概不負責**。
 
 - **全 AI API 通用**：所有雲端與本地模型皆可使用（多模態模型採「截圖＋元件樹」雙重感知；純文字模型自動無縫降級為「純 UI 元件樹＋座標模式」）。
-- **Windows 桌面端（方案 B）**：
-  - 透過 **Windows UI Automation (`UIAutomationCore.dll`)** 擷取精準按鈕與輸入框座標 ＋ 隱身截圖 ＋ 原生 Win32 `SendInput` 模擬滑鼠與鍵盤。
-  - **即時急停與接管**：背景執行低階 Hook（`WH_KEYBOARD_LL` / `WH_MOUSE_LL`），隨時按 **`Esc`** 或**真人移動滑鼠／按鍵**立即中斷並釋放修飾鍵；硬性禁止點擊助理自身視窗。
+- **Windows 桌面端（方案 B 全能版）**：
+  - **三種操控模式自由切換**：**智慧混合**（優先 UIA 背景免搶滑鼠，不支援再切前台）、**純背景操控**（透過 `InvokePattern` / `ValuePattern.SetValue` 絕不移動真人游標）、**只指不點引導模式（Guide Mode）**（透過 PyQt6 透明穿透層在螢幕畫出呼吸發光框指給你自己點，完全不碰鍵鼠）。
+  - **跨多螢幕虛擬桌面 ＋ 0.1 秒本地直達**：支援多螢幕截圖與負座標操作；開計算機／記事本／調音量／靜音／媒體播放暫停／網頁搜尋免等大模型、零 Token 消耗。
+  - **打字防焦點被搶 ＋ UIA 回讀驗證 ＋ 並排密碼視窗截圖自動塗黑**：送圖前以 `EnumWindows` 掃描所有可見密碼管理器並自動塗黑遮蔽；打字逐字監控前景視窗防通知搶焦，打完自動 UIA 回讀確認；隨時按 **`Esc`** 立即急停。
 - **Android 手機端（無障礙服務・免 Root 免連電腦）**：
-  - 內建 `HanserAccessibilityService`，結合 `AccessibilityNodeInfo` 語意樹 ＋ Android 11+ `takeScreenshot()`（Android 8–10 自動降級至 MediaProjection）＋ `dispatchGesture()` 執行點擊、雙擊、長按、滑動、輸入文字、返回／主頁／多工與開啟 App。
+  - 內建 `HanserAccessibilityService`，結合 `AccessibilityNodeInfo` 語意樹 ＋ Android 11+ `takeScreenshot()` ＋ `dispatchGesture()` ＋ 0.1 秒本地開 App／返回／主畫面直達。
   - 操控期間畫面右上角常駐跨 App **紅色浮動急停按鈕**，設定內提供一鍵跳轉「系統無障礙設定」與 Android 13+「受限設定（應用程式資訊）」引導。
 - **安全防線**：
   - 強制遮罩密碼欄（`IsPassword` / `isPassword`）與主流密碼管理器視窗（Bitwarden / 1Password / KeePass 等）。

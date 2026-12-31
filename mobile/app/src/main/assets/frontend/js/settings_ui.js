@@ -1706,7 +1706,7 @@ export class SettingsUI {
       <div class="section-card">
         <h4>
           <span class="icon-heading">${icon("download", 15)}版本檢查與更新</span>
-          <span class="pill-badge accent">目前版本 v${_esc(this.app.appVersion || "2.6.0")}</span>
+          <span class="pill-badge accent">目前版本 v${_esc(this.app.appVersion || "2.7.0")}</span>
         </h4>
         <div class="toggle-list">
           ${this._toggleRow(

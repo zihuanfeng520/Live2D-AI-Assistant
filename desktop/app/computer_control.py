@@ -1,12 +1,15 @@
-"""Autonomous Windows Computer Control Agent (Plan B: Vision + Windows UIA + SendInput).
+"""Autonomous Windows Computer Control Agent (Route 2 Complete Suite).
 
-Features:
-- Works with ALL configured AI providers (Gemini, DeepSeek, OpenAI, OpenRouter, Local Ollama/LM Studio, Custom)
-  via universal structured JSON action output.
-- Automatic graceful fallback to UIA-tree-only mode if a text-only model rejects image payloads.
-- NO artificial step limit — runs until task completion, ask_user, or emergency stop.
-- High-risk Safety Gate with optional second confirmation modal (default ON, toggleable in Settings).
-- Instant emergency stop via double-Esc / real human mouse/keyboard takeover or UI Stop button.
+Capabilities:
+1. Vision + Windows UIA + native ctypes SendInput (works with ALL cloud & local AI APIs, auto UIA-only fallback).
+2. Side-by-side visible password manager screenshot black-out redaction (EnumWindows -> Pillow).
+3. Multi-monitor virtual desktop capture & negative coordinate mapping (all_screens=True).
+4. Background zero-cursor-movement UIA control (InvokePattern / TogglePattern / ValuePattern.SetValue)
+   with 3 selectable modes: "auto" (prefer background, fallback foreground), "background" (never move cursor),
+   and "guide" (Guide Mode: draws glowing click-through PyQt6 highlight overlay without touching mouse/keyboard!).
+5. 0.1s Local Instant Command Router (open apps, websites/search, volume & media controls — 0ms LLM, 0 tokens).
+6. Foreground focus-steal guard during typing + post-typing UIA read-back verification.
+7. High-risk Safety Gate with default-ON second confirmation modal, no step cap, and instant Esc/takeover kill switch.
 """
 from __future__ import annotations
 
@@ -15,16 +18,29 @@ import json
 import logging
 import re
 import time
+import urllib.parse
 import uuid
-from typing import Any, Dict, List, Optional
+import webbrowser
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.ai_service import AIServiceError
-from app.vision import ScreenshotPayload, capture_desktop_screenshot
+from app.vision import (
+    ScreenshotPayload,
+    capture_desktop_screenshot,
+    compute_signature_diff,
+    compute_thumbnail_signature,
+)
 from app.win32_control import (
+    APP_ALIASES,
     EmergencyStopMonitor,
     UIElementInfo,
+    background_uia_invoke,
+    background_uia_set_value,
+    find_visible_password_manager_rects,
     format_uia_for_prompt,
+    get_foreground_hwnd,
     get_screen_bounds,
+    get_virtual_screen_bounds,
     inspect_foreground_uia_elements,
     mouse_click,
     mouse_drag,
@@ -32,6 +48,7 @@ from app.win32_control import (
     open_application,
     press_hotkey,
     press_key,
+    read_focused_uia_text,
     release_all_modifiers,
     type_unicode_text,
 )
@@ -57,17 +74,33 @@ DANGEROUS_HOTKEYS = {
     frozenset({"ctrl", "alt", "del"}),
 }
 
+INSTANT_SITE_MAP: Dict[str, str] = {
+    "youtube": "https://www.youtube.com",
+    "yt": "https://www.youtube.com",
+    "bilibili": "https://www.bilibili.com",
+    "b站": "https://www.bilibili.com",
+    "嗶哩嗶哩": "https://www.bilibili.com",
+    "哔哩哔哩": "https://www.bilibili.com",
+    "google": "https://www.google.com",
+    "谷歌": "https://www.google.com",
+    "github": "https://github.com",
+    "twitch": "https://www.twitch.tv",
+    "x": "https://x.com",
+    "twitter": "https://x.com",
+    "spotify": "https://open.spotify.com",
+}
+
 CONTROL_SYSTEM_PROMPT = """你現在是「電腦操控執行引擎」，正在幫助使用者在 Windows 電腦上完成指定任務。
 每一步你都會收到：
-1. 使用者的最終目標
-2. 目前前景視窗標題、螢幕解析度，以及 Windows UI Automation (UIA) 擷取到的可互動元件清單（含 #element_id 與像素座標）
-3. 目前螢幕截圖（若模型支援視覺）
-4. 你先前已經執行過的步驟紀錄
+1. 使用者的最終目標與目前操控模式（auto / background / guide 只指不點引導）
+2. 目前前景視窗標題、螢幕／多螢幕虛擬桌面解析度，以及 Windows UI Automation (UIA) 擷取到的可互動元件清單（含 #element_id 與像素座標）
+3. 目前螢幕截圖（若模型支援視覺；並排可見之密碼管理器已自動塗黑遮蔽）
+4. 你先前已經執行過的步驟紀錄（含打字回讀驗證結果）
 
 請嚴格只回傳「單一 JSON 物件」（不要附加 Markdown 以外的多餘解釋），格式如下：
 {
   "thought": "簡短分析目前畫面狀態與下一步原因",
-  "speak": "用親切簡短的 1 句話向使用者回報你正在做什麼（適合角色氣泡顯示）",
+  "speak": "用親切簡短的 1 句話向使用者回報你正在做什麼（在 guide 模式下則是告訴使用者要點哪裡）",
   "emotion": "confident",
   "action": "click | double_click | right_click | type | hotkey | key | scroll | drag | open_app | wait | done | ask_user",
   "element_id": null,
@@ -85,18 +118,17 @@ CONTROL_SYSTEM_PROMPT = """你現在是「電腦操控執行引擎」，正在�
 }
 
 重要規則：
-1. 若要點擊畫面上的按鈕或輸入框，優先指定 UIA 清單中的 `element_id`（系統會自動點到該元件中心）；若清單中找不到，則依截圖指定精準的螢幕像素 `(x, y)`。
-2. 嚴禁點擊或讀取任何 `[PasswordField]`（密碼欄）或密碼管理器視窗；若遇到需要輸入密碼、驗證碼、雙重驗證或登入確認，請使用 `"action": "ask_user"` 交由使用者自行操作。
-3. 若該步驟涉及刪除檔案、開啟終端機/系統設定、解除安裝、關機重啟、付款/轉帳/下單或修改敏感系統設定，請務必標記 `"high_risk": true` 並填寫 `"risk_reason"`。
-4. 任務完成時請回傳 `"action": "done"` 並在 `"speak"` 告知使用者結果。
-5. 若只需開啟常見程式（如記事本 notepad、計算機 calc、瀏覽器 edge/chrome、設定 settings），可直接用 `"action": "open_app", "app": "notepad"`，比慢慢找捷徑更快更穩。
+1. 若要點擊按鈕或輸入框，優先指定 UIA 清單中的 `element_id`（系統會優先用 UIA 背景免搶滑鼠執行，或在 guide 模式精準畫出高光框）；若清單找不到，則依截圖指定精準的螢幕像素 `(x, y)`。
+2. 嚴禁點擊或讀取任何 `[PasswordField]`（密碼欄）或已塗黑的密碼管理器視窗；若遇到需要輸入密碼、驗證碼或登入確認，請回傳 `"action": "ask_user"`。
+3. 涉及刪除、終端機、系統設定、解除安裝、關機重啟或付款／轉帳／下單時，務必標記 `"high_risk": true` 並填寫 `"risk_reason"`。
+4. 任務完成時請回傳 `"action": "done"` 並在 `"speak"` 告知結果。
+5. 開啟常見程式（記事本 notepad、計算機 calc、瀏覽器 edge/chrome、設定 settings）請直接用 `"action": "open_app"`。
 6. emotion 僅可從 neutral/happy/excited/confident/thinking/curious/proud/eureka/surprised/bow 選擇。
 """
 
 
 def _extract_json_object(raw: str) -> Dict[str, Any]:
     txt = (raw or "").strip()
-    # Strip markdown fences if present
     fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", txt, re.DOTALL | re.IGNORECASE)
     if fence:
         txt = fence.group(1).strip()
@@ -133,6 +165,100 @@ def _assess_high_risk(action_obj: Dict[str, Any], target_el: Optional[UIElementI
     return None
 
 
+def try_instant_command(goal: str, dry_run: bool = False) -> Optional[Tuple[str, str]]:
+    """
+    0.1s Local Instant Command Router (zero LLM API call, zero tokens).
+    Matches safe, unambiguous single-shot OS commands (open common apps, open websites/search,
+    volume & media controls). Refuses anything containing high-risk keywords or multi-step conjunctions.
+    Returns (spoken_message, action_tag) if handled locally, else None to delegate to AI planner.
+    """
+    raw = (goal or "").strip()
+    if not raw:
+        return None
+    low = raw.lower()
+
+    # Never shortcut multi-step tasks (e.g. "打開記事本然後寫一首詩") or high-risk commands
+    if any(kw in low for kw in HIGH_RISK_KEYWORDS):
+        return None
+    if any(sep in raw for sep in ("然後", "然后", "並且", "并且", "接著", "接着", "再幫我", "再帮我", "並寫", "并写", "並輸入", "并输入")):
+        return None
+
+    # 1. Volume & Media Instant Controls
+    if re.search(r"^(?:幫我|帮我|請|请)?(?:把)?(?:電腦|电脑|系統|系统)?(?:(?:音量)?(?:調大|调大|大聲一點|大声一点|放大)|(?:調大|调大|增加|提高)音量|volume up)(?:一點|一点)?$", low):
+        if not dry_run:
+            press_key("volume_up", repeat=4)
+        return ("已為你調大系統音量囉！", "instant:volume_up")
+    if re.search(r"^(?:幫我|帮我|請|请)?(?:把)?(?:電腦|电脑|系統|系统)?(?:(?:音量)?(?:調小|调小|小聲一點|小声一点)|(?:調小|调小|降低|減小|减小)音量|volume down)(?:一點|一点)?$", low):
+        if not dry_run:
+            press_key("volume_down", repeat=4)
+        return ("已為你調小系統音量囉！", "instant:volume_down")
+    if re.search(r"^(?:幫我|帮我|請|请)?(?:系統|系统|電腦|电脑)?(?:靜音|静音|取消靜音|取消静音|mute|unmute)$", low):
+        if not dry_run:
+            press_key("volume_mute")
+        return ("已切換系統靜音狀態！", "instant:volume_mute")
+    if re.search(r"^(?:幫我|帮我|請|请)?(?:暫停|暂停|播放|繼續播放|继续播放)(?:音樂|音乐|影片|视频)?$|^play\s*/?\s*pause$", low):
+        if not dry_run:
+            press_key("media_play_pause")
+        return ("已切換媒體播放／暫停！", "instant:media_play_pause")
+    if re.search(r"^(?:幫我|帮我|請|请)?(?:切|換|换|跳到)?(?:下一首|下一曲|next track|next song)$", low):
+        if not dry_run:
+            press_key("media_next")
+        return ("已切到下一首囉！", "instant:media_next")
+    if re.search(r"^(?:幫我|帮我|請|请)?(?:切|換|换|回到)?(?:上一首|上一曲|prev track|previous song)$", low):
+        if not dry_run:
+            press_key("media_prev")
+        return ("已切回上一首囉！", "instant:media_prev")
+
+    # 2. Direct web search: "在 YouTube 搜尋 xxx" / "用 Google 搜尋 xxx" / "在 B站 搜尋 xxx"
+    m_search = re.match(
+        r"^(?:幫我|帮我|請|请)?(?:用|在|打開|打开|開啟|开启)?\s*(youtube|yt|bilibili|b站|嗶哩嗶哩|哔哩哔哩|google|谷歌|github)\s*(?:搜尋|搜索|查一下|找|search)\s+(.+)$",
+        raw,
+        re.IGNORECASE,
+    )
+    if m_search:
+        site = m_search.group(1).strip().lower()
+        q = urllib.parse.quote(m_search.group(2).strip())
+        url_map = {
+            "youtube": f"https://www.youtube.com/results?search_query={q}",
+            "yt": f"https://www.youtube.com/results?search_query={q}",
+            "bilibili": f"https://search.bilibili.com/all?keyword={q}",
+            "b站": f"https://search.bilibili.com/all?keyword={q}",
+            "嗶哩嗶哩": f"https://search.bilibili.com/all?keyword={q}",
+            "哔哩哔哩": f"https://search.bilibili.com/all?keyword={q}",
+            "google": f"https://www.google.com/search?q={q}",
+            "谷歌": f"https://www.google.com/search?q={q}",
+            "github": f"https://github.com/search?q={q}",
+        }
+        target_url = url_map[site]
+        if not dry_run:
+            webbrowser.open(target_url)
+        return (f"已為你直接開啟 {m_search.group(1)} 搜尋「{m_search.group(2).strip()}」！", f"instant:search:{site}")
+
+    # 3. Direct open URL or well-known site or known local app (Chinese needs no space; English requires space)
+    m_open = re.match(
+        r"^(?:幫我|帮我|請|请)?(?:(?:打開|打开|開啟|开启|啟動|启动)\s*|(?:open|launch)\s+)(.+)$",
+        raw,
+        re.IGNORECASE,
+    )
+    if m_open:
+        target = m_open.group(1).strip().rstrip("。！!？?")
+        t_low = target.lower()
+        if re.match(r"^https?://[^\s]+$", t_low):
+            if not dry_run:
+                webbrowser.open(target)
+            return (f"已為你開啟網址：{target}", "instant:open_url")
+        if t_low in INSTANT_SITE_MAP:
+            if not dry_run:
+                webbrowser.open(INSTANT_SITE_MAP[t_low])
+            return (f"已為你直接開啟 {target}！", f"instant:open_site:{t_low}")
+        if t_low in APP_ALIASES or target in APP_ALIASES:
+            if not dry_run:
+                open_application(target)
+            return (f"已為你直接開啟「{target}」囉！（本機 0.1 秒直達，零 Token 消耗）", f"instant:open_app:{t_low}")
+
+    return None
+
+
 class ComputerControlService:
     def __init__(self, state: Any) -> None:
         self.st = state
@@ -156,12 +282,30 @@ class ComputerControlService:
             "enabled": cfg.enabled,
             "disclaimer_accepted": cfg.disclaimer_accepted,
             "confirm_high_risk": cfg.confirm_high_risk,
+            "control_mode": cfg.control_mode,
+            "multi_monitor": cfg.multi_monitor,
+            "instant_shortcuts": cfg.instant_shortcuts,
+            "redact_password_windows": cfg.redact_password_windows,
             "running": self._running,
             "goal": self._goal,
             "step": self._step_count,
             "last_message": self._last_message,
             "pending_confirm": self._pending_confirm_info,
         }
+
+    def _hide_guide(self) -> None:
+        try:
+            if self.st.desktop.hide_guide_highlight:
+                self.st.desktop.hide_guide_highlight()
+        except Exception:
+            pass
+
+    def _show_guide(self, x: int, y: int, w: int, h: int, label: str) -> None:
+        try:
+            if self.st.desktop.show_guide_highlight:
+                self.st.desktop.show_guide_highlight(int(x), int(y), max(28, int(w)), max(28, int(h)), str(label))
+        except Exception:
+            pass
 
     async def start_task(self, goal: str) -> Dict[str, Any]:
         cfg = self.st.config_mgr.config.device_control
@@ -173,13 +317,31 @@ class ComputerControlService:
         if self._running:
             raise RuntimeError("目前已有正在執行的電腦操控任務，請先停止後再開始新任務。")
 
+        # 0.1s Local Instant Command Router (zero LLM call, zero tokens) when not in Guide-only mode
+        if cfg.instant_shortcuts and cfg.control_mode != "guide":
+            instant = await asyncio.to_thread(try_instant_command, clean_goal, False)
+            if instant is not None:
+                msg, tag = instant
+                self._goal = clean_goal
+                self._step_count = 1
+                self._last_message = msg
+                self.st.memory_mgr.add_message("assistant", msg, emotion="happy")
+                await self._broadcast_state("done", msg, emotion="happy")
+                st = self.get_status()
+                st["instant_handled"] = tag
+                return st
+
         self._loop = asyncio.get_running_loop()
         self._stop_requested = False
         self._stop_reason = ""
         self._running = True
         self._goal = clean_goal
         self._step_count = 0
-        self._last_message = "正在觀察桌面並規劃第一步..."
+        self._last_message = (
+            "正在觀察螢幕並為你標示引導位置..."
+            if cfg.control_mode == "guide"
+            else "正在觀察桌面並規劃第一步..."
+        )
         self._pending_confirm_id = None
         self._pending_confirm_info = None
 
@@ -191,6 +353,7 @@ class ComputerControlService:
         self._stop_requested = True
         self._stop_reason = reason
         release_all_modifiers()
+        self._hide_guide()
         if self._confirm_event is not None:
             self._confirm_approved = False
             self._confirm_event.set()
@@ -221,6 +384,7 @@ class ComputerControlService:
         logger.warning("Computer control emergency stop triggered: %s", reason)
         self._stop_requested = True
         self._stop_reason = reason
+        self._hide_guide()
         if self._loop and self._loop.is_running():
             asyncio.run_coroutine_threadsafe(self.stop_task(reason), self._loop)
 
@@ -235,11 +399,7 @@ class ComputerControlService:
             },
         )
 
-    async def _call_planner(
-        self,
-        user_prompt: str,
-        screenshot: Optional[ScreenshotPayload],
-    ) -> str:
+    async def _call_planner(self, user_prompt: str, screenshot: Optional[ScreenshotPayload]) -> str:
         cfg = self.st.config_mgr.config
         try:
             reply = await self.st.ai_service.chat(
@@ -251,7 +411,6 @@ class ComputerControlService:
             )
             return reply.text
         except AIServiceError as exc:
-            # Graceful automatic fallback for text-only / non-vision models
             if screenshot is not None:
                 logger.info("Vision call failed (%s), retrying step in UIA-tree-only text mode", exc)
                 reply = await self.st.ai_service.chat(
@@ -282,43 +441,79 @@ class ComputerControlService:
         self._confirm_event = None
         return self._confirm_approved and not self._stop_requested
 
+    async def _wait_for_guide_step_completion(self, before_sig: Optional[bytes], all_screens: bool) -> None:
+        """In Guide Mode, keeps the glowing overlay visible until user interacts and screen changes (or 8s timeout)."""
+        deadline = time.monotonic() + 8.0
+        while not self._stop_requested and time.monotonic() < deadline:
+            await asyncio.sleep(0.55)
+            if before_sig is None:
+                continue
+            try:
+                probe = await asyncio.to_thread(capture_desktop_screenshot, 640, 60, all_screens, None)
+                sig = compute_thumbnail_signature(probe.jpeg_bytes)
+                if compute_signature_diff(before_sig, sig) >= 0.025:
+                    return
+            except Exception:
+                return
+
     async def _run_loop(self, goal: str) -> None:
         history_lines: List[str] = []
         consecutive_errors = 0
-        self._kill_monitor = EmergencyStopMonitor(self._on_emergency_stop)
+        init_mode = self.st.config_mgr.config.device_control.control_mode
+        # In background & guide modes, let the user freely move their mouse — only Esc stops!
+        watch_mouse = init_mode == "auto"
+        self._kill_monitor = EmergencyStopMonitor(self._on_emergency_stop, watch_mouse_takeover=watch_mouse)
         self._kill_monitor.start()
 
         try:
-            # No artificial step cap: continues until done, ask_user, stop, or 5 consecutive hard errors
             while not self._stop_requested:
                 cfg = self.st.config_mgr.config
-                if not cfg.device_control.enabled:
+                ctrl_cfg = cfg.device_control
+                if not ctrl_cfg.enabled:
                     self._stop_requested = True
                     self._stop_reason = "電腦操控開關已關閉"
                     break
 
                 self._step_count += 1
-                title, elements, is_pwd_mgr = await asyncio.to_thread(inspect_foreground_uia_elements)
+                all_screens = bool(ctrl_cfg.multi_monitor)
+                title, elements, is_pwd_mgr = await asyncio.to_thread(
+                    inspect_foreground_uia_elements, 85, 7, all_screens
+                )
                 if is_pwd_mgr:
                     self._last_message = f"偵測到密碼管理器視窗「{title}」，為保護隱私已自動暫停，請您自行操作。"
                     await self._broadcast_state("ask_user", self._last_message, emotion="guard")
                     break
 
+                # Detect side-by-side visible password manager windows for automatic screenshot redaction
+                redact_rects = (
+                    await asyncio.to_thread(find_visible_password_manager_rects)
+                    if ctrl_cfg.redact_password_windows
+                    else []
+                )
+
                 shot: Optional[ScreenshotPayload] = None
-                if cfg.device_control.use_vision_in_control and cfg.vision.enabled:
+                if ctrl_cfg.use_vision_in_control and cfg.vision.enabled:
                     try:
                         shot = await asyncio.to_thread(
                             capture_desktop_screenshot,
                             min(1280, cfg.vision.max_width),
                             min(78, cfg.vision.jpeg_quality),
+                            all_screens,
+                            redact_rects,
                         )
                     except Exception as exc:
                         logger.debug("Control screenshot skipped: %s", exc)
 
-                uia_summary = format_uia_for_prompt(title, elements)
+                uia_summary = format_uia_for_prompt(
+                    title,
+                    elements,
+                    all_screens=all_screens,
+                    redacted_count=(shot.redacted_count if shot else len(redact_rects)),
+                )
                 recent_hist = "\n".join(history_lines[-12:]) if history_lines else "（尚未執行任何步驟）"
                 step_prompt = (
-                    f"【最終目標】\n{goal}\n\n"
+                    f"【最終目標】\n{goal}\n"
+                    f"【操控模式】{ctrl_cfg.control_mode}\n\n"
                     f"【第 {self._step_count} 步畫面狀態】\n{uia_summary}\n\n"
                     f"【近期執行紀錄】\n{recent_hist}\n\n"
                     "請回傳下一步單一 JSON 指令："
@@ -347,17 +542,18 @@ class ComputerControlService:
                 emotion = str(action_obj.get("emotion") or "confident").strip().lower()
 
                 if act == "done":
+                    self._hide_guide()
                     self._last_message = speak or "任務已經順利完成囉！"
                     self.st.memory_mgr.add_message("assistant", self._last_message, emotion=emotion or "happy")
                     await self._broadcast_state("done", self._last_message, emotion=emotion or "happy")
                     break
 
                 if act == "ask_user":
+                    self._hide_guide()
                     self._last_message = speak or "這一步需要你親自確認或輸入敏感資料，我先暫停交給你！"
                     await self._broadcast_state("ask_user", self._last_message, emotion=emotion or "curious")
                     break
 
-                # Resolve target element or coordinates
                 target_el: Optional[UIElementInfo] = None
                 el_id = action_obj.get("element_id")
                 if el_id is not None:
@@ -368,15 +564,27 @@ class ComputerControlService:
                         target_el = None
 
                 if target_el is not None and target_el.is_password:
+                    self._hide_guide()
                     self._last_message = "偵測到密碼欄位，為保護您的隱私，請由您自行輸入密碼。"
                     await self._broadcast_state("ask_user", self._last_message, emotion="guard")
                     break
 
-                # High-risk Safety Gate (default ON, user-toggleable in Settings)
+                # Guide Mode ("只指不點"): never touches mouse or keyboard — draws glowing PyQt6 highlight overlay!
+                if ctrl_cfg.control_mode == "guide":
+                    x, y, w, h = self._resolve_box(action_obj, target_el, all_screens)
+                    guide_label = f"第 {self._step_count} 步：{speak or act}"
+                    self._show_guide(x, y, w, h, guide_label)
+                    self._last_message = guide_label
+                    await self._broadcast_state("running", guide_label, emotion=emotion)
+                    before_sig = compute_thumbnail_signature(shot.jpeg_bytes) if shot else None
+                    await self._wait_for_guide_step_completion(before_sig, all_screens)
+                    history_lines.append(f"Step {self._step_count}: guide_highlight({x},{y} {w}x{h}) -> {speak or act}")
+                    continue
+
+                # High-risk Safety Gate (default ON, toggleable in Settings)
                 risk_reason = _assess_high_risk(action_obj, target_el, title)
-                if risk_reason and cfg.device_control.confirm_high_risk:
+                if risk_reason and ctrl_cfg.confirm_high_risk:
                     summary = speak or f"{act} ({target_el.name if target_el else action_obj.get('app') or action_obj.get('keys') or ''})"
-                    # Pause emergency hook while waiting on confirmation dialog inside our own UI
                     if self._kill_monitor:
                         self._kill_monitor.stop()
                     approved = await self._wait_high_risk_confirm(summary, risk_reason, action_obj)
@@ -384,7 +592,9 @@ class ComputerControlService:
                         self._last_message = "已依您的選擇取消高風險操作並停止任務。"
                         await self._broadcast_state("stopped", self._last_message, emotion="bow")
                         break
-                    self._kill_monitor = EmergencyStopMonitor(self._on_emergency_stop)
+                    self._kill_monitor = EmergencyStopMonitor(
+                        self._on_emergency_stop, watch_mouse_takeover=(ctrl_cfg.control_mode == "auto")
+                    )
                     self._kill_monitor.start()
 
                 if self._stop_requested:
@@ -393,21 +603,27 @@ class ComputerControlService:
                 self._last_message = speak or f"第 {self._step_count} 步：正在執行 {act}..."
                 await self._broadcast_state("running", self._last_message, emotion=emotion)
 
-                # Execute Win32 action on worker thread
                 try:
-                    desc = await asyncio.to_thread(self._execute_action, action_obj, target_el)
+                    desc = await asyncio.to_thread(
+                        self._execute_action,
+                        action_obj,
+                        target_el,
+                        ctrl_cfg.control_mode,
+                        all_screens,
+                    )
                     history_lines.append(f"Step {self._step_count}: {desc}")
                 except Exception as exc:
                     history_lines.append(f"Step {self._step_count}: 執行失敗 ({exc})")
                     logger.warning("Action execution error at step %d: %s", self._step_count, exc)
 
-                delay_s = max(0.15, cfg.device_control.action_delay_ms / 1000.0)
+                delay_s = max(0.15, ctrl_cfg.action_delay_ms / 1000.0)
                 await asyncio.sleep(delay_s)
 
         except asyncio.CancelledError:
             pass
         finally:
             release_all_modifiers()
+            self._hide_guide()
             if self._kill_monitor:
                 self._kill_monitor.stop()
                 self._kill_monitor = None
@@ -418,67 +634,144 @@ class ComputerControlService:
             if was_running and self._stop_requested:
                 await self._broadcast_state("stopped", f"已停止電腦操控：{self._stop_reason or '已中止'}", emotion="bow")
 
-    def _resolve_xy(self, action_obj: Dict[str, Any], target_el: Optional[UIElementInfo]) -> tuple[int, int]:
+    def _resolve_xy(self, action_obj: Dict[str, Any], target_el: Optional[UIElementInfo], all_screens: bool) -> Tuple[int, int]:
         if target_el is not None:
             return target_el.x, target_el.y
         x = action_obj.get("x")
         y = action_obj.get("y")
         if x is None or y is None:
             raise ValueError("缺少目標元件 element_id 或座標 (x, y)")
-        _, _, sw, sh = get_screen_bounds()
-        xi = max(0, min(sw - 1, int(round(float(x)))))
-        yi = max(0, min(sh - 1, int(round(float(y)))))
+        vl, vt, vw, vh = get_virtual_screen_bounds() if all_screens else get_screen_bounds()
+        xi = max(vl, min(vl + vw - 1, int(round(float(x)))))
+        yi = max(vt, min(vt + vh - 1, int(round(float(y)))))
         return xi, yi
 
-    def _execute_action(self, action_obj: Dict[str, Any], target_el: Optional[UIElementInfo]) -> str:
+    def _resolve_box(
+        self, action_obj: Dict[str, Any], target_el: Optional[UIElementInfo], all_screens: bool
+    ) -> Tuple[int, int, int, int]:
+        if target_el is not None:
+            return (
+                target_el.x - target_el.width // 2,
+                target_el.y - target_el.height // 2,
+                max(36, target_el.width),
+                max(32, target_el.height),
+            )
+        try:
+            cx, cy = self._resolve_xy(action_obj, None, all_screens)
+            return (cx - 48, cy - 28, 96, 56)
+        except Exception:
+            vl, vt, vw, vh = get_screen_bounds()
+            return (vl + vw // 2 - 80, vt + vh // 2 - 36, 160, 72)
+
+    def _execute_action(
+        self,
+        action_obj: Dict[str, Any],
+        target_el: Optional[UIElementInfo],
+        control_mode: str,
+        all_screens: bool,
+    ) -> str:
         act = str(action_obj.get("action") or "").strip().lower()
+        bg_only = control_mode == "background"
+
         if act == "click":
-            x, y = self._resolve_xy(action_obj, target_el)
+            x, y = self._resolve_xy(action_obj, target_el, all_screens)
+            # Prefer zero-cursor-movement UIA background invoke first!
+            ok_bg, tag_bg = background_uia_invoke(x, y)
+            if ok_bg:
+                return f"bg_click({x},{y} via {tag_bg})"
+            if bg_only:
+                return f"bg_click_skipped({x},{y} reason={tag_bg})"
             mouse_click(x, y, button="left", clicks=1)
             return f"click({x},{y})"
+
         if act == "double_click":
-            x, y = self._resolve_xy(action_obj, target_el)
+            x, y = self._resolve_xy(action_obj, target_el, all_screens)
+            if bg_only:
+                ok_bg, tag_bg = background_uia_invoke(x, y)
+                return f"bg_double_click({x},{y} ok={ok_bg} {tag_bg})"
             mouse_click(x, y, button="left", clicks=2)
             return f"double_click({x},{y})"
+
         if act == "right_click":
-            x, y = self._resolve_xy(action_obj, target_el)
+            if bg_only:
+                return "bg_right_click_unsupported"
+            x, y = self._resolve_xy(action_obj, target_el, all_screens)
             mouse_click(x, y, button="right", clicks=1)
             return f"right_click({x},{y})"
+
         if act == "drag":
-            x1, y1 = self._resolve_xy(action_obj, target_el)
+            if bg_only:
+                return "bg_drag_unsupported"
+            x1, y1 = self._resolve_xy(action_obj, target_el, all_screens)
             x2 = int(round(float(action_obj.get("x2", x1))))
             y2 = int(round(float(action_obj.get("y2", y1))))
             mouse_drag(x1, y1, x2, y2)
             return f"drag({x1},{y1}->{x2},{y2})"
+
         if act == "scroll":
+            if bg_only:
+                return "bg_scroll_unsupported"
             delta = int(action_obj.get("delta", -3))
             x = int(round(float(action_obj["x"]))) if action_obj.get("x") is not None else (target_el.x if target_el else None)
             y = int(round(float(action_obj["y"]))) if action_obj.get("y") is not None else (target_el.y if target_el else None)
             mouse_scroll(delta, x, y)
             return f"scroll({delta})"
+
         if act == "type":
-            if target_el is not None or (action_obj.get("x") is not None and action_obj.get("y") is not None):
-                x, y = self._resolve_xy(action_obj, target_el)
-                mouse_click(x, y, button="left", clicks=1)
-                time.sleep(0.08)
             txt = str(action_obj.get("text") or "")
-            type_unicode_text(txt, stop_check=lambda: self._stop_requested)
-            return f"type({len(txt)} chars)"
+            has_pos = target_el is not None or (action_obj.get("x") is not None and action_obj.get("y") is not None)
+            if has_pos:
+                x, y = self._resolve_xy(action_obj, target_el, all_screens)
+                # Prefer background UIA ValuePattern.SetValue (zero cursor move + read-back verify!)
+                ok_bg, tag_bg = background_uia_set_value(x, y, txt)
+                if ok_bg:
+                    return f"bg_type({len(txt)} chars, {tag_bg})"
+                if bg_only:
+                    return f"bg_type_skipped({tag_bg})"
+                mouse_click(x, y, button="left", clicks=1)
+                time.sleep(0.09)
+            elif bg_only:
+                return "bg_type_needs_target"
+
+            # Foreground SendInput typing with strict focus-steal guard + post-typing UIA read-back verification!
+            fg_before = get_foreground_hwnd()
+            completed, reason = type_unicode_text(
+                txt,
+                stop_check=lambda: self._stop_requested,
+                expected_fg_hwnd=fg_before,
+            )
+            if not completed:
+                return f"type_aborted({reason})"
+            time.sleep(0.08)
+            readback = read_focused_uia_text()
+            if readback is not None:
+                delivered = (txt.strip() in readback) if txt.strip() else True
+                return f"type({len(txt)} chars, readback={'verified' if delivered else 'mismatch'})"
+            return f"type({len(txt)} chars, readback=n/a)"
+
         if act == "key":
+            if bg_only:
+                return "bg_key_unsupported"
             k = str(action_obj.get("text") or (action_obj.get("keys") or [""])[0])
             press_key(k)
             return f"key({k})"
+
         if act == "hotkey":
+            if bg_only:
+                return "bg_hotkey_unsupported"
             keys = [str(k) for k in (action_obj.get("keys") or [])]
             press_hotkey(keys)
             return f"hotkey({'+'.join(keys)})"
+
         if act == "open_app":
             app_name = str(action_obj.get("app") or action_obj.get("text") or "")
             opened = open_application(app_name)
             time.sleep(0.7)
             return f"open_app({opened})"
+
         if act == "wait":
             secs = max(0.2, min(5.0, float(action_obj.get("seconds", 1.0))))
             time.sleep(secs)
             return f"wait({secs}s)"
+
         raise ValueError(f"不支援的操作類型：{act}")

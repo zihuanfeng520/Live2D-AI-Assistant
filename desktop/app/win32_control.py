@@ -1,9 +1,12 @@
-"""Windows native computer control (Plan B):
+"""Windows native computer control (Route 2 Full Feature Suite):
 1. Pure-ctypes Win32 SendInput for mouse & keyboard (tagged with OUR_TAG in dwExtraInfo)
-2. Low-level WH_KEYBOARD_LL + WH_MOUSE_LL emergency stop monitor (double-Esc or real human takeover)
-3. Windows UI Automation (UIAutomationCore.dll via lightweight comtypes) to extract
-   interactive UI elements with accurate coordinates while strictly masking password fields
-   and password-manager windows.
+2. Low-level WH_KEYBOARD_LL + WH_MOUSE_LL emergency stop monitor (Esc or real human takeover)
+3. Windows UI Automation (UIAutomationCore.dll via lightweight comtypes):
+   - Foreground interactive element tree across multi-monitor virtual desktop
+   - Background zero-cursor-movement invocation (InvokePattern / TogglePattern / SelectionItemPattern / ValuePattern.SetValue)
+   - Foreground focus guard during typing + post-typing UIA read-back verification
+4. Side-by-side visible password-manager window detection via EnumWindows (for screenshot black-out redaction)
+5. Multi-monitor enumeration via EnumDisplayMonitors
 """
 from __future__ import annotations
 
@@ -61,12 +64,18 @@ WM_MOUSEMOVE = 0x0200
 WM_LBUTTONDOWN = 0x0201
 WM_RBUTTONDOWN = 0x0204
 WM_MBUTTONDOWN = 0x0207
-WM_MOUSEWHEEL = 0x020A
+
+# Windows UI Automation Control Pattern IDs
+UIA_INVOKE_PATTERN_ID = 10000
+UIA_VALUE_PATTERN_ID = 10002
+UIA_SELECTION_ITEM_PATTERN_ID = 10010
+UIA_TEXT_PATTERN_ID = 10014
+UIA_TOGGLE_PATTERN_ID = 10015
 
 ULONG_PTR = ctypes.c_size_t
 LRESULT = ctypes.c_ssize_t
 
-# Known password manager process/window hints that must never be inspected or clicked
+# Known password manager process/window hints that must be redacted and never clicked
 PASSWORD_MANAGER_HINTS = (
     "1password",
     "bitwarden",
@@ -79,9 +88,11 @@ PASSWORD_MANAGER_HINTS = (
     "credential manager",
     "認證管理員",
     "凭据管理器",
+    "密碼管理",
+    "密码管理",
 )
 
-# Common app aliases for open_app
+# Common app aliases for open_app and Instant Router
 APP_ALIASES: Dict[str, str] = {
     "notepad": "notepad.exe",
     "記事本": "notepad.exe",
@@ -97,14 +108,22 @@ APP_ALIASES: Dict[str, str] = {
     "explorer": "explorer.exe",
     "檔案總管": "explorer.exe",
     "文件资源管理器": "explorer.exe",
+    "資料夾": "explorer.exe",
     "edge": "msedge",
     "chrome": "chrome",
+    "瀏覽器": "msedge",
+    "浏览器": "msedge",
     "settings": "ms-settings:",
+    "系統設定": "ms-settings:",
+    "系统设置": "ms-settings:",
     "設定": "ms-settings:",
     "设置": "ms-settings:",
     "taskmgr": "taskmgr.exe",
     "工作管理員": "taskmgr.exe",
     "任务管理器": "taskmgr.exe",
+    "snippingtool": "snippingtool.exe",
+    "剪取工具": "snippingtool.exe",
+    "截图工具": "snippingtool.exe",
 }
 
 VK_MAP: Dict[str, int] = {
@@ -154,6 +173,7 @@ VK_MAP: Dict[str, int] = {
     "volume_up": 0xAF,
     "media_next": 0xB0,
     "media_prev": 0xB1,
+    "media_stop": 0xB2,
     "media_play_pause": 0xB3,
     ";": 0xBA,
     "=": 0xBB,
@@ -179,7 +199,6 @@ EXTENDED_VKS = {
     0x2D, 0x2E, 0x5B, 0x5C, 0x5D, 0xA3, 0xA5,
 }
 
-# Interactive UIA control types worth surfacing to the AI
 UIA_INTERACTIVE_CONTROL_TYPES = {
     50000: "Button",
     50002: "CheckBox",
@@ -198,11 +217,11 @@ UIA_INTERACTIVE_CONTROL_TYPES = {
     50020: "Text",
     50021: "ToolBar",
     50024: "TreeItem",
+    50029: "DataItem",
     50030: "Document",
     50031: "SplitButton",
     50032: "Window",
     50033: "Pane",
-    50029: "DataItem",
 }
 
 
@@ -264,7 +283,20 @@ class MSLLHOOKSTRUCT(ctypes.Structure):
     ]
 
 
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+    ]
+
+
 HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+ENUMWINDOWSPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+MONITORENUMPROC = ctypes.WINFUNCTYPE(
+    wintypes.BOOL, wintypes.HMONITOR, wintypes.HDC, ctypes.POINTER(wintypes.RECT), wintypes.LPARAM
+)
 
 
 def _init_user32():
@@ -283,6 +315,16 @@ def _init_user32():
     u32.GetWindowTextW.restype = ctypes.c_int
     u32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
     u32.GetWindowRect.restype = wintypes.BOOL
+    u32.IsWindowVisible.argtypes = [wintypes.HWND]
+    u32.IsWindowVisible.restype = wintypes.BOOL
+    u32.IsIconic.argtypes = [wintypes.HWND]
+    u32.IsIconic.restype = wintypes.BOOL
+    u32.EnumWindows.argtypes = [ENUMWINDOWSPROC, wintypes.LPARAM]
+    u32.EnumWindows.restype = wintypes.BOOL
+    u32.EnumDisplayMonitors.argtypes = [wintypes.HDC, ctypes.POINTER(wintypes.RECT), MONITORENUMPROC, wintypes.LPARAM]
+    u32.EnumDisplayMonitors.restype = wintypes.BOOL
+    u32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)]
+    u32.GetMonitorInfoW.restype = wintypes.BOOL
     u32.WindowFromPoint.argtypes = [wintypes.POINT]
     u32.WindowFromPoint.restype = wintypes.HWND
     u32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
@@ -325,15 +367,16 @@ class UIElementInfo:
 
 
 def get_screen_bounds() -> Tuple[int, int, int, int]:
-    """Returns (left, top, width, height) of the primary/virtual screen."""
+    """Returns (left, top, width, height) of the primary monitor."""
     if _U32 is None:
         return (0, 0, 1920, 1080)
-    w = _U32.GetSystemMetrics(0)  # SM_CXSCREEN
-    h = _U32.GetSystemMetrics(1)  # SM_CYSCREEN
+    w = _U32.GetSystemMetrics(0)
+    h = _U32.GetSystemMetrics(1)
     return (0, 0, max(1, w), max(1, h))
 
 
 def get_virtual_screen_bounds() -> Tuple[int, int, int, int]:
+    """Returns (left, top, width, height) spanning all attached monitors (supports negative coordinates)."""
     if _U32 is None:
         return (0, 0, 1920, 1080)
     left = _U32.GetSystemMetrics(SM_XVIRTUALSCREEN)
@@ -343,11 +386,39 @@ def get_virtual_screen_bounds() -> Tuple[int, int, int, int]:
     return (left, top, width, height)
 
 
-def get_foreground_window_title() -> str:
+def list_monitors() -> List[Dict[str, int | bool]]:
+    """Enumerates all attached displays via Win32 EnumDisplayMonitors."""
     if _U32 is None:
-        return ""
-    hwnd = _U32.GetForegroundWindow()
-    if not hwnd:
+        return [{"index": 1, "left": 0, "top": 0, "width": 1920, "height": 1080, "primary": True}]
+    monitors: List[Dict[str, int | bool]] = []
+
+    def _cb(hmon, _hdc, _lprect, _lparam) -> bool:
+        mi = MONITORINFO()
+        mi.cbSize = ctypes.sizeof(MONITORINFO)
+        if _U32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+            r = mi.rcMonitor
+            monitors.append({
+                "index": len(monitors) + 1,
+                "left": int(r.left),
+                "top": int(r.top),
+                "width": int(r.right - r.left),
+                "height": int(r.bottom - r.top),
+                "primary": bool(mi.dwFlags & 1),
+            })
+        return True
+
+    _U32.EnumDisplayMonitors(None, None, MONITORENUMPROC(_cb), 0)
+    return monitors or [{"index": 1, "left": 0, "top": 0, "width": 1920, "height": 1080, "primary": True}]
+
+
+def get_foreground_hwnd() -> int:
+    if _U32 is None:
+        return 0
+    return int(_U32.GetForegroundWindow() or 0)
+
+
+def _get_window_title(hwnd: int) -> str:
+    if _U32 is None or not hwnd:
         return ""
     n = _U32.GetWindowTextLengthW(hwnd)
     if n <= 0:
@@ -357,9 +428,45 @@ def get_foreground_window_title() -> str:
     return buf.value.strip()
 
 
+def get_foreground_window_title() -> str:
+    return _get_window_title(get_foreground_hwnd())
+
+
 def is_password_manager_title(title: str) -> bool:
     low = (title or "").lower()
     return any(h in low for h in PASSWORD_MANAGER_HINTS)
+
+
+def find_visible_password_manager_rects() -> List[Tuple[int, int, int, int]]:
+    """
+    Scans ALL visible top-level windows via Win32 EnumWindows and returns (left, top, right, bottom)
+    rectangles of any side-by-side visible password manager windows so Vision screenshots can
+    paint opaque black redaction boxes over them even when they are NOT the active foreground window.
+    """
+    if _U32 is None:
+        return []
+    own_hwnd = get_assistant_hwnd()
+    rects: List[Tuple[int, int, int, int]] = []
+
+    def _cb(hwnd, _lparam) -> bool:
+        try:
+            if own_hwnd and int(hwnd) == int(own_hwnd):
+                return True
+            if not _U32.IsWindowVisible(hwnd) or _U32.IsIconic(hwnd):
+                return True
+            title = _get_window_title(hwnd)
+            if not title or not is_password_manager_title(title):
+                return True
+            rc = wintypes.RECT()
+            if _U32.GetWindowRect(hwnd, ctypes.byref(rc)):
+                if rc.right - rc.left >= 24 and rc.bottom - rc.top >= 24:
+                    rects.append((int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)))
+        except Exception:
+            pass
+        return True
+
+    _U32.EnumWindows(ENUMWINDOWSPROC(_cb), 0)
+    return rects
 
 
 def is_point_inside_assistant_window(x: int, y: int) -> bool:
@@ -467,15 +574,28 @@ def mouse_scroll(delta: int, x: Optional[int] = None, y: Optional[int] = None) -
     _send_inputs([_mouse_event(MOUSEEVENTF_WHEEL, data=notches * WHEEL_DELTA)])
 
 
-def type_unicode_text(text: str, stop_check: Optional[Callable[[], bool]] = None) -> None:
-    """Types arbitrary Unicode text (including Chinese/Japanese/English/symbols) via SendInput with 15ms pacing."""
+def type_unicode_text(
+    text: str,
+    stop_check: Optional[Callable[[], bool]] = None,
+    expected_fg_hwnd: int = 0,
+) -> Tuple[bool, str]:
+    """
+    Types arbitrary Unicode text via SendInput with 15ms pacing.
+    Focus-steal guard: before every character, verifies foreground HWND still matches expected_fg_hwnd
+    (if provided) so sudden popups/notifications never receive typed text!
+    Returns (completed_ok, reason).
+    """
     if not text:
-        return
-    # Encode as UTF-16LE pairs so BMP & supplementary plane chars work reliably on Windows
+        return True, "empty"
     for ch in text:
         if stop_check and stop_check():
             release_all_modifiers()
-            return
+            return False, "stopped"
+        if expected_fg_hwnd:
+            cur_fg = get_foreground_hwnd()
+            if cur_fg and cur_fg != expected_fg_hwnd:
+                release_all_modifiers()
+                return False, f"focus_changed({_get_window_title(cur_fg)})"
         if ch == "\n":
             press_key("enter")
             time.sleep(0.02)
@@ -492,9 +612,10 @@ def type_unicode_text(text: str, stop_check: Optional[Callable[[], bool]] = None
                 _key_event(vk=0, scan=unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
             ])
         time.sleep(0.015)
+    return True, "ok"
 
 
-def press_key(key_name: str) -> None:
+def press_key(key_name: str, repeat: int = 1) -> None:
     k = (key_name or "").strip().lower()
     vk = VK_MAP.get(k)
     if vk is None:
@@ -503,10 +624,13 @@ def press_key(key_name: str) -> None:
             return
         raise ValueError(f"不支援的按鍵名稱：{key_name}")
     ext = KEYEVENTF_EXTENDEDKEY if vk in EXTENDED_VKS else 0
-    _send_inputs([
-        _key_event(vk=vk, flags=ext),
-        _key_event(vk=vk, flags=ext | KEYEVENTF_KEYUP),
-    ])
+    for _ in range(max(1, min(15, repeat))):
+        _send_inputs([
+            _key_event(vk=vk, flags=ext),
+            _key_event(vk=vk, flags=ext | KEYEVENTF_KEYUP),
+        ])
+        if repeat > 1:
+            time.sleep(0.03)
 
 
 def press_hotkey(keys: List[str]) -> None:
@@ -545,33 +669,30 @@ def open_application(app_name: str) -> str:
         os.startfile(resolved)  # type: ignore[attr-defined]
         return resolved
     except OSError:
-        # Fallback: try launching via Start Menu / PATH without shell=True injection
         subprocess.Popen(["cmd", "/c", "start", "", resolved], creationflags=0x08000000)
         return resolved
 
 
 # ---------------------------------------------------------------------------
-# Low-level Emergency Stop Monitor (Double-Esc OR Real Human Mouse/Key Takeover)
+# Low-level Emergency Stop Monitor (Esc OR Real Human Mouse/Key Takeover)
 # ---------------------------------------------------------------------------
 class EmergencyStopMonitor:
     """Listens passively via WH_KEYBOARD_LL & WH_MOUSE_LL on a background thread.
     Ignores events tagged with OUR_TAG; triggers callback on:
-      - Double Esc within 1.2s
-      - Real human mouse click or >= 32px mouse movement
-      - Real human key press
+      - Esc press (always active, including in background/guide mode)
+      - When watch_mouse_takeover=True: real human mouse click, >=36px mouse move, or key press
     """
 
-    def __init__(self, on_trigger: Callable[[str], None]) -> None:
+    def __init__(self, on_trigger: Callable[[str], None], watch_mouse_takeover: bool = True) -> None:
         self._on_trigger = on_trigger
+        self._watch_mouse_takeover = watch_mouse_takeover
         self._thread: Optional[threading.Thread] = None
         self._thread_id: int = 0
         self._stop_evt = threading.Event()
         self._triggered = False
-        self._last_esc_ts = 0.0
         self._anchor_pt: Optional[Tuple[int, int]] = None
         self._kb_hook = None
         self._ms_hook = None
-        # Keep strong refs to ctypes callbacks so GC never collects them while hooked
         self._kb_cb = None
         self._ms_cb = None
 
@@ -617,19 +738,13 @@ class EmergencyStopMonitor:
                 info = ctypes.cast(l_param, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
                 if info.dwExtraInfo != OUR_TAG and w_param in (WM_KEYDOWN, WM_SYSKEYDOWN):
                     if info.vkCode == 0x1B:  # VK_ESCAPE
-                        now = time.monotonic()
-                        if now - self._last_esc_ts <= 1.2:
-                            self._fire("使用者連按兩下 Esc 緊急停止")
-                        else:
-                            self._last_esc_ts = now
-                            # Single Esc also interrupts cleanly during active control
-                            self._fire("使用者按下 Esc 緊急停止")
-                    else:
+                        self._fire("使用者按下 Esc 緊急停止")
+                    elif self._watch_mouse_takeover:
                         self._fire("偵測到真人鍵盤輸入，已交還控制權")
             return _U32.CallNextHookEx(self._kb_hook, n_code, w_param, l_param)
 
         def _ms_proc(n_code: int, w_param: int, l_param: int) -> int:
-            if n_code >= 0 and not self._triggered:
+            if n_code >= 0 and not self._triggered and self._watch_mouse_takeover:
                 info = ctypes.cast(l_param, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
                 if info.dwExtraInfo != OUR_TAG:
                     if w_param in (WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN):
@@ -639,9 +754,7 @@ class EmergencyStopMonitor:
                         if self._anchor_pt is None:
                             self._anchor_pt = (x, y)
                         else:
-                            dx = abs(x - self._anchor_pt[0])
-                            dy = abs(y - self._anchor_pt[1])
-                            if dx + dy >= 36:
+                            if abs(x - self._anchor_pt[0]) + abs(y - self._anchor_pt[1]) >= 36:
                                 self._fire("偵測到真人移動滑鼠，已交還控制權")
             return _U32.CallNextHookEx(self._ms_hook, n_code, w_param, l_param)
 
@@ -649,7 +762,8 @@ class EmergencyStopMonitor:
         self._ms_cb = HOOKPROC(_ms_proc)
         hmod = _K32.GetModuleHandleW(None)
         self._kb_hook = _U32.SetWindowsHookExW(WH_KEYBOARD_LL, self._kb_cb, hmod, 0)
-        self._ms_hook = _U32.SetWindowsHookExW(WH_MOUSE_LL, self._ms_cb, hmod, 0)
+        if self._watch_mouse_takeover:
+            self._ms_hook = _U32.SetWindowsHookExW(WH_MOUSE_LL, self._ms_cb, hmod, 0)
         try:
             msg = wintypes.MSG()
             while not self._stop_evt.is_set():
@@ -666,7 +780,7 @@ class EmergencyStopMonitor:
 
 
 # ---------------------------------------------------------------------------
-# Windows UI Automation (Plan B) via lightweight comtypes -> UIAutomationCore.dll
+# Windows UI Automation (UIAutomationCore.dll via lightweight comtypes)
 # ---------------------------------------------------------------------------
 _UIA_LOCK = threading.Lock()
 _UIA_READY = False
@@ -693,15 +807,19 @@ def _ensure_uia_module():
             comtypes.client.gen_dir = str(gen_dir)
             _UIA_MOD = comtypes.client.GetModule("UIAutomationCore.dll")
         except Exception as exc:
-            logger.warning("UIAutomationCore initialization unavailable (falling back to pure vision): %s", exc)
+            logger.warning("UIAutomationCore initialization unavailable: %s", exc)
             _UIA_MOD = None
         _UIA_READY = True
         return _UIA_MOD
 
 
-def inspect_foreground_uia_elements(max_elements: int = 85, max_depth: int = 7) -> Tuple[str, List[UIElementInfo], bool]:
+def inspect_foreground_uia_elements(
+    max_elements: int = 85,
+    max_depth: int = 7,
+    all_screens: bool = True,
+) -> Tuple[str, List[UIElementInfo], bool]:
     """
-    Walks the active foreground window's Windows UI Automation tree and returns:
+    Walks the active foreground window's Windows UI Automation tree across all monitors and returns:
       (window_title, interactive_elements, is_password_manager_blocked)
     Strictly masks any IsPassword control and skips Hanser's own window.
     """
@@ -728,7 +846,7 @@ def inspect_foreground_uia_elements(max_elements: int = 85, max_depth: int = 7) 
     comtypes.CoInitialize()
     try:
         uia = comtypes.client.CreateObject(
-            "{ff48dba4-60ef-4201-aa87-54103eef594e}",  # CUIAutomation
+            "{ff48dba4-60ef-4201-aa87-54103eef594e}",
             interface=uia_mod.IUIAutomation,
         )
         root = uia.ElementFromHandle(fg_hwnd) if fg_hwnd else uia.GetRootElement()
@@ -736,7 +854,10 @@ def inspect_foreground_uia_elements(max_elements: int = 85, max_depth: int = 7) 
             return (title, [], False)
 
         walker = uia.ControlViewWalker
-        _, _, scr_w, scr_h = get_screen_bounds()
+        v_left, v_top, v_w, v_h = get_virtual_screen_bounds() if all_screens else get_screen_bounds()
+        v_right = v_left + v_w
+        v_bottom = v_top + v_h
+
         stack: List[Tuple[object, int]] = [(root, 0)]
         seen = 0
         max_visits = 650
@@ -759,7 +880,6 @@ def inspect_foreground_uia_elements(max_elements: int = 85, max_depth: int = 7) 
 
                 raw_name = (node.CurrentName or "").strip()
                 if is_pwd:
-                    # Strictly mask password fields: never expose value, mark password so agent refuses clicking
                     if w >= 8 and h >= 8:
                         elements.append(
                             UIElementInfo(
@@ -780,8 +900,8 @@ def inspect_foreground_uia_elements(max_elements: int = 85, max_depth: int = 7) 
                     and ctrl_name not in ("Window", "Pane")
                     and w >= 6
                     and h >= 6
-                    and 0 <= cx <= scr_w
-                    and 0 <= cy <= scr_h
+                    and v_left <= cx <= v_right
+                    and v_top <= cy <= v_bottom
                     and (raw_name or ctrl_name in ("Edit", "ComboBox", "Document", "Button", "Slider"))
                 ):
                     label = raw_name[:72] if raw_name else f"({ctrl_name})"
@@ -822,13 +942,179 @@ def inspect_foreground_uia_elements(max_elements: int = 85, max_depth: int = 7) 
     return (title, elements, False)
 
 
-def format_uia_for_prompt(title: str, elements: List[UIElementInfo]) -> str:
-    _, _, w, h = get_screen_bounds()
-    lines = [f"目前前景視窗：{title or '(無標題)'} | 螢幕解析度：{w}x{h}"]
+def background_uia_invoke(x: int, y: int) -> Tuple[bool, str]:
+    """
+    Background zero-cursor-movement click using UIA InvokePattern / TogglePattern / SelectionItemPattern.
+    Never moves the user's mouse cursor! Strictly blocks password fields & assistant window.
+    """
+    if sys.platform != "win32" or _U32 is None:
+        return False, "not_windows"
+    if is_point_inside_assistant_window(x, y):
+        raise PermissionError("安全護欄已攔截：禁止操作助理自身視窗。")
+    uia_mod = _ensure_uia_module()
+    if uia_mod is None:
+        return False, "uia_unavailable"
+
+    import comtypes
+    import comtypes.client
+
+    comtypes.CoInitialize()
+    try:
+        uia = comtypes.client.CreateObject(
+            "{ff48dba4-60ef-4201-aa87-54103eef594e}",
+            interface=uia_mod.IUIAutomation,
+        )
+        pt = wintypes.POINT(int(x), int(y))
+        el = uia.ElementFromPoint(pt)
+        if not el:
+            return False, "no_element"
+        if bool(el.CurrentIsPassword):
+            raise PermissionError("安全護欄已攔截：禁止對密碼欄執行背景操作。")
+
+        # Try InvokePattern -> TogglePattern -> SelectionItemPattern
+        for pat_id, iface_name, action_fn, tag in (
+            (UIA_INVOKE_PATTERN_ID, "IUIAutomationInvokePattern", lambda p: p.Invoke(), "uia_invoke"),
+            (UIA_TOGGLE_PATTERN_ID, "IUIAutomationTogglePattern", lambda p: p.Toggle(), "uia_toggle"),
+            (UIA_SELECTION_ITEM_PATTERN_ID, "IUIAutomationSelectionItemPattern", lambda p: p.Select(), "uia_select"),
+        ):
+            try:
+                raw_pat = el.GetCurrentPattern(pat_id)
+                if raw_pat:
+                    iface = getattr(uia_mod, iface_name)
+                    pat = raw_pat.QueryInterface(iface)
+                    action_fn(pat)
+                    return True, tag
+            except Exception:
+                continue
+        return False, "no_background_pattern"
+    except PermissionError:
+        raise
+    except Exception as exc:
+        return False, f"uia_err:{exc}"
+    finally:
+        try:
+            comtypes.CoUninitialize()
+        except Exception:
+            pass
+
+
+def background_uia_set_value(x: int, y: int, text: str) -> Tuple[bool, str]:
+    """
+    Background zero-cursor-movement text input using UIA ValuePattern.SetValue + read-back verification.
+    Strictly refuses password fields & assistant window.
+    """
+    if sys.platform != "win32" or _U32 is None:
+        return False, "not_windows"
+    if is_point_inside_assistant_window(x, y):
+        raise PermissionError("安全護欄已攔截：禁止對助理自身視窗輸入。")
+    uia_mod = _ensure_uia_module()
+    if uia_mod is None:
+        return False, "uia_unavailable"
+
+    import comtypes
+    import comtypes.client
+
+    comtypes.CoInitialize()
+    try:
+        uia = comtypes.client.CreateObject(
+            "{ff48dba4-60ef-4201-aa87-54103eef594e}",
+            interface=uia_mod.IUIAutomation,
+        )
+        el = uia.ElementFromPoint(wintypes.POINT(int(x), int(y)))
+        if not el:
+            return False, "no_element"
+        if bool(el.CurrentIsPassword):
+            raise PermissionError("安全護欄已攔截：禁止讀取或寫入密碼欄。")
+
+        raw_pat = el.GetCurrentPattern(UIA_VALUE_PATTERN_ID)
+        if not raw_pat:
+            return False, "no_value_pattern"
+        vpat = raw_pat.QueryInterface(uia_mod.IUIAutomationValuePattern)
+        if bool(vpat.CurrentIsReadOnly):
+            return False, "readonly"
+        vpat.SetValue(str(text))
+        time.sleep(0.06)
+        readback = str(vpat.CurrentValue or "")
+        verified = (str(text) in readback) or (readback == str(text))
+        return True, ("uia_set_value_verified" if verified else "uia_set_value_unverified")
+    except PermissionError:
+        raise
+    except Exception as exc:
+        return False, f"uia_set_err:{exc}"
+    finally:
+        try:
+            comtypes.CoUninitialize()
+        except Exception:
+            pass
+
+
+def read_focused_uia_text() -> Optional[str]:
+    """
+    Reads the currently focused control's text via UIA ValuePattern or TextPattern for post-typing
+    read-back verification. Strictly returns None for password controls (IsPassword=True).
+    """
+    if sys.platform != "win32":
+        return None
+    uia_mod = _ensure_uia_module()
+    if uia_mod is None:
+        return None
+
+    import comtypes
+    import comtypes.client
+
+    comtypes.CoInitialize()
+    try:
+        uia = comtypes.client.CreateObject(
+            "{ff48dba4-60ef-4201-aa87-54103eef594e}",
+            interface=uia_mod.IUIAutomation,
+        )
+        el = uia.GetFocusedElement()
+        if not el or bool(el.CurrentIsPassword):
+            return None
+        try:
+            raw_v = el.GetCurrentPattern(UIA_VALUE_PATTERN_ID)
+            if raw_v:
+                vpat = raw_v.QueryInterface(uia_mod.IUIAutomationValuePattern)
+                val = vpat.CurrentValue
+                if val is not None:
+                    return str(val)
+        except Exception:
+            pass
+        try:
+            raw_t = el.GetCurrentPattern(UIA_TEXT_PATTERN_ID)
+            if raw_t:
+                tpat = raw_t.QueryInterface(uia_mod.IUIAutomationTextPattern)
+                rng = tpat.DocumentRange
+                if rng:
+                    return str(rng.GetText(512) or "")
+        except Exception:
+            pass
+        return None
+    except Exception:
+        return None
+    finally:
+        try:
+            comtypes.CoUninitialize()
+        except Exception:
+            pass
+
+
+def format_uia_for_prompt(
+    title: str,
+    elements: List[UIElementInfo],
+    all_screens: bool = True,
+    redacted_count: int = 0,
+) -> str:
+    vl, vt, vw, vh = get_virtual_screen_bounds() if all_screens else get_screen_bounds()
+    mons = list_monitors()
+    mon_desc = f"多螢幕虛擬桌面 ({vl},{vt}) {vw}x{vh}（共 {len(mons)} 台螢幕）" if (all_screens and len(mons) > 1) else f"螢幕解析度：{vw}x{vh}"
+    lines = [f"目前前景視窗：{title or '(無標題)'} | {mon_desc}"]
+    if redacted_count > 0:
+        lines.append(f"隱私保護：已自動於截圖上塗黑 {redacted_count} 個並排可見的密碼管理器視窗。")
     if not elements:
         lines.append("（未擷取到可互動 UIA 元件，請直接依截圖像素座標 (x, y) 操作）")
         return "\n".join(lines)
-    lines.append("可互動 UI 元件清單（優先使用 element_id，或精準 (x, y) 像素座標）：")
+    lines.append("可互動 UI 元件清單（優先使用 element_id，或精準 (x, y) 螢幕像素座標）：")
     for el in elements:
         if el.is_password:
             lines.append(f"  #{el.element_id} [PasswordField] [已遮罩密碼欄，嚴禁點擊或輸入]")

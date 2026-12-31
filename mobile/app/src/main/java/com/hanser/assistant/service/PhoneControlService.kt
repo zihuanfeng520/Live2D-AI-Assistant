@@ -107,6 +107,17 @@ class PhoneControlService(private val app: HanserMobileApp) {
         if (cleanGoal.isEmpty()) throw IllegalArgumentException("請告訴我你希望幫你操作什麼任務。")
         if (running) throw IllegalStateException("目前已有正在執行的手機操控任務，請先停止後再開始。")
 
+        // 0.1s Local Instant Command Router for Android (direct open App / Back / Home without LLM wait)
+        val instantMsg = tryInstantMobileCommand(cleanGoal)
+        if (instantMsg != null) {
+            goalText = cleanGoal
+            stepCount = 1
+            lastMessage = instantMsg
+            app.memoryStore.addMessage("assistant", instantMsg, emotion = "happy")
+            broadcastState("done", instantMsg, "happy")
+            return getStatus()
+        }
+
         stopRequested = false
         stopReason = ""
         running = true
@@ -148,6 +159,29 @@ class PhoneControlService(private val app: HanserMobileApp) {
         }
         confirmDeferred?.complete(approved)
         return mapOf("ok" to true, "approved" to approved)
+    }
+
+    private fun tryInstantMobileCommand(goal: String): String? {
+        val svc = HanserAccessibilityService.instance ?: return null
+        val low = goal.lowercase()
+        if (HIGH_RISK_KEYWORDS.any { low.contains(it) }) return null
+        if (listOf("然後", "然后", "並且", "并且", "接著", "接着", "再幫我", "再帮我").any { goal.contains(it) }) return null
+
+        if (Regex("^(?:幫我|帮我|請|请)?(?:回|返回)(?:主畫面|桌面|首頁|home)$").matches(low)) {
+            svc.performHomeAction()
+            return "已幫你回到手機主畫面！"
+        }
+        if (Regex("^(?:幫我|帮我|請|请)?(?:返回|上一頁|上一页|back)$").matches(low)) {
+            svc.performBackAction()
+            return "已幫你按下返回鍵！"
+        }
+        val mOpen = Regex("^(?:幫我|帮我|請|请)?(?:(?:打開|打开|開啟|开启|啟動|启动)\\s*|(?:open|launch)\\s+)(.+)$", RegexOption.IGNORE_CASE).find(goal)
+        if (mOpen != null) {
+            val target = mOpen.groupValues[1].trim().trimEnd('。', '！', '!', '？', '?')
+            val opened = svc.openAppByQuery(target)
+            if (opened != null) return "已幫你直接開啟「$opened」囉！（本機 0.1 秒直達，零 Token 消耗）"
+        }
+        return null
     }
 
     private fun broadcastState(phase: String, message: String, emotion: String = "confident") {

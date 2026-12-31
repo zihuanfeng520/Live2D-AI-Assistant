@@ -150,6 +150,8 @@ class DesktopBridgeHooks:
         self.minimize_window: Optional[Callable[[], None]] = None
         self.quit_app: Optional[Callable[[], None]] = None
         self.reload_hotkeys: Optional[Callable[[], None]] = None
+        self.show_guide_highlight: Optional[Callable[[int, int, int, int, str], None]] = None
+        self.hide_guide_highlight: Optional[Callable[[], None]] = None
 
 
 class WebSocketHub:
@@ -324,11 +326,15 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
 
     @app.get("/api/control/uia-preview")
     async def control_uia_preview() -> dict:
-        from app.win32_control import inspect_foreground_uia_elements
-        title, els, blocked = await asyncio.to_thread(inspect_foreground_uia_elements, 40, 6)
+        from app.win32_control import find_visible_password_manager_rects, inspect_foreground_uia_elements, list_monitors
+        all_screens = bool(st.config_mgr.config.device_control.multi_monitor)
+        title, els, blocked = await asyncio.to_thread(inspect_foreground_uia_elements, 40, 6, all_screens)
+        pwd_rects = await asyncio.to_thread(find_visible_password_manager_rects)
         return {
             "window_title": title,
             "password_manager_blocked": blocked,
+            "side_by_side_password_windows": len(pwd_rects),
+            "monitors": list_monitors(),
             "element_count": len(els),
             "elements": [
                 {

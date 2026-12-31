@@ -1725,20 +1725,46 @@ export class SettingsUI {
             "操控時附帶螢幕截圖（視覺＋UIA 雙重感知）",
             "支援所有雲端與本地 AI API；若目前選用的是純文字模型，會自動降級為純 UIA 元件樹模式繼續運作"
           )}
+          ${this._toggleRow(
+            "device_control.multi_monitor",
+            c.device_control?.multi_monitor !== false,
+            "跨多螢幕支援（副螢幕也能截圖與操控）",
+            "改用全虛擬桌面擷取並自動對應副螢幕負座標，雙螢幕／多螢幕環境皆可操作"
+          )}
+          ${this._toggleRow(
+            "device_control.instant_shortcuts",
+            c.device_control?.instant_shortcuts !== false,
+            "常用指令 0.1 秒本地直達（免等 AI、零 Token）",
+            "開記事本／計算機／網頁搜尋、調大調小音量、靜音、播放暫停與切歌由本機 0.1 秒直接完成"
+          )}
+          ${this._toggleRow(
+            "device_control.redact_password_windows",
+            c.device_control?.redact_password_windows !== false,
+            "並排密碼管理器截圖自動塗黑（隱私防護）",
+            "掃描所有可見視窗，送給 AI 前自動於截圖上將 Bitwarden / 1Password / KeePass 等並排視窗塗黑遮蔽"
+          )}
+        </div>
+        <div class="field">
+          <label>操控運作模式（可選背景不搶滑鼠或只指不點引導）</label>
+          ${this._customSelect("device_control.control_mode", c.device_control?.control_mode || "auto", [
+            { value: "auto", label: "智慧混合（優先 UIA 背景免搶滑鼠，不支援時自動切換前台鍵鼠）" },
+            { value: "background", label: "純背景操控（僅 UIA Invoke/SetValue，絕不移動你的滑鼠游標）" },
+            { value: "guide", label: "只指不點引導模式（僅在螢幕畫發光框指給你自己點，絕不碰鍵鼠）" },
+          ])}
         </div>
         <div class="field">
           <label>每步操作緩衝間隔 (<span id="lbl-ctrl-delay">${c.device_control?.action_delay_ms ?? 600}</span> ms)</label>
           <input type="range" min="150" max="3000" step="50" value="${c.device_control?.action_delay_ms ?? 600}" data-bind-int="device_control.action_delay_ms" data-label="lbl-ctrl-delay" />
         </div>
         <div class="resource-desc">
-          安全保護：自動遮罩密碼欄與密碼管理器視窗、嚴禁點擊助理自身視窗；不設單次任務步數上限，任務完成或隨時按 <code>Esc</code>／移動滑鼠即立刻中止並釋放按鍵。
+          安全與精準保護：打字前即時檢查前景焦點防通知搶焦、打完自動 UIA 回讀驗證；密碼欄與並排密碼管理器強制保護、嚴禁點擊助理自身視窗；不設單次任務步數上限，隨時按 <code>Esc</code> 即可急停。
         </div>
       </div>
 
       <div class="section-card">
         <h4>
           <span class="icon-heading">${icon("download", 15)}版本檢查與更新</span>
-          <span class="pill-badge accent">目前版本 v${_esc(this.app.appVersion || "2.6.0")}</span>
+          <span class="pill-badge accent">目前版本 v${_esc(this.app.appVersion || "2.7.0")}</span>
         </h4>
         <div class="toggle-list">
           ${this._toggleRow(

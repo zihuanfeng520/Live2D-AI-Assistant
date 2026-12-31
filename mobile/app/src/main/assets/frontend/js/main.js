@@ -151,7 +151,7 @@ class HanserApp {
       this.recentMessages = data.recent_messages || [];
       this.secrets = data.secrets || {};
       this.isDesktopApp = false;
-      this.appVersion = String(data.app_version || "2.6.0").replace(/^v/i, "").split("-")[0];
+      this.appVersion = String(data.app_version || "2.7.0").replace(/^v/i, "").split("-")[0];
       this._pendingUpdateInfo = null;
       this.accessibilityEnabled = Boolean(data.control_status?.accessibility_enabled);
       this.overlayRunning = Boolean(data.overlay_running);

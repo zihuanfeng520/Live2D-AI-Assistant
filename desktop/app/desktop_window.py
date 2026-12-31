@@ -9,10 +9,10 @@ import webbrowser
 from typing import List, Optional
 
 from PyQt6.QtCore import QAbstractNativeEventFilter, QEvent, QObject, QRect, Qt, QTimer, QUrl, pyqtSignal
-from PyQt6.QtGui import QAction, QColor, QCursor, QIcon, QPainter, QPixmap
+from PyQt6.QtGui import QAction, QColor, QCursor, QFont, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
 from PyQt6.QtWebEngineWidgets import QWebEngineView
-from PyQt6.QtWidgets import QApplication, QMainWindow, QMenu, QSystemTrayIcon
+from PyQt6.QtWidgets import QApplication, QMainWindow, QMenu, QSystemTrayIcon, QWidget
 
 from app.paths import get_webcache_dir
 from app.server import AppState
@@ -109,6 +109,101 @@ class ThreadBridge(QObject):
     minimize_sig = pyqtSignal()
     quit_sig = pyqtSignal()
     reload_hotkeys_sig = pyqtSignal()
+    show_guide_sig = pyqtSignal(int, int, int, int, str)
+    hide_guide_sig = pyqtSignal()
+
+
+class ControlGuideOverlay(QWidget):
+    """
+    Transparent, always-on-top, 100% click-through PyQt6 highlight overlay for Guide Mode ("只指不點").
+    Draws a pulsing Apple rose-red glow ring + frosted instruction pill at any multi-monitor screen rect
+    without ever moving the user's mouse cursor or stealing keyboard focus.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(None)
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.WindowTransparentForInput
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._target_rect = QRect(0, 0, 80, 40)
+        self._label = ""
+        self._pulse_phase = 0
+        self._pulse_timer = QTimer(self)
+        self._pulse_timer.setInterval(40)
+        self._pulse_timer.timeout.connect(self._tick_pulse)
+
+    def show_target(self, x: int, y: int, w: int, h: int, label: str) -> None:
+        pad = 96
+        box_x = x - pad
+        box_y = y - pad
+        box_w = max(w + pad * 2, 340)
+        box_h = max(h + pad * 2, 160)
+        self._target_rect = QRect(x - box_x, y - box_y, max(28, w), max(28, h))
+        self._label = (label or "").strip()[:72]
+        self.setGeometry(box_x, box_y, box_w, box_h)
+        self.show()
+        hwnd = int(self.winId())
+        if hwnd:
+            set_window_click_through(hwnd, True)
+            set_window_topmost(hwnd, True)
+        if not self._pulse_timer.isActive():
+            self._pulse_timer.start()
+        self.update()
+
+    def hide_target(self) -> None:
+        self._pulse_timer.stop()
+        self.hide()
+
+    def _tick_pulse(self) -> None:
+        self._pulse_phase = (self._pulse_phase + 1) % 40
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        import math
+
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pulse = 0.5 + 0.5 * math.sin((self._pulse_phase / 40.0) * math.tau)
+        tr = self._target_rect
+
+        # Outer pulsing glow ring
+        expand = int(4 + pulse * 7)
+        outer = tr.adjusted(-expand, -expand, expand, expand)
+        glow_alpha = int(70 + pulse * 95)
+        p.setBrush(QColor(255, 55, 95, int(22 + pulse * 20)))
+        p.setPen(QPen(QColor(255, 79, 121, glow_alpha), 3.0))
+        p.drawRoundedRect(outer, 14, 14)
+
+        # Inner crisp target highlight border
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor(255, 55, 95, 240), 2.5))
+        p.drawRoundedRect(tr.adjusted(-2, -2, 2, 2), 10, 10)
+
+        # Frosted dark instruction pill above (or below) the highlighted target
+        if self._label:
+            font = QFont("Microsoft JhengHei UI", 10, QFont.Weight.DemiBold)
+            p.setFont(font)
+            fm = p.fontMetrics()
+            tw = min(self.width() - 20, fm.horizontalAdvance(self._label) + 28)
+            th = 32
+            px = max(8, min(self.width() - tw - 8, tr.center().x() - tw // 2))
+            py = tr.top() - th - 14
+            if py < 6:
+                py = min(self.height() - th - 6, tr.bottom() + 14)
+            pill = QRect(px, py, tw, th)
+            p.setBrush(QColor(22, 22, 26, 232))
+            p.setPen(QPen(QColor(255, 79, 121, 210), 1.4))
+            p.drawRoundedRect(pill, 16, 16)
+            p.setPen(QColor(255, 255, 255, 245))
+            p.drawText(pill, Qt.AlignmentFlag.AlignCenter, self._label)
+        p.end()
 
 
 def _create_tray_icon() -> QIcon:
@@ -225,6 +320,9 @@ class HanserDesktopWindow(QMainWindow):
         self.bridge.minimize_sig.connect(self.showMinimized)
         self.bridge.quit_sig.connect(self.close_completely)
         self.bridge.reload_hotkeys_sig.connect(self._register_hotkeys)
+        self._guide_overlay = ControlGuideOverlay()
+        self.bridge.show_guide_sig.connect(self._guide_overlay.show_target)
+        self.bridge.hide_guide_sig.connect(self._guide_overlay.hide_target)
 
         # Register hooks on FastAPI state
         self.state.desktop.is_desktop_app = True
@@ -240,6 +338,10 @@ class HanserDesktopWindow(QMainWindow):
         self.state.desktop.minimize_window = lambda: self.bridge.minimize_sig.emit()
         self.state.desktop.quit_app = lambda: self.bridge.quit_sig.emit()
         self.state.desktop.reload_hotkeys = lambda: self.bridge.reload_hotkeys_sig.emit()
+        self.state.desktop.show_guide_highlight = (
+            lambda x, y, w, h, label: self.bridge.show_guide_sig.emit(int(x), int(y), int(w), int(h), str(label))
+        )
+        self.state.desktop.hide_guide_highlight = lambda: self.bridge.hide_guide_sig.emit()
 
         # 60Hz global cursor tracker for Ghost Cutout + selective Bongo-Cat click-through + Ctrl-touch
         self._cursor_timer = QTimer(self)
@@ -617,6 +719,10 @@ class HanserDesktopWindow(QMainWindow):
         self.state.desktop.minimize_window = None
         self.state.desktop.quit_app = None
         self.state.desktop.reload_hotkeys = None
+        self.state.desktop.show_guide_highlight = None
+        self.state.desktop.hide_guide_highlight = None
+        if hasattr(self, "_guide_overlay"):
+            self._guide_overlay.hide_target()
 
     def close_completely(self) -> None:
         self._detach_hooks()
