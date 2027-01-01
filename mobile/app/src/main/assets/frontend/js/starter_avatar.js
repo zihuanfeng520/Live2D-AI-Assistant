@@ -582,7 +582,7 @@ export class StarterAvatar {
     this._danceRoutineQueue = { queue: seq, onComplete };
     const next = seq.shift();
     this.emotion = next;
-    this.playMotion(next, { loop: false, fadeSeconds: 0.32 });
+    this.playMotion(next, { loop: false, fadeSeconds: 0.7 });
     return true;
   }
 
@@ -593,7 +593,7 @@ export class StarterAvatar {
     const resetEmotion = options.resetEmotion !== undefined ? Boolean(options.resetEmotion) : !loop;
     this.playMotion(next, {
       loop,
-      fadeSeconds: next === "neutral" ? 0.45 : 0.32,
+      fadeSeconds: next === "neutral" ? 1.1 : 0.8,
       onComplete: options.onComplete || null,
       resetEmotion,
     });
@@ -611,7 +611,7 @@ export class StarterAvatar {
       this._danceRoutineQueue = null;
       this._customDanceClip = null;
       this.emotion = "neutral";
-      this.playMotion("idle", { loop: true, fadeSeconds: 0.45 });
+      this.playMotion("idle", { loop: true, fadeSeconds: 1.1 });
     }
   }
 
@@ -842,22 +842,22 @@ export class StarterAvatar {
       const clip = this._activeClip;
       clip.time += dt;
       const dur = Math.max(0.2, clip.def.duration || 2.0);
-      if (clip.time >= dur) {
-        if (clip.loop) {
-          clip.time = clip.time % dur;
-        } else {
+      const period = dur * 2;
+      if (clip.loop && clip.time >= period) clip.time = clip.time % period;
+      if (!clip.loop && clip.time >= dur) {
+        {
           // Chained dance routine or one-shot emotion finished -> blend cleanly back to idle
           if (this._danceRoutineQueue && this._danceRoutineQueue.queue.length > 0) {
             const nextId = this._danceRoutineQueue.queue.shift();
             this.emotion = nextId;
-            this.playMotion(nextId, { loop: false, fadeSeconds: 0.32 });
+            this.playMotion(nextId, { loop: false, fadeSeconds: 0.7 });
           } else {
             const doneCb = clip.onComplete;
             const danceDone = this._danceRoutineQueue?.onComplete;
             this._danceRoutineQueue = null;
             this._dancing = false;
             if (clip.resetEmotion) this.emotion = "neutral";
-            this.playMotion("idle", { loop: true, fadeSeconds: 0.45 });
+            this.playMotion("idle", { loop: true, fadeSeconds: 1.1 });
             if (typeof doneCb === "function") doneCb();
             if (typeof danceDone === "function") danceDone();
           }
@@ -867,11 +867,12 @@ export class StarterAvatar {
       const active = this._activeClip;
       if (active) {
         if (active.def.procedural) {
-          this._evaluateProceduralPose(active.def.procedural, active.time, targetQuats);
+          const _st = (active.loop && active.time > dur) ? (dur * 2 - active.time) : active.time;
+          this._evaluateProceduralPose(active.def.procedural, _st, targetQuats);
         } else if (active.def.tracks) {
           for (const [bname, tr] of Object.entries(active.def.tracks)) {
             if (!this.bones.has(bname)) continue;
-            const { hasQuat, hasPos } = sampleTrack(tr, active.time, this._tmpQuat, this._tmpPos);
+            const { hasQuat, hasPos } = sampleTrack(tr, (active.loop && active.time > dur) ? Math.max(0, dur * 2 - active.time) : active.time, this._tmpQuat, this._tmpPos);
             if (hasQuat) targetQuats.set(bname, this._tmpQuat.clone());
             // Only apply subtle vertical/horizontal center displacement so feet stay grounded
             if (hasPos && bname === "センター") {

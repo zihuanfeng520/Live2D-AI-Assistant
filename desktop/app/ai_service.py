@@ -293,13 +293,14 @@ class AIService:
         if not hist_imgs and screenshot is None:
             return user_text
         if not hist_imgs and screenshot is not None:
+            detail_mode = "high" if screenshot.width >= 1600 else "auto"
             return [
                 {"type": "text", "text": user_text},
                 {
                     "type": "image_url",
                     "image_url": {
                         "url": f"data:image/jpeg;base64,{screenshot.base64_str}",
-                        "detail": "auto",
+                        "detail": detail_mode,
                     },
                 },
             ]
@@ -364,12 +365,13 @@ class AIService:
         if not hist_imgs and screenshot is None:
             user_content.append({"type": "input_text", "text": user_text})
         elif not hist_imgs and screenshot is not None:
+            detail_mode = "high" if screenshot.width >= 1600 else "auto"
             user_content.append({"type": "input_text", "text": user_text})
             user_content.append(
                 {
                     "type": "input_image",
                     "image_url": f"data:image/jpeg;base64,{screenshot.base64_str}",
-                    "detail": "auto",
+                    "detail": detail_mode,
                 }
             )
         else:

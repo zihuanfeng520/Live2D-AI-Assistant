@@ -2590,12 +2590,15 @@ input[type="range"] {
   display: inline-flex;
 }
 
-/* iOS 26 Pull-Down Glass Menu */
+/* iOS 26 Pull-Down Glass Menu (viewport-clamped via fixed positioning) */
 :root:not([data-theme="classic_purple_pink"]) .toolbar-overflow-group {
-  position: absolute;
-  top: calc(100% + 10px);
-  right: -88px;
-  width: 232px;
+  position: fixed;
+  top: 64px;
+  right: 12px;
+  width: min(232px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 88px);
+  overflow-y: auto;
   padding: 6px;
   border-radius: 18px;
   background: var(--glass-bg-strong);

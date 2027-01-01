@@ -425,7 +425,7 @@ export class VrmGlbStageExtension {
       if (node) this._blendFromQuats.set(vrmName, node.quaternion.clone());
     }
     this._blendElapsed = 0;
-    this._blendDuration = opts.fadeSeconds ?? 0.35;
+    this._blendDuration = opts.fadeSeconds ?? 0.8;
     this._activeClip = {
       id: motionId,
       def,
@@ -481,19 +481,20 @@ export class VrmGlbStageExtension {
       const clip = this._activeClip;
       clip.time += dt;
       const dur = Math.max(0.25, clip.def.duration || 2.0);
-      if (clip.time >= dur) {
+      if (clip.time >= (clip.loop ? dur * 2 : dur)) {
         if (clip.loop) {
-          clip.time %= dur;
+          clip.time %= dur * 2;
         } else {
           this._emotion = "neutral";
-          this.playEmotion("neutral", { loop: true, fadeSeconds: 0.45 });
+          this.playEmotion("neutral", { loop: true, fadeSeconds: 1.1 });
         }
       }
+      const dur2 = Math.max(0.25, this._activeClip?.def?.duration || 2.0);
       const tracks = this._activeClip?.def?.tracks || {};
       for (const [mmdBone, vrmBone] of Object.entries(MMD_TO_VRM_BONE)) {
         const tr = tracks[mmdBone];
         if (!tr) continue;
-        const { hasQuat } = sampleTrack(tr, this._activeClip.time, this._qTmp, this._vTmp);
+        const { hasQuat } = sampleTrack(tr, (this._activeClip.loop && this._activeClip.time > dur2) ? Math.max(0, dur2 * 2 - this._activeClip.time) : this._activeClip.time, this._qTmp, this._vTmp);
         if (!hasQuat) continue;
         const q = this._qTmp.clone();
         // Compensate MMD A-pose (arms 35° down) -> VRM T-pose (arms horizontal)

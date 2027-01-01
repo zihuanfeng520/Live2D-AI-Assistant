@@ -465,8 +465,8 @@ export class SettingsUI {
             <div class="resource-desc" style="margin-top:4px;">開啟後圖片僅暫存於記憶體、絕不寫入硬碟；清除短期記憶或關閉程式會立即清空。</div>
           </div>
           <div class="field">
-            <label>截圖最大寬度 (px)</label>
-            <input type="number" min="480" max="2560" value="${c.vision.max_width}" data-bind-int="vision.max_width" />
+            <label>截圖最大寬度 (px，預設 1920 / 1080p)</label>
+            <input type="number" min="480" max="3840" value="${c.vision.max_width}" data-bind-int="vision.max_width" />
           </div>
           <div class="field">
             <label>JPEG 壓縮品質 (30~95)</label>
@@ -1722,8 +1722,14 @@ export class SettingsUI {
           ${this._toggleRow(
             "device_control.use_vision_in_control",
             c.device_control?.use_vision_in_control !== false,
-            "操控時附帶螢幕截圖（視覺＋UIA 雙重感知）",
-            "支援所有雲端與本地 AI API；若目前選用的是純文字模型，會自動降級為純 UIA 元件樹模式繼續運作"
+            "操控時附帶高清截圖（視覺＋UIA 雙重感知）",
+            "預設以 1080p (1920px) 高清截圖送給 AI；若選用的是純文字模型，會自動降級為純 UIA 元件樹模式繼續運作"
+          )}
+          ${this._toggleRow(
+            "device_control.annotate_elements",
+            c.device_control?.annotate_elements !== false,
+            "截圖自動標註 #ID 元件編號與上一步紅圈落點（大幅提升點擊準確率）",
+            "於送給 AI 的截圖自動標記青藍色輸入框、橘色按鈕編號與 LAST 紅圈落點，避免點偏或鬼打牆"
           )}
           ${this._toggleRow(
             "device_control.multi_monitor",
@@ -1755,6 +1761,15 @@ export class SettingsUI {
           </label>
         </div>
         <div id="anticheat-live-status" class="hidden"></div>
+        <div class="field">
+          <label>控機截圖解析度上限（預設 1080p 清晰度最佳）</label>
+          ${this._customSelect("device_control.screenshot_max_width", String(c.device_control?.screenshot_max_width ?? 1920), [
+            { value: "1920", label: "1080p Full HD（1920px・預設推薦，小字與搜尋框最清晰）" },
+            { value: "1600", label: "900p 平衡（1600px・省些 Token）" },
+            { value: "1280", label: "720p 省流（1280px・僅建議極速省費）" },
+            { value: "2560", label: "2K QHD（2560px・原生超清，Token 較高）" },
+          ])}
+        </div>
         <div class="field">
           <label>操控運作模式（可選背景不搶滑鼠或只指不點引導）</label>
           ${this._customSelect("device_control.control_mode", c.device_control?.control_mode || "auto", [

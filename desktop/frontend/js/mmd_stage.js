@@ -668,7 +668,7 @@ export class MMDStage {
         const obj = this.helper.objects.get(mesh);
         this.mixer = obj ? obj.mixer : new THREE.AnimationMixer(mesh);
         const idleAction = this.mixer.clipAction(idleClip);
-        idleAction.setLoop(THREE.LoopRepeat, Infinity);
+        idleAction.setLoop(THREE.LoopPingPong, Infinity);
         idleAction.play();
         this.actions.set(idleEntry.id, idleAction);
         this.currentMotionId = idleEntry.id;
@@ -685,7 +685,7 @@ export class MMDStage {
         const obj = this.helper.objects.get(mesh);
         this.mixer = obj ? obj.mixer : new THREE.AnimationMixer(mesh);
         const idleAction = this.mixer.clipAction(openIdle);
-        idleAction.setLoop(THREE.LoopRepeat, Infinity);
+        idleAction.setLoop(THREE.LoopPingPong, Infinity);
         idleAction.play();
         this.actions.set("idle", idleAction);
         this.currentMotionId = "idle";
@@ -705,7 +705,7 @@ export class MMDStage {
       const clip = buildPMXClipFromOpenMotion(mid, mdef, mesh, this._restBonePositions);
       if (clip && this.mixer) {
         const act = this.mixer.clipAction(clip);
-        act.setLoop(THREE.LoopRepeat, Infinity);
+        act.setLoop(THREE.LoopPingPong, Infinity);
         this.actions.set(mid, act);
       }
     }
@@ -737,7 +737,7 @@ export class MMDStage {
         }
         this._danceState = null;
         this.currentEmotion = "neutral";
-        this.playMotion("idle", 0.65, false);
+        this.playMotion("idle", 1.25, false);
         if (typeof ds.onComplete === "function") ds.onComplete();
         return;
       }
@@ -747,7 +747,7 @@ export class MMDStage {
       if (doneInfo.resetEmotion) {
         this.currentEmotion = "neutral";
       }
-      this.playMotion("idle", 0.65, false);
+      this.playMotion("idle", 1.25, false);
       if (typeof doneInfo.onComplete === "function") {
         doneInfo.onComplete();
       }
@@ -761,7 +761,7 @@ export class MMDStage {
           if (token !== this._loadingToken || !this.mixer) return;
           this._sanitizeClip(clip, entry.id);
           const act = this.mixer.clipAction(clip);
-          act.setLoop(THREE.LoopRepeat, Infinity);
+          act.setLoop(THREE.LoopPingPong, Infinity);
           this.actions.set(entry.id, act);
         })
         .catch((err) => console.warn(`VMD preload failed (${entry.id}):`, err));
@@ -815,7 +815,7 @@ export class MMDStage {
       const clip = this._sanitizeClip(await this._loadVmdClip(entry.url, this.mesh), entry.id);
       if (!this.mixer) return null;
       const act = this.mixer.clipAction(clip);
-      act.setLoop(THREE.LoopRepeat, Infinity);
+      act.setLoop(THREE.LoopPingPong, Infinity);
       this.actions.set(entry.id, act);
       return act;
     } catch (err) {
@@ -933,9 +933,9 @@ export class MMDStage {
           idleAct.reset();
           idleAct.enabled = true;
           idleAct.setEffectiveWeight(1);
-          idleAct.setLoop(THREE.LoopRepeat, Infinity);
+          idleAct.setLoop(THREE.LoopPingPong, Infinity);
           idleAct.play();
-          ds.action.crossFadeTo(idleAct, 0.45, false);
+          ds.action.crossFadeTo(idleAct, 1.15, false);
           this.currentMotionId = "idle";
         } else {
           ds.action.stop();
@@ -949,7 +949,7 @@ export class MMDStage {
     }
   }
 
-  playMotion(motionId, fadeSeconds = 0.45, loopOnce = false, onComplete = null, opts = {}) {
+  playMotion(motionId, fadeSeconds = 0.95, loopOnce = false, onComplete = null, opts = {}) {
     if (!this.mixer) return false;
     const targetId = this.actions.has(motionId) ? motionId : "idle";
     const nextAction = this.actions.get(targetId);
@@ -957,19 +957,42 @@ export class MMDStage {
 
     const prevAction = this.actions.get(this.currentMotionId);
     const shouldLoopOnce = Boolean(loopOnce) && targetId !== "idle";
-    if (prevAction === nextAction && !shouldLoopOnce) {
-      this._activeOneShot = null;
-      return true;
+    const clipDur = nextAction.getClip ? nextAction.getClip().duration || 0 : 0;
+
+    if (prevAction === nextAction) {
+      if (!shouldLoopOnce) {
+        this._activeOneShot = null;
+        return true;
+      }
+      // If the exact same one-shot emotion is still actively playing (e.g., repeated steps in AI control),
+      // keep playing seamlessly instead of snapping back to frame 0!
+      if (!opts.force && nextAction.isRunning() && clipDur > 0.3 && nextAction.time < clipDur - 0.15) {
+        if (this._activeOneShot && this._activeOneShot.action === nextAction) {
+          this._activeOneShot.resetEmotion = Boolean(opts.resetEmotion);
+          if (onComplete) this._activeOneShot.onComplete = onComplete;
+        }
+        return true;
+      }
     }
 
     // Cancel any previous one-shot callback before transitioning
     this._activeOneShot = null;
 
-    const clipDur = nextAction.getClip ? nextAction.getClip().duration || 0 : 0;
+    // Slow, graceful crossfade duration so motion transitions & returns to idle never snap abruptly
     const effectiveFade =
-      shouldLoopOnce && clipDur > 0.2 ? Math.min(fadeSeconds, Math.max(0.2, clipDur * 0.3)) : fadeSeconds;
+      shouldLoopOnce && clipDur > 0.25 ? Math.min(fadeSeconds, Math.max(0.45, clipDur * 0.45)) : fadeSeconds;
+
+    // Fade out any other lingering actions (excluding prevAction which crossfades cleanly)
+    for (const act of [...this.actions.values(), ...this.danceActions.values()]) {
+      if (!act || act === nextAction || act === prevAction) continue;
+      if (act.isRunning() || act.getEffectiveWeight() > 0.001) {
+        act.paused = false;
+        act.fadeOut(effectiveFade);
+      }
+    }
 
     nextAction.reset();
+    nextAction.paused = false;
     nextAction.enabled = true;
     nextAction.setEffectiveTimeScale(1);
     nextAction.setEffectiveWeight(1);
@@ -983,11 +1006,13 @@ export class MMDStage {
         onComplete,
       };
     } else {
-      nextAction.setLoop(THREE.LoopRepeat, Infinity);
+      // Ping-pong looping (forward -> reverse -> forward) eliminates harsh jump-back seams at clip end!
+      nextAction.setLoop(THREE.LoopPingPong, Infinity);
       nextAction.clampWhenFinished = false;
     }
 
     if (prevAction && prevAction !== nextAction) {
+      prevAction.paused = false;
       nextAction.play();
       prevAction.crossFadeTo(nextAction, effectiveFade, false);
     } else {
@@ -1047,14 +1072,14 @@ export class MMDStage {
       targetMotion = fallbackAliases[targetMotion] || "idle";
     }
     if (targetMotion === "idle") {
-      this.playMotion("idle", 0.55, false);
+      this.playMotion("idle", 1.25, false);
       return;
     }
     // Non-idle emotions default to playing ONCE and smoothly returning to idle
     // unless { loop: true } is explicitly passed (e.g. while waiting for AI response).
     const loopOnce = options.loop === true ? false : true;
     const resetEmotion = options.resetEmotion !== undefined ? Boolean(options.resetEmotion) : loopOnce;
-    this.playMotion(targetMotion, 0.45, loopOnce, options.onComplete || null, { resetEmotion });
+    this.playMotion(targetMotion, 0.95, loopOnce, options.onComplete || null, { resetEmotion, force: Boolean(options.force) });
   }
 
   _updateFacialExpressions(delta) {

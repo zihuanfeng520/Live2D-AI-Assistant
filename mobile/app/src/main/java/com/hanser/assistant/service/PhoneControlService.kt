@@ -296,7 +296,7 @@ class PhoneControlService(private val app: HanserMobileApp) {
                 }
 
                 val shot = if (cfg.device_control.use_vision_in_control && cfg.vision.enabled) {
-                    try { svc.captureScreen(minOf(900, cfg.vision.max_width), minOf(75, cfg.vision.jpeg_quality), elements) } catch (_: Exception) { null }
+                    try { svc.captureScreen(maxOf(1080, minOf(1920, cfg.vision.max_width)), maxOf(82, minOf(92, cfg.vision.jpeg_quality)), elements) } catch (_: Exception) { null }
                 } else null
 
                 val (sw, sh) = svc.getScreenSize()

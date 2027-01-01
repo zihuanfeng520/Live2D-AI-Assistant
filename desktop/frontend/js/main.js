@@ -760,12 +760,43 @@ class HanserApp {
     const moreBtn = document.getElementById("btn-toolbar-more");
     const overflowMenu = document.getElementById("toolbar-overflow-menu");
     if (moreBtn && overflowMenu) {
+      const positionOverflowMenu = () => {
+        if (document.documentElement.getAttribute("data-theme") === "classic_purple_pink") {
+          overflowMenu.style.left = "";
+          overflowMenu.style.right = "";
+          overflowMenu.style.top = "";
+          overflowMenu.style.width = "";
+          overflowMenu.style.maxHeight = "";
+          return;
+        }
+        const rect = moreBtn.getBoundingClientRect();
+        const vw = window.innerWidth || document.documentElement.clientWidth || 360;
+        const vh = window.innerHeight || document.documentElement.clientHeight || 640;
+        const menuW = Math.min(236, Math.max(168, vw - 16));
+        const left = Math.max(8, Math.min(vw - menuW - 8, rect.right - menuW));
+        const top = Math.min(vh - 72, Math.max(8, rect.bottom + 8));
+        // backdrop-filter ancestors make position:fixed relative to themselves -> measure real origin and compensate
+        overflowMenu.style.right = "auto";
+        overflowMenu.style.left = "0px";
+        overflowMenu.style.top = "0px";
+        const origin = overflowMenu.getBoundingClientRect();
+        overflowMenu.style.left = `${Math.round(left - origin.left)}px`;
+        overflowMenu.style.top = `${Math.round(top - origin.top)}px`;
+        overflowMenu.style.width = `${Math.round(menuW)}px`;
+        overflowMenu.style.maxHeight = `${Math.max(140, Math.round(vh - top - 14))}px`;
+      };
       const setOverflowOpen = (open) => {
+        if (open) positionOverflowMenu();
         overflowMenu.classList.toggle("open", open);
         moreBtn.classList.toggle("active", open);
         moreBtn.setAttribute("aria-expanded", String(open));
         this.bridge.syncNow();
       };
+      window.addEventListener("resize", () => {
+        if (overflowMenu.classList.contains("open")) {
+          positionOverflowMenu();
+        }
+      });
       moreBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         setOverflowOpen(!overflowMenu.classList.contains("open"));

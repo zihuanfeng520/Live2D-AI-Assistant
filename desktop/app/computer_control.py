@@ -44,12 +44,15 @@ from app.win32_control import (
     get_screen_bounds,
     get_virtual_screen_bounds,
     inspect_foreground_uia_elements,
+    is_assistant_foreground,
+    is_browser_window_title,
     mouse_click,
     mouse_drag,
     mouse_scroll,
     open_application,
     press_hotkey,
     press_key,
+    read_focused_uia_state,
     read_focused_uia_text,
     release_all_modifiers,
     type_unicode_text,
@@ -111,6 +114,8 @@ CONTROL_SYSTEM_PROMPT = """你現在是「電腦操控執行引擎」，正在�
   "x2": null,
   "y2": null,
   "text": "",
+  "replace": false,
+  "press_enter": false,
   "keys": [],
   "app": "",
   "delta": -3,
@@ -120,6 +125,9 @@ CONTROL_SYSTEM_PROMPT = """你現在是「電腦操控執行引擎」，正在�
 }
 
 重要規則：
+0. 【截圖說明】附圖為 1080p 高清截圖，上面已標註彩色邊框與 `#ID` 編號（青藍色框 = 輸入框，橘框 = 按鈕/分頁），請直接對照截圖 `#ID` 填入 `element_id`；截圖上的紅色準星 `LAST` 代表上一步實際點擊／輸入的落點，請檢查有沒有點偏。
+0.1 【瀏覽器／YouTube 搜尋鐵律】分辨「瀏覽器網址列」與「網頁內搜尋框（如 YouTube 搜尋）」；輸入時指定該輸入框的 `element_id` 並善用 `"replace": true`（先全選清除）與 `"press_enter": true`（打完直接送出）。找不到網頁搜尋框時，用 `hotkey ["ctrl","l"]` 聚焦網址列後輸入直接搜尋網址（如 `https://www.youtube.com/results?search_query=關鍵字`）並 `press_enter: true`。
+0.2 【防鬼打牆】若紀錄顯示上一步畫面幾乎沒變、輸入到錯誤的元件、或 LAST 落點偏了，嚴禁重複相同座標或相同輸入，必須換 `element_id`、改座標或改用快捷鍵／直接網址。
 1. 若要點擊按鈕或輸入框，優先指定 UIA 清單中的 `element_id`（系統會優先用 UIA 背景免搶滑鼠執行，或在 guide 模式精準畫出高光框）；若清單找不到，則依截圖指定精準的螢幕像素 `(x, y)`。
 2. 嚴禁點擊或讀取任何 `[PasswordField]`（密碼欄）或已塗黑的密碼管理器視窗；若遇到需要輸入密碼、驗證碼或登入確認，請回傳 `"action": "ask_user"`。
 3. 涉及刪除、終端機、系統設定、解除安裝、關機重啟或付款／轉帳／下單時，務必標記 `"high_risk": true` 並填寫 `"risk_reason"`。
@@ -213,7 +221,7 @@ def try_instant_command(goal: str, dry_run: bool = False) -> Optional[Tuple[str,
 
     # 2. Direct web search: "在 YouTube 搜尋 xxx" / "用 Google 搜尋 xxx" / "在 B站 搜尋 xxx"
     m_search = re.match(
-        r"^(?:幫我|帮我|請|请)?(?:用|在|打開|打开|開啟|开启)?\s*(youtube|yt|bilibili|b站|嗶哩嗶哩|哔哩哔哩|google|谷歌|github)\s*(?:搜尋|搜索|查一下|找|search)\s+(.+)$",
+        r"^(?:幫我|帮我|請|请)?(?:去|到|用|在|打開|打开|開啟|开启)?\s*(youtube|yt|bilibili|b站|嗶哩嗶哩|哔哩哔哩|google|谷歌|github)\s*(?:搜尋|搜索|查一下|找一下|找|search)\s*(?:頻道|频道|影片|视频)?\s*(.+)$",
         raw,
         re.IGNORECASE,
     )
@@ -286,6 +294,8 @@ class ComputerControlService:
             "disclaimer_accepted": cfg.disclaimer_accepted,
             "confirm_high_risk": cfg.confirm_high_risk,
             "control_mode": cfg.control_mode,
+            "screenshot_max_width": cfg.screenshot_max_width,
+            "annotate_elements": cfg.annotate_elements,
             "multi_monitor": cfg.multi_monitor,
             "instant_shortcuts": cfg.instant_shortcuts,
             "redact_password_windows": cfg.redact_password_windows,
@@ -470,6 +480,11 @@ class ComputerControlService:
     async def _run_loop(self, goal: str) -> None:
         history_lines: List[str] = []
         consecutive_errors = 0
+        prev_sig: Optional[bytes] = None
+        last_point: Optional[Tuple[int, int]] = None
+        last_action_sig: str = ""
+        repeat_streak = 0
+        unchanged_streak = 0
         init_mode = self.st.config_mgr.config.device_control.control_mode
         # In background & guide modes, let the user freely move their mouse — only Esc stops!
         watch_mouse = init_mode == "auto"
@@ -498,7 +513,7 @@ class ComputerControlService:
                 self._step_count += 1
                 all_screens = bool(ctrl_cfg.multi_monitor)
                 title, elements, is_pwd_mgr = await asyncio.to_thread(
-                    inspect_foreground_uia_elements, 85, 7, all_screens
+                    inspect_foreground_uia_elements, 115, 18, all_screens
                 )
                 if is_pwd_mgr:
                     self._last_message = f"偵測到密碼管理器視窗「{title}」，為保護隱私已自動暫停，請您自行操作。"
@@ -513,30 +528,68 @@ class ComputerControlService:
                     redact_rects.extend(extract_password_field_rects(elements, pad=6))
 
                 shot: Optional[ScreenshotPayload] = None
+                screen_diff_note = ""
                 if ctrl_cfg.use_vision_in_control and cfg.vision.enabled:
                     try:
+                        # Default 1080p (1920px) high-clarity capture for accurate Computer Use
+                        base_max_w = max(960, int(getattr(ctrl_cfg, "screenshot_max_width", 1920) or 1920))
+                        ctrl_quality = max(86, min(92, int(cfg.vision.jpeg_quality or 88)))
+                        annotate = bool(getattr(ctrl_cfg, "annotate_elements", True))
                         shot = await asyncio.to_thread(
                             capture_desktop_screenshot,
-                            min(1280, cfg.vision.max_width),
-                            min(78, cfg.vision.jpeg_quality),
+                            base_max_w,
+                            ctrl_quality,
                             all_screens,
                             redact_rects,
+                            (elements if annotate else None),
+                            (last_point if annotate else None),
                         )
+                        cur_sig = compute_thumbnail_signature(shot.jpeg_bytes)
+                        if prev_sig is not None:
+                            diff_val = compute_signature_diff(prev_sig, cur_sig)
+                            if diff_val < 0.008:
+                                unchanged_streak += 1
+                                screen_diff_note = f"（與上一步畫面差異僅 {diff_val * 100:.2f}%，畫面幾乎沒有變化！）"
+                            else:
+                                unchanged_streak = 0
+                                screen_diff_note = f"（與上一步畫面差異 {diff_val * 100:.1f}%）"
+                        prev_sig = cur_sig
                     except Exception as exc:
                         logger.debug("Control screenshot skipped: %s", exc)
+
+                # Hard guard: stuck repeating with zero visual progress -> pause gracefully instead of mis-clicking forever
+                if repeat_streak >= 4 or (repeat_streak >= 3 and unchanged_streak >= 3):
+                    self._hide_guide()
+                    self._last_message = "偵測到連續多次重複操作但畫面無明顯進展，為避免持續誤點已自動暫停，請協助確認目標畫面或手動點擊一下後再繼續。"
+                    await self._broadcast_state("ask_user", self._last_message, emotion="thinking")
+                    break
 
                 uia_summary = format_uia_for_prompt(
                     title,
                     elements,
                     all_screens=all_screens,
                     redacted_count=(shot.redacted_count if shot else len(redact_rects)),
+                    shot_size=((shot.width, shot.height) if shot else None),
                 )
                 recent_hist = "\n".join(history_lines[-12:]) if history_lines else "（尚未執行任何步驟）"
+                stuck_warning = ""
+                if repeat_streak >= 2 or unchanged_streak >= 2:
+                    stuck_warning = (
+                        "\n【系統防鬼打牆警告】\n"
+                        f"偵測到近期操作已連續 {max(repeat_streak, unchanged_streak)} 次重複或畫面幾乎無變化！"
+                        "這代表你剛才點到了錯誤的位置、輸入到了錯誤的輸入框，或是輸入後未按 Enter！\n"
+                        "請務必：\n"
+                        "1. 仔細看截圖上的紅色準星 `LAST` 與歷史紀錄中的「實際焦點元件名稱」，嚴禁再次點擊同位置或重複輸入！\n"
+                        "2. 優先改用截圖中標註的正確青藍色 `#ID` 輸入框，並加上 `\"replace\": true, \"press_enter\": true`。\n"
+                        "3. 若要在瀏覽器搜尋（如 YouTube / B站 / Google），也可直接用 `hotkey [\"ctrl\", \"l\"]` 聚焦網址列，輸入直接搜尋網址並 `press_enter: true`！\n"
+                    )
+
                 step_prompt = (
                     f"【最終目標】\n{goal}\n"
                     f"【操控模式】{ctrl_cfg.control_mode}\n\n"
-                    f"【第 {self._step_count} 步畫面狀態】\n{uia_summary}\n\n"
-                    f"【近期執行紀錄】\n{recent_hist}\n\n"
+                    f"【第 {self._step_count} 步畫面狀態】{screen_diff_note}\n{uia_summary}\n\n"
+                    f"【近期執行紀錄】\n{recent_hist}"
+                    f"{stuck_warning}\n\n"
                     "請回傳下一步單一 JSON 指令："
                 )
 
@@ -625,12 +678,34 @@ class ComputerControlService:
                 await self._broadcast_state("running", self._last_message, emotion=emotion)
 
                 try:
+                    pt_for_sig: Optional[Tuple[int, int]] = None
+                    if target_el is not None:
+                        pt_for_sig = (target_el.x, target_el.y)
+                    elif action_obj.get("x") is not None and action_obj.get("y") is not None:
+                        try:
+                            pt_for_sig = self._resolve_xy(action_obj, None, all_screens)
+                        except Exception:
+                            pt_for_sig = None
+
+                    bx = (pt_for_sig[0] // 24) if pt_for_sig else -1
+                    by = (pt_for_sig[1] // 24) if pt_for_sig else -1
+                    cur_action_sig = f"{act}|{bx},{by}|{str(action_obj.get('text') or '').strip().lower()[:40]}|{action_obj.get('keys') or ''}"
+                    if cur_action_sig == last_action_sig:
+                        repeat_streak += 1
+                    else:
+                        repeat_streak = 1
+                        last_action_sig = cur_action_sig
+
+                    if pt_for_sig is not None and act in ("click", "double_click", "right_click", "type"):
+                        last_point = pt_for_sig
+
                     desc = await asyncio.to_thread(
                         self._execute_action,
                         action_obj,
                         target_el,
                         ctrl_cfg.control_mode,
                         all_screens,
+                        title,
                     )
                     history_lines.append(f"Step {self._step_count}: {desc}")
                 except Exception as exc:
@@ -691,20 +766,26 @@ class ComputerControlService:
         target_el: Optional[UIElementInfo],
         control_mode: str,
         all_screens: bool,
+        win_title: str = "",
     ) -> str:
         act = str(action_obj.get("action") or "").strip().lower()
         bg_only = control_mode == "background"
+        in_browser = is_browser_window_title(win_title)
 
         if act == "click":
             x, y = self._resolve_xy(action_obj, target_el, all_screens)
-            # Prefer zero-cursor-movement UIA background invoke first!
-            ok_bg, tag_bg = background_uia_invoke(x, y)
-            if ok_bg:
-                return f"bg_click({x},{y} via {tag_bg})"
-            if bg_only:
-                return f"bg_click_skipped({x},{y} reason={tag_bg})"
+            # In browsers, a real foreground click guarantees true web DOM focus; UIA invoke first only for native apps / background mode.
+            if bg_only or not in_browser:
+                ok_bg, tag_bg = background_uia_invoke(x, y)
+                if ok_bg:
+                    return f"bg_click({x},{y} via {tag_bg})"
+                if bg_only:
+                    return f"bg_click_skipped({x},{y} reason={tag_bg})"
             mouse_click(x, y, button="left", clicks=1)
-            return f"click({x},{y})"
+            time.sleep(0.08)
+            f_type, f_name, _ = read_focused_uia_state()
+            foc_info = f" -> 焦點:[{f_type}] \"{f_name}\"" if (f_type or f_name) else ""
+            return f"click({x},{y}){foc_info}"
 
         if act == "double_click":
             x, y = self._resolve_xy(action_obj, target_el, all_screens)
@@ -741,21 +822,31 @@ class ComputerControlService:
 
         if act == "type":
             txt = str(action_obj.get("text") or "")
+            want_replace = bool(action_obj.get("replace", False))
+            want_enter = bool(action_obj.get("press_enter", False))
             has_pos = target_el is not None or (action_obj.get("x") is not None and action_obj.get("y") is not None)
             if has_pos:
                 x, y = self._resolve_xy(action_obj, target_el, all_screens)
-                # Prefer background UIA ValuePattern.SetValue (zero cursor move + read-back verify!)
-                ok_bg, tag_bg = background_uia_set_value(x, y, txt)
-                if ok_bg:
-                    return f"bg_type({len(txt)} chars, {tag_bg})"
-                if bg_only:
-                    return f"bg_type_skipped({tag_bg})"
+                # Native apps / pure background: UIA ValuePattern first; Chrome/Edge web pages: real click + SendInput (Polymer/React safe)
+                if bg_only or (not in_browser and not want_enter):
+                    ok_bg, tag_bg = background_uia_set_value(x, y, txt)
+                    if ok_bg and (bg_only or tag_bg == "uia_set_value_verified"):
+                        return f"bg_type({len(txt)} chars @ {x},{y}, {tag_bg})"
+                    if bg_only:
+                        return f"bg_type_skipped({tag_bg})"
                 mouse_click(x, y, button="left", clicks=1)
-                time.sleep(0.09)
+                time.sleep(0.12)
             elif bg_only:
                 return "bg_type_needs_target"
+            elif is_assistant_foreground():
+                return "type_blocked(目前焦點仍在助理自身視窗，禁止打字到助理輸入欄！請先指定目標輸入框的 element_id 或點擊座標)"
 
-            # Foreground SendInput typing with strict focus-steal guard + post-typing UIA read-back verification!
+            if want_replace:
+                press_hotkey(["ctrl", "a"])
+                time.sleep(0.04)
+                press_key("backspace")
+                time.sleep(0.04)
+
             fg_before = get_foreground_hwnd()
             completed, reason = type_unicode_text(
                 txt,
@@ -764,12 +855,19 @@ class ComputerControlService:
             )
             if not completed:
                 return f"type_aborted({reason})"
-            time.sleep(0.08)
-            readback = read_focused_uia_text()
+            time.sleep(0.09)
+            f_type, f_name, readback = read_focused_uia_state()
+            target_desc = f"[{f_type}] \"{f_name}\"" if (f_type or f_name) else "(未知元件)"
             if readback is not None:
                 delivered = (txt.strip() in readback) if txt.strip() else True
-                return f"type({len(txt)} chars, readback={'verified' if delivered else 'mismatch'})"
-            return f"type({len(txt)} chars, readback=n/a)"
+                rb_str = f"{'verified' if delivered else 'mismatch'}, 實際焦點={target_desc}, 內容=\"{readback[:40]}\""
+            else:
+                rb_str = f"readback=n/a, 實際焦點={target_desc}"
+            if want_enter:
+                time.sleep(0.06)
+                press_key("enter")
+                rb_str += " + 已按 Enter"
+            return f"type(\"{txt[:32]}\" -> {rb_str})"
 
         if act == "key":
             if bg_only:

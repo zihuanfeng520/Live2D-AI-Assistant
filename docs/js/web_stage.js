@@ -309,14 +309,14 @@ export class WebMMDStage {
       nextAct.clampWhenFinished = true;
       this._activeOneShot = nextAct;
     } else {
-      nextAct.setLoop(THREE.LoopRepeat, Infinity);
+      nextAct.setLoop(THREE.LoopPingPong, Infinity);
       nextAct.clampWhenFinished = false;
     }
     if (prevAct && prevAct !== nextAct) {
       nextAct.play();
-      prevAct.crossFadeTo(nextAct, 0.35, false);
+      prevAct.crossFadeTo(nextAct, 1.0, false);
     } else {
-      nextAct.fadeIn(0.35).play();
+      nextAct.fadeIn(1.0).play();
     }
     this._currentActionId = motionId;
   }
@@ -680,7 +680,7 @@ export class WebMMDStage {
       const obj = this.helper.objects.get(mesh);
       this.mixer = obj ? obj.mixer : new THREE.AnimationMixer(mesh);
       const idleAct = this.mixer.clipAction(idleClip);
-      idleAct.setLoop(THREE.LoopRepeat, Infinity);
+      idleAct.setLoop(THREE.LoopPingPong, Infinity);
       idleAct.play();
       this.actions.set("idle", idleAct);
       this._currentActionId = "idle";
@@ -694,7 +694,7 @@ export class WebMMDStage {
       const clip = buildPMXClipFromOpenMotion(mid, mdef, mesh, restBonePositions);
       if (clip && this.mixer) {
         const act = this.mixer.clipAction(clip);
-        act.setLoop(THREE.LoopRepeat, Infinity);
+        act.setLoop(THREE.LoopPingPong, Infinity);
         this.actions.set(mid, act);
       }
     }

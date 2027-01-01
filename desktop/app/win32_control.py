@@ -421,6 +421,8 @@ def _init_user32():
     u32.GetWindowTextW.restype = ctypes.c_int
     u32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
     u32.GetWindowRect.restype = wintypes.BOOL
+    u32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    u32.GetWindowLongW.restype = ctypes.c_long
     u32.IsWindowVisible.argtypes = [wintypes.HWND]
     u32.IsWindowVisible.restype = wintypes.BOOL
     u32.IsIconic.argtypes = [wintypes.HWND]
@@ -555,6 +557,67 @@ class UIElementInfo:
     height: int
     value_preview: str = ""
     is_password: bool = False
+    has_focus: bool = False
+
+
+BROWSER_TITLE_HINTS = (
+    "google chrome",
+    "microsoft edge",
+    "mozilla firefox",
+    "brave",
+    "opera",
+    "vivaldi",
+    "arc",
+    "youtube",
+    "bilibili",
+    "chrome",
+    "edge",
+)
+
+
+def is_browser_window_title(title: str) -> bool:
+    low = (title or "").lower()
+    return any(h in low for h in BROWSER_TITLE_HINTS)
+
+
+def is_assistant_foreground() -> bool:
+    own_hwnd = get_assistant_hwnd()
+    fg_hwnd = get_foreground_hwnd()
+    return bool(own_hwnd and fg_hwnd and int(fg_hwnd) == int(own_hwnd))
+
+
+def _find_top_target_window_hwnd(own_hwnd: int) -> int:
+    """Finds the top-most visible normal application window underneath the assistant window (Z-order)."""
+    if _U32 is None:
+        return 0
+    GWL_EXSTYLE = -20
+    WS_EX_TOOLWINDOW = 0x00000080
+    WS_EX_NOACTIVATE = 0x08000000
+    found = [0]
+
+    def _cb(hwnd, _lparam) -> bool:
+        try:
+            if own_hwnd and int(hwnd) == int(own_hwnd):
+                return True
+            if not _U32.IsWindowVisible(hwnd) or _U32.IsIconic(hwnd):
+                return True
+            ex = int(_U32.GetWindowLongW(hwnd, GWL_EXSTYLE) or 0)
+            if ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE):
+                return True
+            title = _get_window_title(hwnd)
+            if not title or title in ("Program Manager", "Windows Input Experience", "Default IME", "MSCTFIME UI"):
+                return True
+            rc = wintypes.RECT()
+            if _U32.GetWindowRect(hwnd, ctypes.byref(rc)):
+                if (rc.right - rc.left) >= 160 and (rc.bottom - rc.top) >= 120:
+                    found[0] = int(hwnd)
+                    return False
+        except Exception:
+            pass
+        return True
+
+    _U32.EnumWindows(ENUMWINDOWSPROC(_cb), 0)
+    return found[0]
 
 
 def get_screen_bounds() -> Tuple[int, int, int, int]:
@@ -996,6 +1059,11 @@ def _ensure_uia_module():
             gen_dir = get_data_dir() / "comtypes_gen"
             gen_dir.mkdir(parents=True, exist_ok=True)
             comtypes.client.gen_dir = str(gen_dir)
+            try:
+                import comtypes.client._code_cache as _cc
+                _cc._find_gen_dir = lambda: str(gen_dir)
+            except Exception:
+                pass
             _UIA_MOD = comtypes.client.GetModule("UIAutomationCore.dll")
         except Exception as exc:
             logger.warning("UIAutomationCore initialization unavailable: %s", exc)
@@ -1005,16 +1073,27 @@ def _ensure_uia_module():
 
 
 def inspect_foreground_uia_elements(
-    max_elements: int = 85,
-    max_depth: int = 7,
+    max_elements: int = 115,
+    max_depth: int = 18,
     all_screens: bool = True,
 ) -> Tuple[str, List[UIElementInfo], bool]:
     """
     Walks the active foreground window's Windows UI Automation tree across all monitors and returns:
       (window_title, interactive_elements, is_password_manager_blocked)
-    Strictly masks any IsPassword control and skips Hanser's own window.
+    If the assistant's own window is currently foreground (e.g. Step 1 right after user clicks Send),
+    automatically inspects the topmost application window right underneath it so Chromium/YouTube
+    inputs are never missed! Strictly masks IsPassword controls and traverses up to depth 18 for web DOMs.
     """
-    title = get_foreground_window_title()
+    own_hwnd = get_assistant_hwnd()
+    fg_hwnd = int(_U32.GetForegroundWindow() or 0) if _U32 is not None else 0
+    target_hwnd = fg_hwnd
+    assistant_was_fg = bool(own_hwnd and fg_hwnd and int(fg_hwnd) == int(own_hwnd))
+    if assistant_was_fg:
+        below = _find_top_target_window_hwnd(int(own_hwnd))
+        if below:
+            target_hwnd = below
+
+    title = _get_window_title(target_hwnd) if target_hwnd else get_foreground_window_title()
     if is_password_manager_title(title):
         return (title, [], True)
 
@@ -1025,9 +1104,7 @@ def inspect_foreground_uia_elements(
     if uia_mod is None:
         return (title, [], False)
 
-    own_hwnd = get_assistant_hwnd()
-    fg_hwnd = _U32.GetForegroundWindow()
-    if own_hwnd and fg_hwnd and int(fg_hwnd) == int(own_hwnd):
+    if own_hwnd and target_hwnd and int(target_hwnd) == int(own_hwnd):
         return (title, [], False)
 
     elements: List[UIElementInfo] = []
@@ -1040,7 +1117,7 @@ def inspect_foreground_uia_elements(
             "{ff48dba4-60ef-4201-aa87-54103eef594e}",
             interface=uia_mod.IUIAutomation,
         )
-        root = uia.ElementFromHandle(fg_hwnd) if fg_hwnd else uia.GetRootElement()
+        root = uia.ElementFromHandle(target_hwnd) if target_hwnd else uia.GetRootElement()
         if not root:
             return (title, [], False)
 
@@ -1051,7 +1128,8 @@ def inspect_foreground_uia_elements(
 
         stack: List[Tuple[object, int]] = [(root, 0)]
         seen = 0
-        max_visits = 650
+        max_visits = 2400
+        soft_cap = max(40, max_elements - 20)
 
         while stack and len(elements) < max_elements and seen < max_visits:
             node, depth = stack.pop()
@@ -1086,17 +1164,33 @@ def inspect_foreground_uia_elements(
                         )
                     continue
 
+                is_high_prio = ctrl_name in ("Edit", "ComboBox", "Search", "TabItem")
                 if (
                     ctrl_name
-                    and ctrl_name not in ("Window", "Pane")
+                    and ctrl_name not in ("Window", "Pane", "Document")
+                    and (len(elements) < soft_cap or is_high_prio)
                     and w >= 6
                     and h >= 6
                     and v_left <= cx <= v_right
                     and v_top <= cy <= v_bottom
-                    and (raw_name or ctrl_name in ("Edit", "ComboBox", "Document", "Button", "Slider"))
+                    and (raw_name or ctrl_name in ("Edit", "ComboBox", "Button", "Slider"))
                 ):
                     label = raw_name[:72] if raw_name else f"({ctrl_name})"
                     if not (own_hwnd and is_point_inside_assistant_window(cx, cy)):
+                        val_prev = ""
+                        has_foc = False
+                        try:
+                            has_foc = bool(node.CurrentHasKeyboardFocus)
+                        except Exception:
+                            pass
+                        if ctrl_name in ("Edit", "ComboBox"):
+                            try:
+                                raw_v = node.GetCurrentPattern(UIA_VALUE_PATTERN_ID)
+                                if raw_v:
+                                    vp = raw_v.QueryInterface(uia_mod.IUIAutomationValuePattern)
+                                    val_prev = str(vp.CurrentValue or "").strip()[:44]
+                            except Exception:
+                                pass
                         elements.append(
                             UIElementInfo(
                                 element_id=len(elements) + 1,
@@ -1106,7 +1200,9 @@ def inspect_foreground_uia_elements(
                                 y=cy,
                                 width=w,
                                 height=h,
+                                value_preview=val_prev,
                                 is_password=False,
+                                has_focus=has_foc,
                             )
                         )
 
@@ -1114,7 +1210,7 @@ def inspect_foreground_uia_elements(
                     children = []
                     child = walker.GetFirstChildElement(node)
                     c_count = 0
-                    while child and c_count < 48:
+                    while child and c_count < 64:
                         children.append((child, depth + 1))
                         child = walker.GetNextSiblingElement(child)
                         c_count += 1
@@ -1130,6 +1226,8 @@ def inspect_foreground_uia_elements(
         except Exception:
             pass
 
+    if assistant_was_fg and title:
+        title = f"{title}（目前為助理下方目標視窗，請先點擊目標元件以取得焦點）"
     return (title, elements, False)
 
 
@@ -1239,16 +1337,16 @@ def background_uia_set_value(x: int, y: int, text: str) -> Tuple[bool, str]:
             pass
 
 
-def read_focused_uia_text() -> Optional[str]:
+def read_focused_uia_state() -> Tuple[str, str, Optional[str]]:
     """
-    Reads the currently focused control's text via UIA ValuePattern or TextPattern for post-typing
-    read-back verification. Strictly returns None for password controls (IsPassword=True).
+    Returns (control_type, element_name, text_value_or_None) for the currently focused UIA element.
+    Strictly returns None text for password controls (IsPassword=True).
     """
     if sys.platform != "win32":
-        return None
+        return ("", "", None)
     uia_mod = _ensure_uia_module()
     if uia_mod is None:
-        return None
+        return ("", "", None)
 
     import comtypes
     import comtypes.client
@@ -1260,15 +1358,19 @@ def read_focused_uia_text() -> Optional[str]:
             interface=uia_mod.IUIAutomation,
         )
         el = uia.GetFocusedElement()
-        if not el or bool(el.CurrentIsPassword):
-            return None
+        if not el:
+            return ("", "", None)
+        ctrl_type = UIA_INTERACTIVE_CONTROL_TYPES.get(int(el.CurrentControlType), "Control")
+        el_name = (el.CurrentName or "").strip()[:64]
+        if bool(el.CurrentIsPassword):
+            return ("PasswordField", "[已遮罩密碼欄]", None)
         try:
             raw_v = el.GetCurrentPattern(UIA_VALUE_PATTERN_ID)
             if raw_v:
                 vpat = raw_v.QueryInterface(uia_mod.IUIAutomationValuePattern)
                 val = vpat.CurrentValue
                 if val is not None:
-                    return str(val)
+                    return (ctrl_type, el_name, str(val))
         except Exception:
             pass
         try:
@@ -1277,17 +1379,23 @@ def read_focused_uia_text() -> Optional[str]:
                 tpat = raw_t.QueryInterface(uia_mod.IUIAutomationTextPattern)
                 rng = tpat.DocumentRange
                 if rng:
-                    return str(rng.GetText(512) or "")
+                    return (ctrl_type, el_name, str(rng.GetText(512) or ""))
         except Exception:
             pass
-        return None
+        return (ctrl_type, el_name, None)
     except Exception:
-        return None
+        return ("", "", None)
     finally:
         try:
             comtypes.CoUninitialize()
         except Exception:
             pass
+
+
+def read_focused_uia_text() -> Optional[str]:
+    """Reads the currently focused control's text via UIA ValuePattern or TextPattern."""
+    _, _, val = read_focused_uia_state()
+    return val
 
 
 def extract_password_field_rects(elements: List[UIElementInfo], pad: int = 6) -> List[Tuple[int, int, int, int]]:
@@ -1312,22 +1420,35 @@ def format_uia_for_prompt(
     elements: List[UIElementInfo],
     all_screens: bool = True,
     redacted_count: int = 0,
+    shot_size: Optional[Tuple[int, int]] = None,
 ) -> str:
     vl, vt, vw, vh = get_virtual_screen_bounds() if all_screens else get_screen_bounds()
     mons = list_monitors()
-    mon_desc = f"多螢幕虛擬桌面 ({vl},{vt}) {vw}x{vh}（共 {len(mons)} 台螢幕）" if (all_screens and len(mons) > 1) else f"螢幕解析度：{vw}x{vh}"
-    lines = [f"目前前景視窗：{title or '(無標題)'} | {mon_desc}"]
+    mon_desc = (
+        f"多螢幕虛擬桌面原點 ({vl},{vt}) 真實尺寸 {vw}x{vh}（共 {len(mons)} 台螢幕）"
+        if (all_screens and len(mons) > 1)
+        else f"桌面真實座標尺寸：{vw}x{vh}"
+    )
+    if shot_size and (shot_size[0] != vw or shot_size[1] != vh):
+        mon_desc += f"（附圖已縮放為 {shot_size[0]}x{shot_size[1]}，手動座標 (x,y) 請以桌面真實尺寸 {vw}x{vh} 或直接用截圖上的 #element_id）"
+    lines = [f"目標視窗：{title or '(無標題)'} | {mon_desc}"]
     if redacted_count > 0:
-        lines.append(f"隱私保護：已自動於截圖上塗黑 {redacted_count} 個並排可見的密碼管理器視窗。")
+        lines.append(f"隱私保護：已自動於截圖上塗黑 {redacted_count} 個並排密碼視窗／密碼輸入框。")
     if not elements:
-        lines.append("（未擷取到可互動 UIA 元件，請直接依截圖像素座標 (x, y) 操作）")
+        lines.append("（未擷取到可互動 UIA 元件，請依截圖精準換算為桌面真實像素座標 (x, y) 操作）")
         return "\n".join(lines)
-    lines.append("可互動 UI 元件清單（優先使用 element_id，或精準 (x, y) 螢幕像素座標）：")
+    lines.append("可互動 UI 元件清單（截圖已標註對應 #ID 編號框，請優先指定 element_id）：")
     for el in elements:
         if el.is_password:
             lines.append(f"  #{el.element_id} [PasswordField] [已遮罩密碼欄，嚴禁點擊或輸入]")
         else:
+            extra = []
+            if el.has_focus:
+                extra.append("目前焦點")
+            if el.value_preview:
+                extra.append(f"目前內容=\"{el.value_preview}\"")
+            suffix = f" ({', '.join(extra)})" if extra else ""
             lines.append(
-                f"  #{el.element_id} [{el.control_type}] \"{el.name}\" @ ({el.x}, {el.y}) [{el.width}x{el.height}]"
+                f"  #{el.element_id} [{el.control_type}] \"{el.name}\" @ ({el.x}, {el.y}) [{el.width}x{el.height}]{suffix}"
             )
     return "\n".join(lines)

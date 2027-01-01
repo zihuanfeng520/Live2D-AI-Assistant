@@ -34,8 +34,8 @@ class AIConfig(BaseModel):
 class VisionConfig(BaseModel):
     enabled: bool = True
     capture_timing: Literal["on_click", "on_send"] = "on_click"
-    max_width: int = Field(default=1280, ge=480, le=2560)
-    jpeg_quality: int = Field(default=80, ge=30, le=95)
+    max_width: int = Field(default=1920, ge=480, le=3840)
+    jpeg_quality: int = Field(default=88, ge=30, le=95)
     confirm_before_send: bool = False
     recent_image_memory_count: int = Field(default=0, ge=0, le=3)
     default_f2_prompt: str = "看看我現在螢幕上的畫面，用自然、可愛的口吻跟我聊聊你看到了什麼！"
@@ -193,6 +193,8 @@ class DeviceControlConfig(BaseModel):
     disclaimer_accepted: bool = False
     confirm_high_risk: bool = True
     use_vision_in_control: bool = True
+    screenshot_max_width: int = Field(default=1920, ge=960, le=3840)
+    annotate_elements: bool = True
     control_mode: Literal["auto", "background", "guide"] = "auto"
     multi_monitor: bool = True
     instant_shortcuts: bool = True
