@@ -685,7 +685,7 @@ export class StarterAvatar {
       ctx.translate(cx, cy);
 
       const isHappyArc = emo === "happy" || emo === "stretching" || emo === "bow" || emo === "cheer";
-      const isWinkEye = isRight && (emo === "confident" || emo === "hair_flip" || emo === "present");
+      const isWinkEye = isRight && (emo === "hair_flip" || emo === "present");
 
       if (blink > 0.72 || isHappyArc || isWinkEye) {
         ctx.strokeStyle = "#2b1f3d";
