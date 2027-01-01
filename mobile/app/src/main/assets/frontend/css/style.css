@@ -603,7 +603,7 @@ body.overlay-pet-mode #speech-bubble {
   flex-direction: column;
   align-items: center;
   gap: 8px;
-  z-index: 42;
+  z-index: 120;
   pointer-events: none;
 }
 
@@ -1068,6 +1068,7 @@ body.overlay-pet-mode #speech-bubble {
 .confirm-dialog {
   align-items: center;
   padding: 20px;
+  z-index: 98;
 }
 
 .modal-backdrop.open, .confirm-dialog.open {
@@ -1889,6 +1890,11 @@ body.overlay-pet-mode #speech-bubble {
 .btn-primary {
   background: var(--accent-fill);
   color: #ffffff;
+}
+
+.btn-primary:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 .btn-secondary {
