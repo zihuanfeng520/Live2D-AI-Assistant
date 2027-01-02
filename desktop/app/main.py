@@ -115,6 +115,7 @@ def main(argv=None) -> int:
     server = _start_server_thread(fastapi_app, port)
     logger.info("Local API server ready at %s", url)
 
+    code = 0
     try:
         from PyQt6.QtWidgets import QApplication
         from app.desktop_window import HanserDesktopWindow
@@ -126,8 +127,23 @@ def main(argv=None) -> int:
         win = HanserDesktopWindow(state, url)
         win.show()
         code = qt_app.exec()
+        try:
+            win._perform_shutdown_cleanup()
+            win.deleteLater()
+            qt_app.processEvents()
+        except Exception:
+            pass
     finally:
         server.should_exit = True
+        try:
+            state.local_sovits_mgr.stop_service()
+        except Exception:
+            pass
+        logging.shutdown()
+        # Give uvicorn/WebEngine a brief moment to release sockets, then force-exit cleanly
+        # so zero hidden background processes or idle-voice timers can ever survive after closing!
+        time.sleep(0.25)
+        os._exit(int(code or 0))
     return code
 
 

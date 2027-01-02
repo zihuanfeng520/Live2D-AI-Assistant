@@ -281,6 +281,7 @@ class HanserDesktopWindow(QMainWindow):
         self._last_cursor_sent = (-9999, -9999)
         self._hotkeys_registered = False
         self._page_loaded = False
+        self._is_closing = False
 
         self.setWindowTitle("Hanser 桌面角色助理")
         self.setWindowIcon(_create_tray_icon())
@@ -752,21 +753,59 @@ class HanserDesktopWindow(QMainWindow):
         if hasattr(self, "_guide_overlay"):
             self._guide_overlay.hide_target()
 
-    def close_completely(self) -> None:
+    def _perform_shutdown_cleanup(self) -> None:
+        if self._is_closing:
+            return
+        self._is_closing = True
         self._detach_hooks()
-        self.state.local_sovits_mgr.stop_service()
+        try:
+            self.state.local_sovits_mgr.stop_service()
+        except Exception:
+            pass
         self._persist_geometry()
         self._unregister_hotkeys()
-        self._cursor_timer.stop()
-        self._game_timer.stop()
-        self.tray.hide()
-        QApplication.instance().quit()
+        for timer_name in ("_cursor_timer", "_game_timer", "_geo_timer"):
+            tmr = getattr(self, timer_name, None)
+            if tmr is not None:
+                try:
+                    tmr.stop()
+                except Exception:
+                    pass
+        try:
+            if hasattr(self, "page") and self.page is not None:
+                self.page.setAudioMuted(True)
+        except Exception:
+            pass
+        try:
+            if hasattr(self, "webview") and self.webview is not None:
+                self.webview.stop()
+                self.webview.setUrl(QUrl("about:blank"))
+                self.webview.close()
+        except Exception:
+            pass
+        try:
+            if hasattr(self, "_guide_overlay") and self._guide_overlay is not None:
+                self._guide_overlay.hide_target()
+                self._guide_overlay.close()
+        except Exception:
+            pass
+        try:
+            if hasattr(self, "tray") and self.tray is not None:
+                self.tray.hide()
+        except Exception:
+            pass
+
+    def close_completely(self) -> None:
+        self._perform_shutdown_cleanup()
+        self.hide()
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
 
     def closeEvent(self, event) -> None:
-        self._detach_hooks()
-        self._persist_geometry()
-        self._unregister_hotkeys()
-        self._cursor_timer.stop()
-        self._game_timer.stop()
-        self.tray.hide()
+        self._perform_shutdown_cleanup()
         super().closeEvent(event)
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()

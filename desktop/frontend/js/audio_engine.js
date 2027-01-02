@@ -421,14 +421,15 @@ export class AudioEngine {
       const hadAudio = this._liveReceivedAudio;
       const cb = this._liveFallbackCb;
       this._closeLiveStream();
-      if (!hadAudio && typeof cb === "function") {
-        // Silently degrade to HTTP sentence queue so user never loses audio
-        cb(reason);
-        return;
-      }
       this.isPlaying = false;
       this.isSpeakingTTS = false;
       this.smoothedLevel = 0;
+      if (!hadAudio && typeof cb === "function") {
+        // Silently degrade to HTTP sentence queue so user never loses audio
+        // (beginStream will re-set isSpeakingTTS = true only if sentences actually start!)
+        cb(reason);
+        return;
+      }
       this._emitState("");
       if (reason && typeof this.onError === "function") {
         this.onError(reason);
