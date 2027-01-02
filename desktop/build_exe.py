@@ -349,6 +349,8 @@ def _run_pyinstaller_build() -> int:
         "Cython",
         "--exclude-module",
         "pytest",
+        "--exclude-module",
+        "tests",
     ]
     if icon_path.is_file():
         args.extend(["--icon", str(icon_path)])
