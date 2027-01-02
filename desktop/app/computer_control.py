@@ -266,7 +266,7 @@ def _build_control_system_prompt(shell_enabled: bool) -> str:
   "thought": "簡短分析目前畫面狀態、記憶脈絡、上一步結果與下一步策略",
   "speak": "用親切簡短的 1 句話向使用者回報你正在做什麼（在 guide 模式下告訴使用者要點哪裡）",
   "emotion": "confident",
-  "action": "click | double_click | right_click | drag | mouse_back | mouse_forward | type | hotkey | key | scroll | open_app{shell_action_list} | wait | done | ask_user",
+  "action": "click | double_click | right_click | drag | mouse_back | mouse_forward | type | hotkey | key | scroll | open_app | open_url{shell_action_list} | wait | done | ask_user",
   "element_id": null,
   "x": null,
   "y": null,
@@ -278,6 +278,7 @@ def _build_control_system_prompt(shell_enabled: bool) -> str:
   "press_enter": false,
   "keys": [],
   "app": "",
+  "url": "",
 {shell_fields}  "delta": -3,
   "seconds": 1.0,
   "high_risk": false,
@@ -285,18 +286,23 @@ def _build_control_system_prompt(shell_enabled: bool) -> str:
 }}
 
 重要規則：
-1. 【座標精準規則】優先指定 UIA 清單中的 `element_id`（零誤差）。若清單找不到目標而須手動填 `(x, y)`，請**直接填寫這張附圖本身像素座標**（左上角 0,0，右下角為附圖寬高），系統會自動等比例精準換算至真實螢幕像素！
-2. 【進階滑鼠操作能力】你可以完整操作以下滑鼠功能：
+1. 【意圖理解與搜尋關鍵字優化鐵律】執行前務必先理解使用者的真實意圖：
+   - 剝離口語贅詞與後續動作詞（如「幫我」「的」「並打開」「並播放」「點開第一個」「進去看看」），**絕對不可**把動作詞原封不動打進搜尋框！
+   - 若使用者有明顯拼字、歌名、人名或專有名詞筆誤（例如「hanser的室內系的tracker maker並打開」），請自動理解並正規化為正確精準的搜尋關鍵字（例如 `hanser 室內系的TrackMaker`）。
+   - 要在 YouTube / B站 / Google / 抖音 / 蝦皮等網站搜尋時，優先使用 `"action": "open_url"` 搭配 `"url"`（例如 `https://www.youtube.com/results?search_query=hanser+室內系的TrackMaker`），一步直達乾淨的搜尋結果頁！
+2. 【完整達成所有後續步驟（務必跳過廣告）】若使用者要求「搜尋……並打開／播放／點開／進入」，**抵達搜尋結果頁絕對不算完成**！下一步務必查看截圖，**跳過頂部「贊助商廣告 / 廣告 / Sponsored / Ad」卡片**，點擊真正符合目標的影片或連結，確認目標已實際開啟／播放後，才回傳 `"action": "done"`！
+3. 【座標精準規則】優先指定 UIA 清單中的 `element_id`（零誤差）。若清單找不到目標而須手動填 `(x, y)`，請**直接填寫這張附圖本身像素座標**（左上角 0,0，右下角為附圖寬高），系統會自動等比例精準換算至真實螢幕像素！
+4. 【進階滑鼠操作能力】你可以完整操作以下滑鼠功能：
    - `right_click`：點擊滑鼠右鍵（可指定 `element_id` 或 `(x, y)`，用來開啟右鍵功能選單）。
    - `drag`：按住滑鼠不放並平滑移動到 `(x2, y2)` 再鬆開（預設 `"button": "left"`，也支援 `"button": "right"`）。可用於**左鍵長按拖曳框選多個檔案／文字／畫面區域**、拖動檔案、拉動滑桿或拖曳視窗。
    - `mouse_back` / `mouse_forward`：按下滑鼠側鍵「上一頁 (`XBUTTON1`)」或「下一頁 (`XBUTTON2`)」，可在瀏覽器、檔案總管等軟體中快速返回上一頁或前進下一頁（可選擇性附帶 `(x, y)` 指定視窗）。
-3. 【瀏覽器與搜尋鐵律】分辨「瀏覽器網址列」與「網頁內搜尋框」；輸入時指定正確的 `element_id` 並善用 `"replace": true`（先全選清除）與 `"press_enter": true`（打完自動送出）。找不到網頁搜尋框時，用 `hotkey ["ctrl","l"]` 聚焦網址列後輸入直接搜尋網址並 `press_enter: true`。
-4. 【防鬼打牆自我糾錯】若紀錄顯示上一步畫面幾乎沒變、輸入到了錯誤元件、或 LAST 落點偏了，嚴禁重複相同座標或相同輸入！必須立刻換正確 `element_id`、調整座標或改用快捷鍵／直接網址／shell。
-5. 嚴禁點擊或讀取任何 `[PasswordField]`（密碼欄）或已塗黑的密碼管理器視窗；遇到密碼、驗證碼或登入確認請回傳 `"action": "ask_user"`。
-6. 涉及刪除、格式化、登錄檔、解除安裝、關機重啟或付款／轉帳／下單時，務必標記 `"high_risk": true` 並填寫 `"risk_reason"`。
-{shell_rules}8. 任務完成時回傳 `"action": "done"` 並在 `"speak"` 簡潔總結成果。
-9. 開啟常見程式／遊戲請直接用 `"action": "open_app"`。
-10. emotion 僅可從 neutral/happy/excited/confident/thinking/curious/proud/eureka/surprised/bow 選擇。
+5. 【瀏覽器與搜尋防呆】分辨「瀏覽器網址列」與「網頁內搜尋框」；輸入時指定正確的 `element_id` 並善用 `"replace": true`（先全選清除）與 `"press_enter": true`（打完自動送出）。
+6. 【防鬼打牆自我糾錯】若紀錄顯示上一步畫面幾乎沒變、輸入到了錯誤元件、或 LAST 落點偏了，嚴禁重複相同座標或相同輸入！必須立刻換正確 `element_id`、調整座標或改用 `open_url`／快捷鍵／shell。
+7. 嚴禁點擊或讀取任何 `[PasswordField]`（密碼欄）或已塗黑的密碼管理器視窗；遇到密碼、驗證碼或登入確認請回傳 `"action": "ask_user"`。
+8. 涉及刪除、格式化、登錄檔、解除安裝、關機重啟或付款／轉帳／下單時，務必標記 `"high_risk": true` 並填寫 `"risk_reason"`。
+{shell_rules}9. 任務全部完成時才回傳 `"action": "done"` 並在 `"speak"` 簡潔總結成果。
+10. 開啟常見程式／遊戲請直接用 `"action": "open_app"`；開啟指定網址或搜尋結果頁請直接用 `"action": "open_url"`。
+11. emotion 僅可從 neutral/happy/excited/confident/thinking/curious/proud/eureka/surprised/bow 選擇。
 """
 
 
@@ -347,28 +353,49 @@ def _assess_high_risk(action_obj: Dict[str, Any], target_el: Optional[UIElementI
     return None
 
 
+_MULTISTEP_MARKERS = (
+    "然後", "然后", "並且", "并且", "接著", "接着", "之後", "之后", "順便", "顺便",
+    "再幫", "再帮", "再把", "再點", "再点", "再打", "再開", "再开", "再播", "再去", "再找", "再搜", "再看", "再選", "再选",
+    "並打", "并打", "並開", "并开", "並播", "并播", "並點", "并点", "並看", "并看", "並聽", "并听",
+    "並進", "并进", "並選", "并选", "並寫", "并写", "並輸", "并输", "並下", "并下", "並複", "并复",
+    "並訂", "并订", "並留", "并留", "並按", "并按", "並幫", "并帮", "並把", "并把",
+    "點開", "点开", "點進", "点进", "點擊", "点击", "播放", "播一下", "放給我", "放给我",
+    "觀看", "观看", "進去", "进去", "第一個", "第一个", "第一首", "最新那",
+    "下載", "下载", "訂閱", "订阅", "按讚", "点赞", "留言", "評論", "评论", "複製", "复制", "截圖", "截图",
+    "->", "→",
+)
+
+_SEARCH_COMPLEX_MARKERS = (
+    "並", "并", "打開", "打开", "開啟", "开启", "播放", "播", "點", "点",
+    "觀看", "观看", "進去", "进去", "聽", "听", "選", "选", "買", "买",
+    "下載", "下载", "的", "，", ",", "、", "；", ";",
+)
+
+
+def _has_multistep_intent(raw: str, low: str) -> bool:
+    if any(sep in raw for sep in _MULTISTEP_MARKERS):
+        return True
+    if re.search(r"\b(?:and\s+(?:open|play|click|watch|select|download|type)|then\s+)\b", low):
+        return True
+    return False
+
+
 def try_instant_command(goal: str, dry_run: bool = False) -> Optional[Tuple[str, str]]:
     """
-    0.1s Local Instant Command Router (zero LLM API call, zero tokens).
-    Matches safe, unambiguous single-shot OS commands (volume/media, 50+ websites & searches,
-    70+ popular apps & games via Start Menu / Registry resolution).
-    Refuses anything containing high-risk keywords or multi-step conjunctions.
+    Local Instant Command Router for unambiguous, strictly single-step OS commands
+    (volume/media, direct website/app launch, or simple single-keyword web search).
+    Always defers multi-step tasks, follow-up actions ("並打開/播放/點開"), and colloquial/complex
+    search queries to the AI Planner so the AI understands full intent and fixes typos.
     """
     raw = (goal or "").strip()
     if not raw:
         return None
     low = raw.lower()
 
-    # Never shortcut multi-step tasks or high-risk commands
+    # Never shortcut high-risk or multi-step/follow-up tasks
     if any(kw in low for kw in HIGH_RISK_KEYWORDS):
         return None
-    if any(
-        sep in raw
-        for sep in (
-            "然後", "然后", "並且", "并且", "接著", "接着", "再幫我", "再帮我",
-            "並寫", "并写", "並輸入", "并输入", "之後", "之后", "順便", "顺便",
-        )
-    ):
+    if _has_multistep_intent(raw, low):
         return None
 
     # 1. Volume & Media Instant Controls
@@ -397,16 +424,23 @@ def try_instant_command(goal: str, dry_run: bool = False) -> Optional[Tuple[str,
             press_key("media_prev")
         return ("已切回上一首囉！", "instant:media_prev")
 
-    # 2. Direct web search across major sites
+    # 2. Direct web search ONLY for short, clean, single-step keyword queries
+    #    (colloquial phrasing, typos/long phrases, or follow-up verbs go to AI Planner!)
     m_search = _SEARCH_CMD_RE.match(raw)
     if m_search:
         site = m_search.group(1).strip().lower()
         query_text = m_search.group(2).strip().rstrip("。！!？?")
-        if query_text and site in INSTANT_SEARCH_TEMPLATES:
+        if (
+            query_text
+            and len(query_text) <= 16
+            and not any(m in query_text for m in _SEARCH_COMPLEX_MARKERS)
+            and site in INSTANT_SEARCH_TEMPLATES
+        ):
             target_url = INSTANT_SEARCH_TEMPLATES[site].format(q=urllib.parse.quote(query_text))
             if not dry_run:
                 webbrowser.open(target_url)
-            return (f"已為你直接開啟 {m_search.group(1)} 搜尋「{query_text}」！（本機 0.1 秒直達，零 Token 消耗）", f"instant:search:{site}")
+            return (f"已為你直接開啟 {m_search.group(1)} 搜尋「{query_text}」！", f"instant:search:{site}")
+        return None
 
     # 3. Direct open URL, well-known website, or popular local app/game
     m_open = re.match(
@@ -424,11 +458,11 @@ def try_instant_command(goal: str, dry_run: bool = False) -> Optional[Tuple[str,
         if t_low in INSTANT_SITE_MAP:
             if not dry_run:
                 webbrowser.open(INSTANT_SITE_MAP[t_low])
-            return (f"已為你直接開啟 {target}！（本機 0.1 秒直達，零 Token 消耗）", f"instant:open_site:{t_low}")
+            return (f"已為你直接開啟 {target}！", f"instant:open_site:{t_low}")
         if t_low in APP_ALIASES or target in APP_ALIASES:
             if not dry_run:
                 open_application(target)
-            return (f"已為你直接開啟「{target}」囉！（本機 0.1 秒直達，零 Token 消耗）", f"instant:open_app:{t_low}")
+            return (f"已為你直接開啟「{target}」囉！", f"instant:open_app:{t_low}")
 
     return None
 
@@ -1278,6 +1312,18 @@ class ComputerControlService:
             opened = open_application(app_name)
             time.sleep(0.7)
             return f"open_app({opened})"
+
+        if act == "open_url":
+            raw_url = str(action_obj.get("url") or action_obj.get("text") or "").strip()
+            if not re.match(r"^https?://", raw_url, re.IGNORECASE):
+                raise ValueError(f"open_url 僅允許 http:// 或 https:// 網址：{raw_url}")
+            parsed = urllib.parse.urlsplit(raw_url)
+            safe_path = urllib.parse.quote(urllib.parse.unquote(parsed.path), safe="/:@!$&'()*+,;=-._~")
+            safe_query = urllib.parse.quote(urllib.parse.unquote(parsed.query), safe="=&+/:@!$'()*,-._~")
+            safe_url = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, safe_path, safe_query, parsed.fragment))
+            webbrowser.open(safe_url)
+            time.sleep(1.8)
+            return f"open_url({safe_url[:140]})"
 
         if act == "wait":
             secs = max(0.2, min(5.0, float(action_obj.get("seconds", 1.0))))

@@ -73,11 +73,13 @@ class PhoneControlService(private val app: HanserMobileApp) {
 }
 
 重要規則：
-1. 點擊按鈕或輸入框時，優先指定清單中的 `element_id`；若清單找不到則直接給螢幕像素 `(x, y)`。
-2. 嚴禁點擊或讀取任何 `[PasswordField]`（密碼欄）或密碼管理器；遇到密碼、驗證碼、指紋／人臉辨識或登入確認，請回傳 `"action": "ask_user"`。
-3. 涉及刪除、解除安裝、重置系統、付款／轉帳／下單或敏感授權時，請務必標記 `"high_risk": true` 並填寫 `"risk_reason"`。
-4. 若要開啟 App，可直接用 `"action": "open_app", "app": "YouTube"`（或中文 App 名稱）。
-5. 任務完成時回傳 `"action": "done"` 並在 `"speak"` 告知結果。"""
+1. 【意圖理解與搜尋關鍵字優化】先理解使用者的真實意圖，將口語贅詞與後續動作詞（如「幫我」「的」「並打開」「並播放」「第一個」）從搜尋字中剝離，並自動修正明顯的拼字／歌名／專有名詞筆誤（例如「hanser的室內系的tracker maker並打開」→ 搜尋詞應為 `hanser 室內系的TrackMaker`，不可把「並打開」打進搜尋框！）。
+2. 【完整達成所有後續步驟（跳過廣告）】若使用者要求「搜尋……並打開／播放／點開」，抵達搜尋結果頁不算完成！下一步務必跳過頂部「贊助商廣告 / Sponsored / Ad」卡片，點擊真正目標項目並確認已開啟後再回傳 `"action": "done"`。
+3. 點擊按鈕或輸入框時，優先指定清單中的 `element_id`；若清單找不到則直接給螢幕像素 `(x, y)`。
+4. 嚴禁點擊或讀取任何 `[PasswordField]`（密碼欄）或密碼管理器；遇到密碼、驗證碼、指紋／人臉辨識或登入確認，請回傳 `"action": "ask_user"`。
+5. 涉及刪除、解除安裝、重置系統、付款／轉帳／下單或敏感授權時，請務必標記 `"high_risk": true` 並填寫 `"risk_reason"`。
+6. 若要開啟 App，可直接用 `"action": "open_app", "app": "YouTube"`（或中文 App 名稱）。
+7. 任務全部完成時才回傳 `"action": "done"` 並在 `"speak"` 告知結果。"""
     }
 
     fun getStatus(): Map<String, Any?> {
@@ -165,7 +167,13 @@ class PhoneControlService(private val app: HanserMobileApp) {
         val svc = HanserAccessibilityService.instance ?: return null
         val low = goal.lowercase()
         if (HIGH_RISK_KEYWORDS.any { low.contains(it) }) return null
-        if (listOf("然後", "然后", "並且", "并且", "接著", "接着", "再幫我", "再帮我").any { goal.contains(it) }) return null
+        val multiStepMarkers = listOf(
+            "然後", "然后", "並且", "并且", "接著", "接着", "之後", "之后", "順便", "顺便",
+            "再幫", "再帮", "再把", "再點", "再点", "再打", "再開", "再开", "再播", "再去", "再找", "再搜",
+            "並", "并", "點開", "点开", "點進", "点进", "點擊", "点击", "播放", "觀看", "观看",
+            "搜尋", "搜索", "找一下", "查一下", "第一個", "第一个", "下載", "下载", "->", "→"
+        )
+        if (multiStepMarkers.any { goal.contains(it) }) return null
 
         if (Regex("^(?:幫我|帮我|請|请)?(?:回|返回)(?:主畫面|桌面|首頁|home)$").matches(low)) {
             svc.performHomeAction()
@@ -179,7 +187,7 @@ class PhoneControlService(private val app: HanserMobileApp) {
         if (mOpen != null) {
             val target = mOpen.groupValues[1].trim().trimEnd('。', '！', '!', '？', '?')
             val opened = svc.openAppByQuery(target)
-            if (opened != null) return "已幫你直接開啟「$opened」囉！（本機 0.1 秒直達，零 Token 消耗）"
+            if (opened != null) return "已幫你直接開啟「$opened」囉！"
         }
         return null
     }
