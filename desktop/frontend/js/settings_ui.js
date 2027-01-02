@@ -147,11 +147,12 @@ export class SettingsUI {
       "cloud-voice": "雲端極速語音版",
       "remote-voice": "自建節點語音版",
       "full-local": "完整離線本機版",
+      "custom": "自訂版",
     };
     const edLabel = editionLabels[this.draftConfig.edition] || this.draftConfig.edition;
-    this.editionBadge.textContent = edLabel;
+    setTranslatedText(this.editionBadge, edLabel);
     const sbEd = document.getElementById("settings-sidebar-edition");
-    if (sbEd) sbEd.textContent = edLabel;
+    if (sbEd) setTranslatedText(sbEd, edLabel);
 
     try {
       const [memRes, modRes, secRes, sovRes, charRes, danceRes, watchRes] = await Promise.all([

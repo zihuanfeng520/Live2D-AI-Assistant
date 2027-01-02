@@ -118,8 +118,10 @@ export class SettingsUI {
       "cloud-voice": "雲端極速語音版",
       "remote-voice": "自建節點語音版",
       "full-local": "完整離線本機版",
+      "custom": "自訂版",
     };
-    this.editionBadge.textContent = editionLabels[this.draftConfig.edition] || this.draftConfig.edition;
+    const edLabel = editionLabels[this.draftConfig.edition] || this.draftConfig.edition;
+    setTranslatedText(this.editionBadge, edLabel);
 
     try {
       const [memRes, modRes, secRes, charRes, danceRes, watchRes] = await Promise.all([
