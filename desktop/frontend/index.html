@@ -15,8 +15,9 @@
 </head>
 <body>
   <div id="app-root">
-    <!-- 3D MMD WebGL Stage -->
+    <!-- 3D MMD WebGL Stage + Live2D Cubism 3/4/5 Overlay Canvas -->
     <canvas id="mmd-canvas"></canvas>
+    <canvas id="live2d-canvas" style="display:none;"></canvas>
 
     <!-- Loading Overlay -->
     <div id="loading-overlay" class="loading-overlay">
@@ -72,7 +73,7 @@
       <div class="drop-overlay-card">
         <span data-icon="upload" data-size="28"></span>
         <strong>放開即可匯入至桌面助理</strong>
-        <span>支援 <code>.vmd</code> 舞蹈（可同時拖入 <code>.mp3/.wav</code> 配樂）或 <code>.zip</code> PMX 模型包</span>
+        <span>支援 <code>.vmd</code> 舞蹈（可同時拖入 <code>.mp3/.wav</code> 配樂）或 <code>.zip</code> PMX／Live2D 模型包</span>
       </div>
     </div>
 

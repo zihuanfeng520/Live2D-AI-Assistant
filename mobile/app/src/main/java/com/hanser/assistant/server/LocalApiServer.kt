@@ -1284,11 +1284,49 @@ class LocalApiServer(
                 }
 
                 // -----------------------------------------------------------
+                // Live2D Cubism Core Runtime Caching Proxy (official CDN + offline cache)
+                // -----------------------------------------------------------
+                get("/api/live2d/core.js") {
+                    val cacheDir = java.io.File(appContext.filesDir, "live2d_cache").apply { mkdirs() }
+                    val cacheFile = java.io.File(cacheDir, "live2dcubismcore.min.js")
+                    if (!cacheFile.isFile || cacheFile.length() < 50_000L) {
+                        try {
+                            val client = okhttp3.OkHttpClient.Builder()
+                                .connectTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
+                                .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+                                .followRedirects(true)
+                                .build()
+                            val req = okhttp3.Request.Builder()
+                                .url("https://cubism.live2d.com/sdk-web/cubismcore/live2dcubismcore.min.js")
+                                .get()
+                                .build()
+                            client.newCall(req).execute().use { resp ->
+                                if (!resp.isSuccessful) {
+                                    call.respondJson(mapOf("detail" to "Live2D Core 下載失敗 HTTP ${resp.code}"), HttpStatusCode.BadGateway)
+                                    return@get
+                                }
+                                val data = resp.body?.bytes() ?: ByteArray(0)
+                                val tmp = java.io.File(cacheDir, "live2dcubismcore.min.js.tmp")
+                                tmp.writeBytes(data)
+                                if (cacheFile.exists()) cacheFile.delete()
+                                tmp.renameTo(cacheFile)
+                            }
+                        } catch (e: Exception) {
+                            call.respondJson(mapOf("detail" to "無法載入 Live2D Cubism Core：${e.message}"), HttpStatusCode.BadGateway)
+                            return@get
+                        }
+                    }
+                    call.respondBytes(cacheFile.readBytes(), ContentType.Application.JavaScript)
+                }
+
+                // -----------------------------------------------------------
                 // Asset Serving (/assets/{category}/{rel...}) & Frontend Static Files
                 // -----------------------------------------------------------
                 get("/assets/{category}/{rel...}") {
                     val cat = call.parameters["category"].orEmpty()
-                    val rel = call.parameters.getAll("rel")?.joinToString("/") { URLDecoder.decode(it, "UTF-8") }.orEmpty()
+                    val rel = call.parameters.getAll("rel")?.joinToString("/") { seg ->
+                        if ('%' in seg) URLDecoder.decode(seg.replace("+", "%2B"), "UTF-8") else seg
+                    }.orEmpty()
                     val pair = app.assetCatalog.openAssetStream(cat, rel)
                     if (pair == null) {
                         call.respondJson(mapOf("detail" to "Asset not found: $cat/$rel"), HttpStatusCode.NotFound)

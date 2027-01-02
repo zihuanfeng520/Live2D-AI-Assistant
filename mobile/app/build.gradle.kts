@@ -13,8 +13,8 @@ android {
         // targetSdk 35 (Android 15) ensures Android 14/15/16+ installs cleanly with zero legacy-target block.
         minSdk = 26
         targetSdk = 35
-        versionCode = 24
-        versionName = "2.9.0-mobile"
+        versionCode = 25
+        versionName = "2.10.0-mobile"
     }
 
     flavorDimensions += "edition"
@@ -53,7 +53,7 @@ android {
 
     androidResources {
         // Keep 3D PMX/VMD/GLB/audio assets uncompressed for zero-copy streaming & faster WebGL loading
-        noCompress += listOf("pmx", "vmd", "glb", "wav", "mp3", "ogg", "tga", "spa", "sph")
+        noCompress += listOf("pmx", "vmd", "glb", "moc3", "wav", "mp3", "ogg", "tga", "spa", "sph")
     }
 
     packaging {

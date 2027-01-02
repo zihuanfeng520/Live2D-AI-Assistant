@@ -1,0 +1,190 @@
+{
+  "license": "CC0-1.0",
+  "spec": "Live2D Cubism Motion3 (Version 3) Standard Parameters",
+  "idle": [
+    {
+      "id": "idle_gentle",
+      "label": "待機・柔和呼吸",
+      "file": "idle_gentle.motion3.json",
+      "loop": true,
+      "duration": 6.4
+    },
+    {
+      "id": "idle_sway",
+      "label": "待機・輕快搖擺",
+      "file": "idle_sway.motion3.json",
+      "loop": true,
+      "duration": 5.6
+    },
+    {
+      "id": "idle_look_around",
+      "label": "待機・好奇張望",
+      "file": "idle_look_around.motion3.json",
+      "loop": true,
+      "duration": 8.0
+    },
+    {
+      "id": "idle_breathe",
+      "label": "待機・深呼吸放鬆",
+      "file": "idle_breathe.motion3.json",
+      "loop": true,
+      "duration": 7.2
+    },
+    {
+      "id": "idle_daydream",
+      "label": "待機・托腮發呆",
+      "file": "idle_daydream.motion3.json",
+      "loop": true,
+      "duration": 7.6
+    }
+  ],
+  "emotions": {
+    "neutral": {
+      "id": "neutral",
+      "label": "一般",
+      "file": "neutral.motion3.json",
+      "loop": false,
+      "duration": 2.4
+    },
+    "happy": {
+      "id": "happy",
+      "label": "開心",
+      "file": "happy.motion3.json",
+      "loop": false,
+      "duration": 3.4
+    },
+    "excited": {
+      "id": "excited",
+      "label": "元氣加油",
+      "file": "excited.motion3.json",
+      "loop": false,
+      "duration": 3.2
+    },
+    "shy": {
+      "id": "shy",
+      "label": "害羞",
+      "file": "shy.motion3.json",
+      "loop": false,
+      "duration": 3.8
+    },
+    "confident": {
+      "id": "confident",
+      "label": "自信",
+      "file": "confident.motion3.json",
+      "loop": false,
+      "duration": 3.4
+    },
+    "impatient": {
+      "id": "impatient",
+      "label": "不耐煩",
+      "file": "impatient.motion3.json",
+      "loop": false,
+      "duration": 3.2
+    },
+    "thinking": {
+      "id": "thinking",
+      "label": "思考",
+      "file": "thinking.motion3.json",
+      "loop": false,
+      "duration": 3.8
+    },
+    "stretching": {
+      "id": "stretching",
+      "label": "伸展",
+      "file": "stretching.motion3.json",
+      "loop": false,
+      "duration": 4.2
+    },
+    "surprised": {
+      "id": "surprised",
+      "label": "驚訝",
+      "file": "surprised.motion3.json",
+      "loop": false,
+      "duration": 2.6
+    },
+    "wave": {
+      "id": "wave",
+      "label": "揮手問好",
+      "file": "wave.motion3.json",
+      "loop": false,
+      "duration": 3.4
+    },
+    "cheer": {
+      "id": "cheer",
+      "label": "雙手歡呼",
+      "file": "cheer.motion3.json",
+      "loop": false,
+      "duration": 3.4
+    },
+    "bow": {
+      "id": "bow",
+      "label": "禮貌鞠躬",
+      "file": "bow.motion3.json",
+      "loop": false,
+      "duration": 3.4
+    },
+    "sad": {
+      "id": "sad",
+      "label": "難過安慰",
+      "file": "sad.motion3.json",
+      "loop": false,
+      "duration": 4.0
+    },
+    "eureka": {
+      "id": "eureka",
+      "label": "靈光一閃",
+      "file": "eureka.motion3.json",
+      "loop": false,
+      "duration": 3.2
+    },
+    "proud": {
+      "id": "proud",
+      "label": "自豪挺胸",
+      "file": "proud.motion3.json",
+      "loop": false,
+      "duration": 3.4
+    },
+    "curious": {
+      "id": "curious",
+      "label": "好奇張望",
+      "file": "curious.motion3.json",
+      "loop": false,
+      "duration": 3.4
+    },
+    "sleepy": {
+      "id": "sleepy",
+      "label": "犯睏想睡",
+      "file": "sleepy.motion3.json",
+      "loop": false,
+      "duration": 4.4
+    },
+    "hand_raise": {
+      "id": "hand_raise",
+      "label": "舉手回應",
+      "file": "hand_raise.motion3.json",
+      "loop": false,
+      "duration": 3.0
+    },
+    "present": {
+      "id": "present",
+      "label": "展示／說明",
+      "file": "present.motion3.json",
+      "loop": false,
+      "duration": 3.4
+    },
+    "guard": {
+      "id": "guard",
+      "label": "害羞交手",
+      "file": "guard.motion3.json",
+      "loop": false,
+      "duration": 3.4
+    },
+    "hair_flip": {
+      "id": "hair_flip",
+      "label": "撩頭髮",
+      "file": "hair_flip.motion3.json",
+      "loop": false,
+      "duration": 3.2
+    }
+  }
+}

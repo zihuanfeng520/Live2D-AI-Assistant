@@ -938,41 +938,45 @@ class HanserApp {
     document.getElementById("btn-win-move").addEventListener("mousedown", startWindowMove);
     // Alt+Left-drag repositions window; Ctrl+click interacts in desktop-locked mode;
     // in Normal Window Mode, a quick left tap (<6px drag, <320ms) directly pats/teases Hanser without holding Ctrl!
-    const canvasEl = document.getElementById("mmd-canvas");
-    let canvasDown = null;
-    canvasEl.addEventListener("mousedown", (e) => {
-      if (e.button !== 0) return;
-      if (this.isDesktopApp && e.altKey) {
-        startWindowMove(e);
-        return;
-      }
-      if (e.ctrlKey && this.config?.character?.touch_interaction_enabled !== false) {
-        e.preventDefault();
-        e.stopPropagation();
-        this.handleCharacterTouch(e.clientX, e.clientY);
-        return;
-      }
-      if (!this.config?.window?.desktop_mode && this.config?.character?.touch_interaction_enabled !== false) {
-        canvasDown = { x: e.clientX, y: e.clientY, t: Date.now() };
-      }
-    });
-    canvasEl.addEventListener("mouseup", (e) => {
-      if (e.button !== 0 || !canvasDown) return;
-      const dx = e.clientX - canvasDown.x;
-      const dy = e.clientY - canvasDown.y;
-      const dt = Date.now() - canvasDown.t;
-      canvasDown = null;
-      if (
-        !this.config?.window?.desktop_mode &&
-        !e.altKey &&
-        !e.ctrlKey &&
-        this.config?.character?.touch_interaction_enabled !== false &&
-        Math.hypot(dx, dy) < 6 &&
-        dt < 320
-      ) {
-        this.handleCharacterTouch(e.clientX, e.clientY);
-      }
-    });
+    const bindStageCanvasInteraction = (canvasEl) => {
+      if (!canvasEl) return;
+      let canvasDown = null;
+      canvasEl.addEventListener("mousedown", (e) => {
+        if (e.button !== 0) return;
+        if (this.isDesktopApp && e.altKey) {
+          startWindowMove(e);
+          return;
+        }
+        if (e.ctrlKey && this.config?.character?.touch_interaction_enabled !== false) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.handleCharacterTouch(e.clientX, e.clientY);
+          return;
+        }
+        if (!this.config?.window?.desktop_mode && this.config?.character?.touch_interaction_enabled !== false) {
+          canvasDown = { x: e.clientX, y: e.clientY, t: Date.now() };
+        }
+      });
+      canvasEl.addEventListener("mouseup", (e) => {
+        if (e.button !== 0 || !canvasDown) return;
+        const dx = e.clientX - canvasDown.x;
+        const dy = e.clientY - canvasDown.y;
+        const dt = Date.now() - canvasDown.t;
+        canvasDown = null;
+        if (
+          !this.config?.window?.desktop_mode &&
+          !e.altKey &&
+          !e.ctrlKey &&
+          this.config?.character?.touch_interaction_enabled !== false &&
+          Math.hypot(dx, dy) < 6 &&
+          dt < 320
+        ) {
+          this.handleCharacterTouch(e.clientX, e.clientY);
+        }
+      });
+    };
+    bindStageCanvasInteraction(document.getElementById("mmd-canvas"));
+    bindStageCanvasInteraction(document.getElementById("live2d-canvas"));
     document.getElementById("resize-grip").addEventListener("mousedown", (e) => {
       if (!this.isDesktopApp || e.button !== 0) return;
       e.preventDefault();
@@ -1737,11 +1741,11 @@ class HanserApp {
       if (zipFile) {
         const fd = new FormData();
         fd.append("file", zipFile, zipFile.name);
-        this.showToast(`正在匯入 PMX 模型包：${zipFile.name}...`, "info");
+        this.showToast(`正在匯入角色模型包：${zipFile.name}...`, "info");
         try {
           const resp = await fetch("/api/pmx/import", { method: "POST", body: fd });
           const data = await resp.json();
-          if (!resp.ok) throw new Error(data.detail || "匯入 PMX 失敗");
+          if (!resp.ok) throw new Error(data.detail || "匯入模型包失敗");
           this.pmxModels = data.pmx_models || this.pmxModels;
           this.characterCards = data.character_cards || this.characterCards;
           if (this._loadedModelId === "starter_lumi" && this.pmxModels.length > 0) {
@@ -1756,7 +1760,7 @@ class HanserApp {
         return;
       }
 
-      this.showToast("請拖入 .vmd 舞蹈檔（可配 .mp3/.wav）或包含 .pmx 的 .zip 壓縮檔。", "info", 3800);
+      this.showToast("請拖入 .vmd 舞蹈檔（可配 .mp3/.wav）或包含 PMX／Live2D 的 .zip 壓縮檔。", "info", 3800);
     });
   }
 

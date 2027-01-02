@@ -7,6 +7,7 @@ import logging
 import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
 from app.config import AppConfig
 from app.paths import get_assets_root, get_models_cache_dir
@@ -117,6 +118,16 @@ def _quick_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def _encode_asset_url(category: str, rel_posix: str) -> str:
+    encoded = "/".join(quote(seg, safe="") for seg in rel_posix.replace("\\", "/").split("/") if seg)
+    return f"/assets/{category}/{encoded}"
+
+
+def _find_live2d_model3(folder: Path) -> Optional[Path]:
+    cands = sorted(folder.rglob("*.model3.json"), key=lambda p: (len(p.parts), p.name.lower()))
+    return cands[0] if cands else None
+
+
 class ModelManager:
     """Manages existing character assets and downloadable local AI models."""
 
@@ -124,46 +135,86 @@ class ModelManager:
         self._downloading: Dict[str, dict] = {}
 
     def discover_pmx_models(self) -> List[Dict[str, Any]]:
-        pmx_root = get_assets_root() / "pmx"
+        assets_root = get_assets_root()
+        pmx_root = assets_root / "pmx"
+        live2d_root = assets_root / "live2d"
         models: List[Dict[str, Any]] = []
-        if not pmx_root.is_dir():
-            return models
-        for folder in sorted(pmx_root.iterdir()):
-            if not folder.is_dir():
-                continue
-            pmx_files = sorted(folder.glob("*.pmx"))
-            vrm_files = sorted(folder.glob("*.vrm"))
-            glb_files = sorted(list(folder.glob("*.glb")) + list(folder.glob("*.gltf")))
-            if pmx_files:
-                primary = next(
-                    (p for p in pmx_files if p.stem.lower() in ("hanser", "hanser_ver1.0", "wolf")),
-                    pmx_files[0],
+        seen_ids: set[str] = set()
+
+        if pmx_root.is_dir():
+            for folder in sorted(pmx_root.iterdir()):
+                if not folder.is_dir():
+                    continue
+                pmx_files = sorted(folder.glob("*.pmx"))
+                vrm_files = sorted(folder.glob("*.vrm"))
+                glb_files = sorted(list(folder.glob("*.glb")) + list(folder.glob("*.gltf")))
+                l2d_file = _find_live2d_model3(folder)
+                if pmx_files:
+                    primary = next(
+                        (p for p in pmx_files if p.stem.lower() in ("hanser", "hanser_ver1.0", "wolf")),
+                        pmx_files[0],
+                    )
+                    fmt = "pmx"
+                elif vrm_files:
+                    primary = vrm_files[0]
+                    fmt = "vrm"
+                elif glb_files:
+                    primary = glb_files[0]
+                    fmt = "glb"
+                elif l2d_file is not None:
+                    primary = l2d_file
+                    fmt = "live2d"
+                else:
+                    continue
+                size = _dir_size_bytes(folder)
+                rel_posix = primary.relative_to(pmx_root).as_posix()
+                seen_ids.add(folder.name)
+                models.append(
+                    {
+                        "id": folder.name,
+                        "name": PMX_DISPLAY_NAMES.get(folder.name, f"{folder.name} (Live2D)" if fmt == "live2d" else folder.name),
+                        "url": _encode_asset_url("pmx", rel_posix),
+                        "file": primary.name,
+                        "format": fmt,
+                        "size_bytes": size,
+                        "size_label": _format_size(size),
+                        "installed": True,
+                        "protected": folder.name in PMX_DISPLAY_NAMES,
+                        "purpose": "Live2D 角色模型（Cubism 3/4/5）" if fmt == "live2d" else "3D 角色模型與貼圖資產（支援 PMX / VRM / GLB）",
+                    }
                 )
-                fmt = "pmx"
-            elif vrm_files:
-                primary = vrm_files[0]
-                fmt = "vrm"
-            elif glb_files:
-                primary = glb_files[0]
-                fmt = "glb"
-            else:
-                continue
-            size = _dir_size_bytes(folder)
-            rel_pmx = primary.relative_to(pmx_root).as_posix()
-            models.append(
-                {
-                    "id": folder.name,
-                    "name": PMX_DISPLAY_NAMES.get(folder.name, folder.name),
-                    "url": f"/assets/pmx/{rel_pmx}",
-                    "file": primary.name,
-                    "format": fmt,
-                    "size_bytes": size,
-                    "size_label": _format_size(size),
-                    "installed": True,
-                    "protected": folder.name in PMX_DISPLAY_NAMES,
-                    "purpose": "3D 角色模型與貼圖資產（支援 PMX / VRM / GLB）",
-                }
-            )
+
+        if live2d_root.is_dir():
+            for folder in sorted(live2d_root.iterdir()):
+                if not folder.is_dir():
+                    continue
+                l2d_file = _find_live2d_model3(folder)
+                if l2d_file is None:
+                    continue
+                mid = folder.name if folder.name not in seen_ids else f"l2d_{folder.name}"
+                seen_ids.add(mid)
+                # Compute runtime asset size (excluding huge optional .psd/.cmo3 editor source files if present)
+                size = sum(
+                    p.stat().st_size
+                    for p in folder.rglob("*")
+                    if p.is_file() and p.suffix.lower() not in (".psd", ".psd2live", ".cmo3", ".can3")
+                )
+                rel_posix = l2d_file.relative_to(live2d_root).as_posix()
+                models.append(
+                    {
+                        "id": mid,
+                        "name": f"{folder.name} (Live2D)",
+                        "url": _encode_asset_url("live2d", rel_posix),
+                        "file": l2d_file.name,
+                        "format": "live2d",
+                        "size_bytes": size,
+                        "size_label": _format_size(size),
+                        "installed": True,
+                        "protected": False,
+                        "purpose": "Live2D 角色模型（Cubism 3/4/5）",
+                    }
+                )
+
         return models
 
     def discover_vmd_motions(self) -> List[Dict[str, Any]]:

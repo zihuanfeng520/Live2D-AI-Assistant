@@ -5,30 +5,103 @@
  */
 
 const utf8Fatal = new TextDecoder("utf-8", { fatal: true });
-let sjisDecoder = null;
-let gbkDecoder = null;
-try { sjisDecoder = new TextDecoder("shift_jis"); } catch {}
-try { gbkDecoder = new TextDecoder("gbk"); } catch {}
+const _legacyDecoders = [];
+for (const [enc, label] of [
+  ["gb18030", "gb18030"],
+  ["gbk", "gb18030"],
+  ["big5", "big5"],
+  ["shift_jis", "cp932"],
+  ["euc-kr", "cp949"],
+  ["windows-1252", "cp1252"],
+]) {
+  if (_legacyDecoders.some((d) => d.kind === label)) continue;
+  try {
+    _legacyDecoders.push({ kind: label, dec: new TextDecoder(enc, { fatal: true }) });
+  } catch {}
+}
+
+function scoreDecodedFilename(bytes, kind, text) {
+  let score = 0;
+  let nonAscii = 0;
+  let cjkCount = 0;
+  let kanaCount = 0;
+  let hangulCount = 0;
+  for (let i = 0; i < text.length; i++) {
+    const cp = text.codePointAt(i);
+    if (cp > 0xffff) i++;
+    if (cp === 0xfffd || cp < 0x20) return -1e6;
+    if (cp <= 0x7e) { score += 1; continue; }
+    nonAscii++;
+    if ((cp >= 0x3041 && cp <= 0x30fa) || cp === 0x30fc) { kanaCount++; score += 10; }
+    else if (cp >= 0xac00 && cp <= 0xd7a3) { hangulCount++; score += 7; }
+    else if (cp >= 0x4e00 && cp <= 0x9fff) { cjkCount++; score += 5; }
+    else if ((cp >= 0x00c0 && cp <= 0x024f) || (cp >= 0x0400 && cp <= 0x04ff)) { score += 4; }
+    else if ((cp >= 0x3000 && cp <= 0x303f) || (cp >= 0xff01 && cp <= 0xff5e)) { score += 2; }
+    else { score -= 10; }
+  }
+  if (!nonAscii) return score;
+  if (kind === "gb18030") {
+    let i = 0, lv1 = 0, other = 0;
+    while (i < bytes.length) {
+      const b = bytes[i];
+      if (b < 0x80) i++;
+      else if (i + 1 < bytes.length) {
+        const b2 = bytes[i + 1];
+        if (b >= 0xb0 && b <= 0xd7 && b2 >= 0xa1 && b2 <= 0xfe) lv1++;
+        else other++;
+        i += 2;
+      } else i++;
+    }
+    score += lv1 * 6 - other * 4;
+  } else if (kind === "big5") {
+    let i = 0, lv1 = 0, lv2 = 0;
+    while (i < bytes.length) {
+      const b = bytes[i];
+      if (b < 0x80) i++;
+      else if (i + 1 < bytes.length) {
+        const code = (b << 8) | bytes[i + 1];
+        if (code >= 0xa440 && code <= 0xc67e) lv1++;
+        else lv2++;
+        i += 2;
+      } else i++;
+    }
+    score += lv1 * 5 - lv2 * 5;
+  } else if (kind === "cp932") {
+    score += kanaCount > 0 ? kanaCount * 6 : -6;
+  } else if (kind === "cp949") {
+    if (cjkCount > 0 && hangulCount > 0) score -= cjkCount * 12 + hangulCount * 4;
+    else if (hangulCount > 0) score += hangulCount * 6;
+    else score -= 10;
+  } else if (kind === "cp1252") {
+    let highPairs = 0;
+    for (let j = 0; j < bytes.length - 1; j++) {
+      if (bytes[j] >= 0x80 && bytes[j + 1] >= 0x80) highPairs++;
+    }
+    score -= highPairs * 8;
+  }
+  return score;
+}
 
 function decodeZipFilename(bytes, isUtf8Flag) {
   if (isUtf8Flag) {
-    try { return utf8Fatal.decode(bytes); } catch {}
+    try { return utf8Fatal.decode(bytes).normalize("NFC"); } catch {}
   }
-  // Try strict UTF-8 first
   try {
-    return utf8Fatal.decode(bytes);
+    return utf8Fatal.decode(bytes).normalize("NFC");
   } catch {
-    // Non-UTF-8 legacy zip (common in Japanese/Chinese MMD archives)
-    // Prefer Shift-JIS if valid Japanese MMD markers appear, else GBK
-    const sjis = sjisDecoder ? sjisDecoder.decode(bytes) : "";
-    const gbk = gbkDecoder ? gbkDecoder.decode(bytes) : "";
-    if (sjis && !sjis.includes("\uFFFD")) {
-      return sjis;
+    let best = "";
+    let bestScore = -Infinity;
+    for (const { kind, dec } of _legacyDecoders) {
+      try {
+        const cand = dec.decode(bytes);
+        const sc = scoreDecodedFilename(bytes, kind, cand);
+        if (sc > bestScore) {
+          bestScore = sc;
+          best = cand;
+        }
+      } catch {}
     }
-    if (gbk && !gbk.includes("\uFFFD")) {
-      return gbk;
-    }
-    return sjis || gbk || new TextDecoder().decode(bytes);
+    return (best || new TextDecoder().decode(bytes)).normalize("NFC");
   }
 }
 

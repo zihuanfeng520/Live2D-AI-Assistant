@@ -10,9 +10,16 @@ import com.hanser.assistant.model.PersonaProfile
 import com.hanser.assistant.model.SILVER_WOLF_BG
 import com.hanser.assistant.model.SILVER_WOLF_STYLE
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
-import java.util.zip.ZipInputStream
+import java.net.URLEncoder
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
+import java.text.Normalizer
+import java.util.zip.Inflater
 
 /**
  * Unified Asset, Multi-Character Card & Dance Manager reading seamlessly from both:
@@ -26,6 +33,7 @@ class AssetCatalog(private val context: Context) {
     private val cardsDir = File(context.filesDir, "characters").apply { mkdirs() }
     private val danceDir = File(customRoot, "dance").apply { mkdirs() }
     private val customPmxDir = File(customRoot, "pmx").apply { mkdirs() }
+    private val customLive2dDir = File(customRoot, "live2d").apply { mkdirs() }
 
     private val pmxDisplayNames = mapOf(
         "hanserdress" to "Hanser 小禮服（新版）",
@@ -41,27 +49,51 @@ class AssetCatalog(private val context: Context) {
     private val audioExts = setOf(".mp3", ".wav", ".ogg", ".m4a", ".flac")
     private val allowedAssetExts = setOf(
         ".pmx", ".vrm", ".glb", ".gltf", ".bin", ".webp",
+        ".moc3", ".json",
         ".vmd", ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".spa", ".sph",
         ".wav", ".mp3", ".ogg", ".m4a", ".flac"
     )
 
-    private fun sanitizeId(raw: String): String =
-        raw.trim().replace(Regex("[^a-zA-Z0-9_\\-\\u4e00-\\u9fff]+"), "_").trim('_').lowercase().take(48)
-            .ifBlank { "custom" }
+    private fun sanitizeId(raw: String): String {
+        val nfc = Normalizer.normalize(raw.trim(), Normalizer.Form.NFC)
+        val cleaned = nfc.replace(Regex("[<>:\"/\\\\|?*\\x00-\\x1f\\s]+"), "_")
+            .replace(Regex("_+"), "_")
+            .trim('.', '_', ' ')
+            .take(64)
+        return if (cleaned.isBlank() || cleaned == "." || cleaned == "..") "custom" else cleaned
+    }
+
+    private fun encodeAssetUrl(category: String, relPath: String): String {
+        val encoded = relPath.replace("\\", "/")
+            .split("/")
+            .filter { it.isNotEmpty() }
+            .joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+        return "/assets/$category/$encoded"
+    }
+
+    private fun findLive2dModel3(folder: File): File? =
+        folder.walkTopDown()
+            .filter { it.isFile && it.name.lowercase().endsWith(".model3.json") }
+            .sortedWith(compareBy({ it.relativeTo(folder).path.count { c -> c == File.separatorChar } }, { it.name.lowercase() }))
+            .firstOrNull()
 
     /** Resolves an asset path under /assets/{category}/{relPath} from user files first, then APK assets. */
     fun openAssetStream(category: String, relPath: String): Pair<InputStream, Long>? {
-        if (category !in setOf("pmx", "action", "idle_voices", "voice", "dance", "characters", "scenes")) return null
-        val norm = relPath.replace("\\", "/").trimStart('/')
+        if (category !in setOf("pmx", "live2d", "action", "idle_voices", "voice", "dance", "characters", "scenes")) return null
+        val norm = Normalizer.normalize(relPath, Normalizer.Form.NFC).replace("\\", "/").trimStart('/')
         if (norm.isEmpty() || norm.split("/").any { it == ".." || it.isEmpty() }) return null
         val ext = "." + norm.substringAfterLast('.', "").lowercase()
         if (ext !in allowedAssetExts) return null
 
-        // 1. User-imported custom assets
-        val userFile = File(File(customRoot, category), norm).canonicalFile
+        // 1. User-imported custom assets (with NFC/NFD fallback)
         val userBase = File(customRoot, category).canonicalFile
+        val userFile = File(userBase, norm).canonicalFile
         if (userFile.path.startsWith(userBase.path) && userFile.isFile) {
             return userFile.inputStream() to userFile.length()
+        }
+        val nfdFile = File(userBase, Normalizer.normalize(norm, Normalizer.Form.NFD)).canonicalFile
+        if (nfdFile.path.startsWith(userBase.path) && nfdFile.isFile) {
+            return nfdFile.inputStream() to nfdFile.length()
         }
 
         // 2. Bundled APK assets under assets/assets/<category>/<norm>
@@ -118,20 +150,41 @@ class AssetCatalog(private val context: Context) {
             )
         }
 
-        // User-imported custom PMX / VRM / GLB folders
+        // User-imported custom PMX / VRM / GLB / Live2D folders under custom/pmx
         customPmxDir.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name }?.forEach { folder ->
             val files = folder.listFiles()?.filter { it.isFile }.orEmpty()
-            val primary = files.firstOrNull { it.extension.equals("pmx", true) }
+            val primary3d = files.firstOrNull { it.extension.equals("pmx", true) }
                 ?: files.firstOrNull { it.extension.equals("vrm", true) }
                 ?: files.firstOrNull { it.extension.equals("glb", true) || it.extension.equals("gltf", true) }
-                ?: return@forEach
+            val primaryL2d = if (primary3d == null) findLive2dModel3(folder) else null
+            val primary = primary3d ?: primaryL2d ?: return@forEach
+            val isL2d = primaryL2d != null
             val sz = folder.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            val relPosix = primary.relativeTo(customPmxDir).path.replace("\\", "/")
             models[folder.name] = mapOf(
                 "id" to folder.name,
-                "name" to (pmxDisplayNames[folder.name] ?: folder.name),
-                "url" to "/assets/pmx/${folder.name}/${primary.name}",
+                "name" to (pmxDisplayNames[folder.name] ?: if (isL2d) "${folder.name} (Live2D)" else folder.name),
+                "url" to encodeAssetUrl("pmx", relPosix),
                 "file" to primary.name,
-                "format" to primary.extension.lowercase(),
+                "format" to if (isL2d) "live2d" else primary.extension.lowercase(),
+                "size_label" to fmtSize(sz),
+                "installed" to true,
+                "protected" to false
+            )
+        }
+
+        // User-imported Live2D models under custom/live2d
+        customLive2dDir.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name }?.forEach { folder ->
+            val model3 = findLive2dModel3(folder) ?: return@forEach
+            val mid = if (models.containsKey(folder.name)) "l2d_${folder.name}" else folder.name
+            val sz = folder.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            val relPosix = model3.relativeTo(customLive2dDir).path.replace("\\", "/")
+            models[mid] = mapOf(
+                "id" to mid,
+                "name" to "${folder.name} (Live2D)",
+                "url" to encodeAssetUrl("live2d", relPosix),
+                "file" to model3.name,
+                "format" to "live2d",
                 "size_label" to fmtSize(sz),
                 "installed" to true,
                 "protected" to false
@@ -266,16 +319,18 @@ class AssetCatalog(private val context: Context) {
             if (mid in grouped) continue
             val cid = sanitizeId(mid)
             if (cid in map) continue
+            val isL2d = File(customLive2dDir, mid).isDirectory ||
+                (File(customPmxDir, mid).isDirectory && findLive2dModel3(File(customPmxDir, mid)) != null)
             map[cid] = CharacterCard(
                 id = cid,
                 name = mid,
-                tagline = "匯入的自訂 PMX 角色卡",
+                tagline = if (isL2d) "匯入的 Live2D 角色卡" else "匯入的自訂角色卡",
                 model_id = mid,
                 outfit_ids = mutableListOf(mid),
                 persona = PersonaProfile(
                     name = mid,
                     user_nickname = "你",
-                    background = "你是常駐在手機上的 3D 角色夥伴「$mid」，親切自然地陪伴使用者。",
+                    background = "你是常駐在手機上的 ${if (isL2d) "Live2D" else "3D"} 角色夥伴「$mid」，親切自然地陪伴使用者。",
                     speaking_style = "使用自然親切的繁體中文，語氣生動簡潔（1~3 句），適合語音朗讀。"
                 ),
                 voice = CharacterVoiceProfile(prompt_text = "你好呀，我是 $mid！", prompt_lang = "zh"),
@@ -329,32 +384,202 @@ class AssetCatalog(private val context: Context) {
         return mapOf("model_id" to safeName, "extracted_files" to 1, "message" to "已匯入 ${ext.uppercase().drop(1)} 3D 模型：$safeName")
     }
 
-    fun importPmxZip(zipBytes: ByteArray, fileName: String): Map<String, Any> {
-        val safeName = sanitizeId(fileName.substringBeforeLast('.'))
-        val dest = File(customPmxDir, safeName).canonicalFile
-        val base = customPmxDir.canonicalFile
-        require(dest.path.startsWith(base.path)) { "無效的模型名稱" }
-
-        val allowed = setOf(".pmx", ".vrm", ".glb", ".gltf", ".bin", ".webp", ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".spa", ".sph", ".txt")
-        val entries = ArrayList<Pair<String, ByteArray>>()
-        ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
-            var entry = zis.nextEntry
-            while (entry != null) {
-                if (!entry.isDirectory) {
-                    val name = entry.name.replace("\\", "/")
-                    val ext = "." + name.substringAfterLast('.', "").lowercase()
-                    if (ext in allowed && !name.split("/").any { it == ".." }) {
-                        entries.add(name to zis.readBytes())
-                    }
-                }
-                zis.closeEntry()
-                entry = zis.nextEntry
+    private fun scoreDecodedFilename(raw: ByteArray, enc: String, text: String): Int {
+        var score = 0
+        var nonAscii = 0
+        var cjkCount = 0
+        var kanaCount = 0
+        var hangulCount = 0
+        for (ch in text) {
+            val cp = ch.code
+            if (ch == '\uFFFD' || cp < 0x20) return -1_000_000
+            if (cp <= 0x7E) {
+                score += 1
+                continue
+            }
+            nonAscii++
+            when {
+                cp in 0x3041..0x30FA || cp == 0x30FC -> { kanaCount++; score += 10 }
+                cp in 0xAC00..0xD7A3 -> { hangulCount++; score += 7 }
+                cp in 0x4E00..0x9FFF -> { cjkCount++; score += 5 }
+                cp in 0x00C0..0x024F || cp in 0x0400..0x04FF -> score += 4
+                cp in 0x3000..0x303F || cp in 0xFF01..0xFF5E -> score += 2
+                else -> score -= 10
             }
         }
-        require(entries.any {
+        if (nonAscii == 0) return score
+        when (enc) {
+            "GB18030" -> {
+                var i = 0; var lv1 = 0; var other = 0
+                while (i < raw.size) {
+                    val b = raw[i].toInt() and 0xFF
+                    if (b < 0x80) i++
+                    else if (i + 1 < raw.size) {
+                        val b2 = raw[i + 1].toInt() and 0xFF
+                        if (b in 0xB0..0xD7 && b2 in 0xA1..0xFE) lv1++ else other++
+                        i += 2
+                    } else i++
+                }
+                score += lv1 * 6 - other * 4
+            }
+            "Big5" -> {
+                var i = 0; var lv1 = 0; var lv2 = 0
+                while (i < raw.size) {
+                    val b = raw[i].toInt() and 0xFF
+                    if (b < 0x80) i++
+                    else if (i + 1 < raw.size) {
+                        val code = (b shl 8) or (raw[i + 1].toInt() and 0xFF)
+                        if (code in 0xA440..0xC67E) lv1++ else lv2++
+                        i += 2
+                    } else i++
+                }
+                score += lv1 * 5 - lv2 * 5
+            }
+            "Shift_JIS" -> score += if (kanaCount > 0) kanaCount * 6 else -6
+            "EUC-KR" -> score += when {
+                cjkCount > 0 && hangulCount > 0 -> -(cjkCount * 12 + hangulCount * 4)
+                hangulCount > 0 -> hangulCount * 6
+                else -> -10
+            }
+            "windows-1252" -> {
+                var highPairs = 0
+                for (j in 0 until raw.size - 1) {
+                    if ((raw[j].toInt() and 0xFF) >= 0x80 && (raw[j + 1].toInt() and 0xFF) >= 0x80) highPairs++
+                }
+                score -= highPairs * 8
+            }
+        }
+        return score
+    }
+
+    private fun decodeZipRawFilename(raw: ByteArray, isUtf8Flag: Boolean): String {
+        fun tryStrict(charsetName: String): String? = try {
+            val dec = Charset.forName(charsetName).newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+            dec.decode(ByteBuffer.wrap(raw)).toString()
+        } catch (_: Exception) {
+            null
+        }
+        if (isUtf8Flag) {
+            tryStrict("UTF-8")?.let { return Normalizer.normalize(it, Normalizer.Form.NFC) }
+        }
+        tryStrict("UTF-8")?.let { return Normalizer.normalize(it, Normalizer.Form.NFC) }
+
+        var best = String(raw, Charsets.UTF_8)
+        var bestScore = Int.MIN_VALUE
+        for (enc in listOf("GB18030", "Big5", "Shift_JIS", "EUC-KR", "windows-1252")) {
+            val cand = tryStrict(enc) ?: continue
+            val sc = scoreDecodedFilename(raw, enc, cand)
+            if (sc > bestScore) {
+                bestScore = sc
+                best = cand
+            }
+        }
+        return Normalizer.normalize(best, Normalizer.Form.NFC)
+    }
+
+    /** Pure-Kotlin ZIP reader parsing Central Directory raw filename bytes with full i18n encoding support. */
+    private fun extractZipEntriesI18n(zipBytes: ByteArray): List<Pair<String, ByteArray>> {
+        val len = zipBytes.size
+        var eocdOffset = -1
+        val minOff = maxOf(0, len - 65557)
+        for (i in (len - 22) downTo minOff) {
+            if (zipBytes[i] == 0x50.toByte() && zipBytes[i + 1] == 0x4B.toByte() &&
+                zipBytes[i + 2] == 0x05.toByte() && zipBytes[i + 3] == 0x06.toByte()
+            ) {
+                eocdOffset = i
+                break
+            }
+        }
+        require(eocdOffset >= 0) { "無法解析 ZIP 壓縮檔（找不到中央目錄標記）。" }
+
+        val bb = ByteBuffer.wrap(zipBytes).order(ByteOrder.LITTLE_ENDIAN)
+        val totalEntries = bb.getShort(eocdOffset + 10).toInt() and 0xFFFF
+        val cdOffset = bb.getInt(eocdOffset + 16).toLong() and 0xFFFFFFFFL
+        require(cdOffset < len) { "ZIP 檔案結構損壞或超出支援大小。" }
+
+        val out = ArrayList<Pair<String, ByteArray>>()
+        var cursor = cdOffset.toInt()
+        for (idx in 0 until totalEntries) {
+            if (cursor + 46 > len || bb.getInt(cursor) != 0x02014B50) break
+            val flags = bb.getShort(cursor + 8).toInt() and 0xFFFF
+            val method = bb.getShort(cursor + 10).toInt() and 0xFFFF
+            val compSize = bb.getInt(cursor + 20)
+            val nameLen = bb.getShort(cursor + 28).toInt() and 0xFFFF
+            val extraLen = bb.getShort(cursor + 30).toInt() and 0xFFFF
+            val commentLen = bb.getShort(cursor + 32).toInt() and 0xFFFF
+            val localOff = bb.getInt(cursor + 42)
+
+            val nameBytes = zipBytes.copyOfRange(cursor + 46, minOf(len, cursor + 46 + nameLen))
+            cursor += 46 + nameLen + extraLen + commentLen
+
+            val rawPath = decodeZipRawFilename(nameBytes, (flags and 0x0800) != 0)
+                .replace("\\", "/")
+                .trimStart('/')
+            if (rawPath.isEmpty() || rawPath.endsWith("/") || rawPath.startsWith("__MACOSX/") || "/._" in rawPath) {
+                continue
+            }
+            if (rawPath.split("/").any { it == ".." || it.contains(":") }) continue
+            if (localOff < 0 || localOff + 30 > len || bb.getInt(localOff) != 0x04034B50) continue
+
+            val lNameLen = bb.getShort(localOff + 26).toInt() and 0xFFFF
+            val lExtraLen = bb.getShort(localOff + 28).toInt() and 0xFFFF
+            val dataStart = localOff + 30 + lNameLen + lExtraLen
+            val dataEnd = dataStart + compSize
+            if (compSize < 0 || dataEnd > len) continue
+
+            val payload = when (method) {
+                0 -> zipBytes.copyOfRange(dataStart, dataEnd)
+                8 -> {
+                    val inf = Inflater(true)
+                    try {
+                        inf.setInput(zipBytes, dataStart, compSize)
+                        val baos = ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        while (!inf.finished()) {
+                            val n = inf.inflate(buf)
+                            if (n > 0) baos.write(buf, 0, n)
+                            else if (inf.needsInput() || inf.needsDictionary()) break
+                        }
+                        baos.toByteArray()
+                    } finally {
+                        inf.end()
+                    }
+                }
+                else -> continue
+            }
+            out.add(rawPath to payload)
+        }
+        return out
+    }
+
+    fun importPmxZip(zipBytes: ByteArray, fileName: String): Map<String, Any> {
+        val safeName = sanitizeId(fileName.substringBeforeLast('.'))
+        val allEntries = extractZipEntriesI18n(zipBytes)
+
+        val hasLive2d = allEntries.any { it.first.lowercase().endsWith(".model3.json") }
+        val has3d = allEntries.any {
             val l = it.first.lowercase()
             l.endsWith(".pmx") || l.endsWith(".vrm") || l.endsWith(".glb") || l.endsWith(".gltf")
-        }) { "壓縮檔內找不到任何 .pmx / .vrm / .glb / .gltf 模型檔案。" }
+        }
+        require(hasLive2d || has3d) { "壓縮檔內找不到任何 .pmx / .vrm / .glb / .gltf 或 Live2D (.model3.json) 模型檔案。" }
+
+        val isLive2d = hasLive2d && !has3d
+        val allowed = if (isLive2d) {
+            setOf(".moc3", ".json", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".txt")
+        } else {
+            setOf(".pmx", ".vrm", ".glb", ".gltf", ".bin", ".webp", ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".spa", ".sph", ".txt")
+        }
+        val entries = allEntries.filter { (name, _) ->
+            val ext = "." + name.substringAfterLast('.', "").lowercase()
+            ext in allowed
+        }
+
+        val targetRoot = if (isLive2d) customLive2dDir else customPmxDir
+        val dest = File(targetRoot, safeName).canonicalFile
+        val base = targetRoot.canonicalFile
+        require(dest.path.startsWith(base.path)) { "無效的模型名稱" }
 
         val topDirs = entries.mapNotNull {
             val p = it.first.split("/")
@@ -372,7 +597,13 @@ class AssetCatalog(private val context: Context) {
             out.writeBytes(data)
             count++
         }
-        return mapOf("model_id" to safeName, "extracted_files" to count, "message" to "已匯入 PMX 模型：$safeName（共 $count 個檔案）")
+        val kindLabel = if (isLive2d) "Live2D" else "3D"
+        return mapOf(
+            "model_id" to safeName,
+            "format" to if (isLive2d) "live2d" else "3d",
+            "extracted_files" to count,
+            "message" to "已匯入 $kindLabel 模型：$safeName（共 $count 個檔案）"
+        )
     }
 
     // -----------------------------------------------------------------------

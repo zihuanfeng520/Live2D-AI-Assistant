@@ -4,8 +4,10 @@ from __future__ import annotations
 import logging
 import re
 import shutil
+import unicodedata
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 from app.paths import get_dances_dir
 
@@ -15,8 +17,15 @@ AUDIO_EXTS = (".mp3", ".wav", ".ogg", ".m4a", ".flac")
 
 
 def _sanitize_dance_id(name: str) -> str:
-    cleaned = re.sub(r"[^a-zA-Z0-9_\-\u4e00-\u9fff]+", "_", (name or "").strip()).strip("_")
-    return cleaned[:64] or "dance"
+    text = unicodedata.normalize("NFC", (name or "").strip())
+    text = re.sub(r'[<>:"/\\|?*\x00-\x1f\s]+', "_", text)
+    text = re.sub(r"_+", "_", text).strip("._ ")
+    return text[:64] or "dance"
+
+
+def _encode_dance_url(rel_posix: str) -> str:
+    encoded = "/".join(quote(seg, safe="") for seg in rel_posix.replace("\\", "/").split("/") if seg)
+    return f"/assets/dance/{encoded}"
 
 
 def _fmt_size(num_bytes: int) -> str:
@@ -52,9 +61,9 @@ class DanceManager:
                     "id": entry.name,
                     "name": entry.name,
                     "type": "vmd",
-                    "vmd_url": f"/assets/dance/{rel_vmd}",
+                    "vmd_url": _encode_dance_url(rel_vmd),
                     "vmd_file": vmd_file.name,
-                    "audio_url": f"/assets/dance/{rel_audio}" if rel_audio else None,
+                    "audio_url": _encode_dance_url(rel_audio) if rel_audio else None,
                     "audio_file": audio_file.name if audio_file else None,
                     "size_label": _fmt_size(total_sz),
                     "removable": True,
@@ -74,9 +83,9 @@ class DanceManager:
                     "id": stem,
                     "name": stem,
                     "type": "vmd",
-                    "vmd_url": f"/assets/dance/{vmd_file.name}",
+                    "vmd_url": _encode_dance_url(vmd_file.name),
                     "vmd_file": vmd_file.name,
-                    "audio_url": f"/assets/dance/{audio_file.name}" if audio_file else None,
+                    "audio_url": _encode_dance_url(audio_file.name) if audio_file else None,
                     "audio_file": audio_file.name if audio_file else None,
                     "size_label": _fmt_size(total_sz),
                     "removable": True,

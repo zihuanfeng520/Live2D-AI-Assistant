@@ -16,11 +16,12 @@
 </head>
 <body>
   <div id="app-root">
-    <!-- 3D WebGL Stage -->
+    <!-- 3D WebGL Stage + Live2D Cubism 3/4/5 Overlay Canvas -->
     <canvas id="mmd-canvas"></canvas>
+    <canvas id="live2d-canvas" style="display:none;"></canvas>
 
     <!-- Hidden File Inputs (pure local memory loading, never uploaded) -->
-    <input id="input-model-files" type="file" accept=".zip,.pmx,.pmd,.vrm,.glb,.gltf,.vmd,.mp3,.wav,.ogg" multiple hidden />
+    <input id="input-model-files" type="file" accept=".zip,.pmx,.pmd,.vrm,.glb,.gltf,.vmd,.moc3,.json,.mp3,.wav,.ogg" multiple hidden />
     <input id="input-scene-file" type="file" accept=".pmx,.pmd,.x,.zip,.glb,.gltf,.hdr,.png,.jpg,.jpeg,.webp,.mp4,.webm" multiple hidden />
     <input id="input-model-folder" type="file" webkitdirectory directory multiple hidden />
     <input id="input-vision-file" type="file" accept="image/*" hidden />
@@ -457,7 +458,7 @@
               <div class="toggle-group">
                 <label class="checkbox-label"><input id="set-outline" type="checkbox" checked /><span>動漫墨色描邊外框 (PMX)</span></label>
                 <label class="checkbox-label"><input id="set-blink" type="checkbox" checked /><span>自動眨眼</span></label>
-                <label class="checkbox-label"><input id="set-cursor" type="checkbox" checked /><span>視線跟隨游標</span></label>
+                <label class="checkbox-label"><input id="set-cursor" type="checkbox" checked /><span>人眼與頭部追蹤滑鼠（3D / Live2D 通用）</span></label>
                 <label class="checkbox-label"><input id="set-micro" type="checkbox" checked /><span>自然呼吸與微動作</span></label>
               </div>
               <div class="emotion-preview-row">

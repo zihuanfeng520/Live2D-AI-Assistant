@@ -8,6 +8,7 @@ import { StarterAvatar } from "/js/starter_avatar.js";
 import { loadOpenMotions, buildPMXClipFromOpenMotion, parseVmdBufferToMotionDef } from "/js/open_motion_player.js";
 import { VrmGlbStageExtension } from "/js/vrm_glb_adapter.js";
 import { StageBackgroundManager } from "/js/background_manager.js";
+import { Live2DStageController } from "/js/live2d_stage.js";
 
 /**
  * Fullscreen composite shader for the MSAA linear-HDR offscreen buffer.
@@ -178,6 +179,8 @@ export class MMDStage {
     this.starterAvatar = null;
     this.isStarterMode = false;
     this.isVrmGlbMode = false;
+    this.isLive2DMode = false;
+    this.live2d = new Live2DStageController(document.getElementById("live2d-canvas"));
     this.vrmGlb = new VrmGlbStageExtension(this.scene);
     this.bgManager = new StageBackgroundManager(this.scene, this.vrmGlb, { baseUrlPrefix: "", renderer: this.renderer });
     this._bgBlobUrl = null;
@@ -359,10 +362,22 @@ export class MMDStage {
 
   setCharacterSettings({ enableOutline, lipSyncGain, autoBlink, lookAtCursor, microMotionEnabled, renderStyle }) {
     if (typeof enableOutline === "boolean") this.enableOutline = enableOutline;
-    if (typeof lipSyncGain === "number") this.lipSyncGain = lipSyncGain;
-    if (typeof autoBlink === "boolean") this.autoBlink = autoBlink;
-    if (typeof lookAtCursor === "boolean") this.lookAtCursor = lookAtCursor;
-    if (typeof microMotionEnabled === "boolean") this.microMotionEnabled = microMotionEnabled;
+    if (typeof lipSyncGain === "number") {
+      this.lipSyncGain = lipSyncGain;
+      if (this.live2d) this.live2d.lipSyncGain = lipSyncGain;
+    }
+    if (typeof autoBlink === "boolean") {
+      this.autoBlink = autoBlink;
+      if (this.live2d) this.live2d.autoBlink = autoBlink;
+    }
+    if (typeof lookAtCursor === "boolean") {
+      this.lookAtCursor = lookAtCursor;
+      if (this.live2d) this.live2d.lookAtCursor = lookAtCursor;
+    }
+    if (typeof microMotionEnabled === "boolean") {
+      this.microMotionEnabled = microMotionEnabled;
+      if (this.live2d) this.live2d.microMotionEnabled = microMotionEnabled;
+    }
     if (typeof renderStyle === "string" && renderStyle) this.renderStyle = renderStyle;
   }
 
@@ -388,6 +403,9 @@ export class MMDStage {
    * the user clicked the character's head ('head'), body ('body'), or empty space (null).
    */
   hitTestCharacter(clientX, clientY) {
+    if (this.isLive2DMode && this.live2d?.active) {
+      return this.live2d.hitTestTouchZone(clientX, clientY);
+    }
     if (!this.mesh && !this.isStarterMode) return null;
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
@@ -440,6 +458,10 @@ export class MMDStage {
 
   setCameraPreset(presetId, animate = true) {
     const preset = CAMERA_PRESETS[presetId] || CAMERA_PRESETS.full;
+    if (this.isLive2DMode && this.live2d?.active) {
+      this.live2d.setCameraPreset(presetId, animate);
+      return preset;
+    }
     if (!animate) {
       this.applyCameraState(preset);
       return preset;
@@ -668,6 +690,8 @@ export class MMDStage {
 
     // Built-in copyright-free 3D original Starter Avatar ("Lumi") — fallback ONLY when no custom PMX skin exists
     if (!pmxUrl || pmxUrl === "builtin://starter_lumi" || modelId === "starter_lumi") {
+      if (this.live2d) this.live2d.disposeModel();
+      this.isLive2DMode = false;
       this.vrmGlb.disposeCharacter();
       this.isVrmGlbMode = false;
       if (this.mesh) {
@@ -697,8 +721,40 @@ export class MMDStage {
     }
     this.isStarterMode = false;
 
-    // VRM / Blender GLB / GLTF 3D Character support
     const cleanUrlPath = String(pmxUrl).split("?")[0].toLowerCase();
+
+    // Live2D Cubism 3 / 4 / 5 Character support (.model3.json)
+    if (cleanUrlPath.endsWith(".model3.json")) {
+      this.vrmGlb.disposeCharacter();
+      this.isVrmGlbMode = false;
+      if (this.mesh) {
+        this.scene.remove(this.mesh);
+        this._disposeMesh(this.mesh);
+        this.mesh = null;
+        this.helper = null;
+        this.mixer = null;
+        this._activeOneShot = null;
+        this._danceState = null;
+        this.actions.clear();
+        this.danceActions.clear();
+      }
+      this.live2d.lookAtCursor = this.lookAtCursor;
+      this.live2d.autoBlink = this.autoBlink;
+      this.live2d.microMotionEnabled = this.microMotionEnabled;
+      this.live2d.lipSyncGain = this.lipSyncGain;
+      await this.live2d.loadModelFromUrl(pmxUrl, { onProgress });
+      if (token !== this._loadingToken) {
+        this.live2d.disposeModel();
+        return;
+      }
+      this.isLive2DMode = true;
+      return;
+    }
+
+    if (this.live2d) this.live2d.disposeModel();
+    this.isLive2DMode = false;
+
+    // VRM / Blender GLB / GLTF 3D Character support
     if (cleanUrlPath.endsWith(".vrm") || cleanUrlPath.endsWith(".glb") || cleanUrlPath.endsWith(".gltf")) {
       if (this.mesh) {
         this.scene.remove(this.mesh);
@@ -1067,6 +1123,11 @@ export class MMDStage {
   }
 
   playMotion(motionId, fadeSeconds = 0.95, loopOnce = false, onComplete = null, opts = {}) {
+    if (this.isLive2DMode && this.live2d?.active) {
+      this.live2d.playMotion(motionId, { loop: !loopOnce });
+      this.currentMotionId = motionId;
+      return true;
+    }
     if (!this.mixer) return false;
     const targetId = this.actions.has(motionId) ? motionId : "idle";
     const nextAction = this.actions.get(targetId);
@@ -1147,6 +1208,10 @@ export class MMDStage {
       ? emotionId
       : "neutral";
     this.currentEmotion = valid;
+    if (this.isLive2DMode && this.live2d?.active) {
+      this.live2d.setEmotion(valid);
+      return;
+    }
     if (this.isStarterMode && this.starterAvatar) {
       this.starterAvatar.setEmotion(valid, options);
       return;
@@ -1423,7 +1488,24 @@ export class MMDStage {
     this.controls.update();
     this.bgManager?.update(delta);
 
-    if (this.isStarterMode && this.starterAvatar) {
+    if (this.isLive2DMode && this.live2d?.active) {
+      const mouthLevel = this.audioEngine ? this.audioEngine.getMouthOpenLevel(this.lipSyncGain) : 0;
+      const cursorRecent = performance.now() - this._lastCursorMoveMs < 4500;
+      const dprL2d = Math.min(window.devicePixelRatio || 1, 2);
+      const rectL2d = this.live2d.canvas.getBoundingClientRect();
+      this.live2d.updateAndRender(delta, {
+        cursorCssX: this.cursorCssX,
+        cursorCssY: this.cursorCssY,
+        cursorRecent,
+        mouthOpen: Math.min(1, mouthLevel * 1.15),
+        isSpeaking: Boolean(this.audioEngine && this.audioEngine.isPlaying),
+        ghostStrength: this.ghostStrength,
+        localCursorX: (this.cursorCssX - rectL2d.left) * dprL2d,
+        localCursorY: (this.cursorCssY - rectL2d.top) * dprL2d,
+        ghostRadiusPx: this.ghostRadius * dprL2d,
+        ghostFeatherPx: this.ghostFeather * dprL2d,
+      });
+    } else if (this.isStarterMode && this.starterAvatar) {
       let blinkVal = 0;
       if (this.autoBlink) {
         this._blinkTimer -= delta;

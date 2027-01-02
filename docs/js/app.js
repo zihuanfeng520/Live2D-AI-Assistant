@@ -731,38 +731,39 @@ function applyStageConfig() {
 }
 
 function bindEvents() {
-  // Pointer move gaze + short-click tap interaction vs drag orbit
-  const canvas = $("mmd-canvas");
-  let downPos = null;
-  let downTime = 0;
-
+  // Pointer move gaze + short-click tap interaction vs drag orbit (3D + Live2D)
+  const bindTapCanvas = (canvas) => {
+    if (!canvas) return;
+    let downPos = null;
+    let downTime = 0;
+    canvas.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      downPos = { x: e.clientX, y: e.clientY };
+      downTime = performance.now();
+    });
+    canvas.addEventListener("pointerup", (e) => {
+      if (!downPos || e.button !== 0) return;
+      const dist = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
+      const elapsed = performance.now() - downTime;
+      downPos = null;
+      if (dist < 7 && elapsed < 320) {
+        const zone = stage.hitTest(e.clientX, e.clientY);
+        if (zone) {
+          const pool = TOUCH_LINES[zone] || TOUCH_LINES.head;
+          const pick = pool[Math.floor(Math.random() * pool.length)];
+          showBubble(pick.text, pick.emotion, zone === "head" ? "摸頭互動" : "互動反應");
+          if (storage.config.voiceMode !== "mute" && Math.random() < 0.5) {
+            voice.speak(pick.text);
+          }
+        }
+      }
+    });
+  };
   window.addEventListener("pointermove", (e) => {
     stage.updatePointer(e.clientX, e.clientY);
   });
-
-  canvas.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
-    downPos = { x: e.clientX, y: e.clientY };
-    downTime = performance.now();
-  });
-
-  canvas.addEventListener("pointerup", (e) => {
-    if (!downPos || e.button !== 0) return;
-    const dist = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
-    const elapsed = performance.now() - downTime;
-    downPos = null;
-    if (dist < 7 && elapsed < 320) {
-      const zone = stage.hitTest(e.clientX, e.clientY);
-      if (zone) {
-        const pool = TOUCH_LINES[zone] || TOUCH_LINES.head;
-        const pick = pool[Math.floor(Math.random() * pool.length)];
-        showBubble(pick.text, pick.emotion, zone === "head" ? "摸頭互動" : "互動反應");
-        if (storage.config.voiceMode !== "mute" && Math.random() < 0.5) {
-          voice.speak(pick.text);
-        }
-      }
-    }
-  });
+  bindTapCanvas($("mmd-canvas"));
+  bindTapCanvas($("live2d-canvas"));
 
   // Top bar actions
   $("key-badge").addEventListener("click", () => openSettings("ai"));

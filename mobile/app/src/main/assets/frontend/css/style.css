@@ -332,13 +332,18 @@ body.mobile-app {
   background: var(--stage-bg);
 }
 
-#mmd-canvas {
+#mmd-canvas,
+#live2d-canvas {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   display: block;
   background: transparent;
+}
+
+#live2d-canvas {
+  z-index: 1;
 }
 
 /* Minimal Pure-Character Mode */

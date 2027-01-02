@@ -1,16 +1,16 @@
-# 3D MMD / VRM / GLB AI 桌面、手機與網頁角色助理（Live2D-AI-Assistant）
+# 3D MMD / Live2D / VRM / GLB AI 桌面、手機與網頁角色助理（Live2D-AI-Assistant）
 
-跨平台、開源、注重隱私的 3D 二次元 AI 角色伴侶，同步支援 **Windows 透明置頂穿透桌面版（`desktop/`）**、**Android 原生懸浮桌寵版（`mobile/`）**，以及**免安裝純瀏覽器線上體驗版（`docs/`）**。
+跨平台、開源、注重隱私的 3D / Live2D 二次元 AI 角色伴侶，同步支援 **Windows 透明置頂穿透桌面版（`desktop/`）**、**Android 原生懸浮桌寵版（`mobile/`）**，以及**免安裝純瀏覽器線上體驗版（`docs/`）**。
 
-### 立即體驗與安裝包下載（v2.9.0）
+### 立即體驗與安裝包下載（v2.10.0）
 
 - **免安裝線上預覽版（GitHub Pages）**：https://zihuanfeng520.github.io/Live2D-AI-Assistant/
 - **完整版本與更新紀錄（GitHub Releases）**：https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases/latest
 
 | 平台 | 公開乾淨版安裝包（零版權素材・內建原創 3D 角色 Lumi） | 系統需求 | 直接下載 |
 | :--- | :--- | :--- | :--- |
-| **Windows 桌面版** | `HanserAssistant-Windows-Public-v2.9.0.zip`（免安裝綠色版） | Windows 10 / 11 (64-bit) | [下載 Windows 版 (.zip)](https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases/download/v2.9.0/HanserAssistant-Windows-Public-v2.9.0.zip) |
-| **Android 手機版** | `HanserAssistant-Android-Public-v2.9.0.apk`（`versionCode 24`） | Android 8.0 – 16+ | [下載 Android 版 (.apk)](https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases/download/v2.9.0/HanserAssistant-Android-Public-v2.9.0.apk) |
+| **Windows 桌面版** | `HanserAssistant-Windows-Public-v2.10.0.zip`（免安裝綠色版） | Windows 10 / 11 (64-bit) | [下載 Windows 版 (.zip)](https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases/download/v2.10.0/HanserAssistant-Windows-Public-v2.10.0.zip) |
+| **Android 手機版** | `HanserAssistant-Android-Public-v2.10.0.apk`（`versionCode 25`） | Android 8.0 – 16+ | [下載 Android 版 (.apk)](https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases/download/v2.10.0/HanserAssistant-Android-Public-v2.10.0.apk) |
 | **純網頁體驗版** | 100% 純靜態前端運行（零後端、本機拖放模型） | 任意現代瀏覽器 | [開啟 GitHub Pages 線上版](https://zihuanfeng520.github.io/Live2D-AI-Assistant/) |
 
 ![Live2D-AI-Assistant 3D 動漫舞台與互動演示](./docs/media/demo.gif)
@@ -32,13 +32,15 @@
 
 ## 核心特色總覽
 
-### 1. 自由匯入 3D 角色與 3D 二次元舞台
-- **多格式 3D 模型支援**：直接拖放或於設定匯入 **`.pmx` / `.vrm` / `.glb` / `.gltf` / `.zip`** 3D 角色模型與 **`.vmd` 舞蹈＋配樂**。
+### 1. 自由匯入 3D / Live2D 角色與二次元舞台（`v2.10.0` 全格式＋國際化零亂碼）
+- **多格式角色模型支援**：直接拖放或於設定匯入 **Live2D Cubism 3 / 4 / 5（`.model3.json` / `.moc3` `.zip`）**、**`.pmx`**、**`.vrm`**、**`.glb` / `.gltf`** 角色模型與 **`.vmd` 舞蹈＋配樂**；內建 **全語系零亂碼 ZIP 解壓引擎**（自動辨識 UTF-8 / 簡中 GB18030 / 繁中 Big5 / 日文 Shift-JIS / 韓文 EUC-KR 並執行 Unicode NFC 正規化與分段 URL 編碼）。
+- **原生 WebGL Live2D Cubism 3/4/5 引擎**：支援精準像素遮罩與反轉遮罩（透瀏海眉眼）、`physics3.json` 頭髮／服飾物理擺動、模型原生表情／動作、即時 TTS 語音嘴型同步（`LipSync` / `ParamMouthOpenY`）、F3 滑鼠虛化挖空與 3D 舞台背景疊加；另附 `live2d_motions/` **26 組 CC0-1.0 通用標準參數動作**（5 組循環待機＋21 組 AI 情緒動作），無版權法律風險。
+- **人眼與頭部追蹤滑鼠（3D / Live2D 通用・設定可開關）**：支援 3D 與 Live2D 眼球／頭部自然跟隨游標注視，並於三端設定中心提供即時開關。
 - **開箱即用零版權風險**：公開版與線上版內建原創 3D 全身示範角色 **Lumi**（含完整四肢與骨架動作，偵測到自訂皮膚後自動切換），絕不含任何第三方版權角色或語音素材。
 - **5 款明確 CC-BY 4.0 授權二次元 3D 舞台**（保留「純色／透明」預設切換，亦可匯入自訂 3D 舞台）：
   - 東京動漫街角、日系動漫教室、賽博駭客房間、吉卜力暖陽書房、童話森林小屋
   - 採用 **雙 Pass 舞台 PBR ／ 角色 NPR 解耦光照**，並可即時調整舞台角度、縮放、位移、亮度與景深。
-- **21 種情緒動作 ＋ 自然表情**：AI 依語氣自動觸發 21 種開源骨架動作、嘴型同步、程序化微動作、自動眨眼與滑鼠視線追蹤。
+- **21 種情緒動作 ＋ 自然表情**：AI 依語氣自動觸發 21 種開源動作、嘴型同步、程序化微動作、自動眨眼與滑鼠視線追蹤。
 
 ### 2. 全面適配 2026 主流雲端與 100% 本地離線 AI 模型
 - **Google Gemini**：`gemini-3.8-flash`（含免費額度、支援螢幕看圖、自動過濾 `thought: true` 思考草稿）

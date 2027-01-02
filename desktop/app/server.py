@@ -36,7 +36,7 @@ from app.dance_manager import DanceManager
 from app.local_sovits import LocalSoVITSManager
 from app.memory import MemoryManager
 from app.model_manager import ModelManager
-from app.paths import get_assets_root, get_frontend_dir
+from app.paths import get_assets_root, get_data_dir, get_frontend_dir
 from app.security import SecretVault, resolve_safe_asset
 from app.stt_service import STTError, STTService
 from app.tts_service import TTSError, TTSService, split_tts_segments
@@ -1339,7 +1339,7 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
         fname = file.filename or "custom_model.zip"
         lower = fname.lower()
         if not lower.endswith((".zip", ".vrm", ".glb", ".gltf")):
-            raise HTTPException(status_code=400, detail="請選擇 .pmx 壓縮包 (.zip)，或直接匯入 .vrm / .glb / .gltf 模型。")
+            raise HTTPException(status_code=400, detail="請選擇 PMX / Live2D 壓縮包 (.zip)，或直接匯入 .vrm / .glb / .gltf 模型。")
         try:
             raw = await file.read()
             if lower.endswith(".zip"):
@@ -1667,7 +1667,27 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
                 pass
 
     # -----------------------------------------------------------------------
-    # Strict Allowlisted Asset Serving (pmx / action / idle_voices / voice)
+    # Live2D Cubism Core Runtime Caching Proxy (fetches official Live2D SDK core on demand)
+    # -----------------------------------------------------------------------
+    @app.get("/api/live2d/core.js")
+    async def serve_live2d_core():
+        cache_dir = get_data_dir() / "cache"
+        cache_file = cache_dir / "live2dcubismcore.min.js"
+        if not cache_file.is_file() or cache_file.stat().st_size < 50000:
+            try:
+                async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+                    resp = await client.get("https://cubism.live2d.com/sdk-web/cubismcore/live2dcubismcore.min.js")
+                    resp.raise_for_status()
+                    cache_dir.mkdir(parents=True, exist_ok=True)
+                    tmp = cache_file.with_suffix(".js.tmp")
+                    tmp.write_bytes(resp.content)
+                    tmp.replace(cache_file)
+            except Exception as exc:
+                raise HTTPException(status_code=502, detail=f"無法從 Live2D 官方伺服器取得 Cubism Core：{exc}")
+        return FileResponse(str(cache_file), media_type="application/javascript; charset=utf-8")
+
+    # -----------------------------------------------------------------------
+    # Strict Allowlisted Asset Serving (pmx / live2d / action / idle_voices / voice)
     # -----------------------------------------------------------------------
     @app.get("/assets/{category}/{rel_path:path}")
     async def serve_asset(category: str, rel_path: str):
@@ -1676,10 +1696,12 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
         if target is None:
             raise HTTPException(status_code=404, detail="找不到指定的角色素材或存取被拒絕。")
         mime, _ = mimetypes.guess_type(str(target))
-        if target.suffix.lower() in (".pmx", ".vmd", ".vrm", ".glb", ".bin"):
+        if target.suffix.lower() in (".pmx", ".vmd", ".vrm", ".glb", ".bin", ".moc3"):
             mime = "application/octet-stream"
         elif target.suffix.lower() == ".gltf":
             mime = "model/gltf+json"
+        elif target.suffix.lower() == ".json":
+            mime = "application/json; charset=utf-8"
         return FileResponse(str(target), media_type=mime or "application/octet-stream")
 
     # -----------------------------------------------------------------------

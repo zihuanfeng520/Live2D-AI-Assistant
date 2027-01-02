@@ -9,6 +9,7 @@ import { loadOpenMotions, buildPMXClipFromOpenMotion, parseVmdBufferToMotionDef 
 import { extractZipEntries } from "./zip_reader.js";
 import { VrmGlbStageExtension } from "./vrm_glb_adapter.js";
 import { StageBackgroundManager } from "./background_manager.js";
+import { Live2DStageController } from "./live2d_stage.js";
 
 const EMOTION_MORPH_PRESETS = {
   neutral: {},
@@ -128,11 +129,15 @@ export class WebMMDStage {
     this.microMotionEnabled = true;
     this.lipSyncGain = 2.6;
 
-    // Mode: 'starter', 'pmx', or 'vrm_glb'
+    // Mode: 'starter', 'pmx', 'vrm_glb', or 'live2d'
     this.mode = "starter";
     this.activeModelName = "Lumi（內建開源 3D 骨架角色）";
     this.starter = new StarterAvatar({ motionsUrl: "./js/open_motions.json" });
     this.scene.add(this.starter.root);
+    this.live2d = new Live2DStageController(document.getElementById("live2d-canvas"), {
+      coreUrl: "https://cubism.live2d.com/sdk-web/cubismcore/live2dcubismcore.min.js",
+      motionsBaseUrl: "./live2d_motions",
+    });
     this.vrmGlb = new VrmGlbStageExtension(this.scene, {
       dracoPath: "./vendor/three/examples/jsm/libs/draco/gltf/",
       motionsUrl: "./js/open_motions.json",
@@ -169,6 +174,8 @@ export class WebMMDStage {
     this._lookPitch = 0;
     this._targetYaw = 0;
     this._targetPitch = 0;
+    this._cursorCssX = -9999;
+    this._cursorCssY = -9999;
     this._lastCursorMs = 0;
     this._idleGazeTimer = 3.2;
     this._idleYaw = 0;
@@ -246,6 +253,8 @@ export class WebMMDStage {
   }
 
   updatePointer(clientX, clientY) {
+    this._cursorCssX = clientX;
+    this._cursorCssY = clientY;
     const rect = this.canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
@@ -256,6 +265,9 @@ export class WebMMDStage {
   }
 
   hitTest(clientX, clientY) {
+    if (this.mode === "live2d" && this.live2d?.active) {
+      return this.live2d.hitTestTouchZone(clientX, clientY);
+    }
     const rect = this.canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return null;
     this._rayNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
@@ -279,6 +291,10 @@ export class WebMMDStage {
   setEmotion(emotion, options = {}) {
     const next = EMOTION_MORPH_PRESETS[emotion] ? emotion : "neutral";
     this.currentEmotion = next;
+    if (this.mode === "live2d" && this.live2d?.active) {
+      this.live2d.setEmotion(next);
+      return;
+    }
     if (this.mode === "starter") {
       this.starter.setEmotion(next, options);
       return;
@@ -323,6 +339,10 @@ export class WebMMDStage {
 
   applyCameraPreset(presetId) {
     const preset = CAMERA_PRESETS[presetId] || CAMERA_PRESETS.full;
+    if (this.mode === "live2d" && this.live2d?.active) {
+      this.live2d.setCameraPreset(presetId, true);
+      return preset;
+    }
     this._camAnim = {
       startMs: performance.now(),
       durationMs: 460,
@@ -339,6 +359,7 @@ export class WebMMDStage {
   resetToStarter() {
     this.stopDance();
     this._disposePMX();
+    if (this.live2d) this.live2d.disposeModel();
     this.vrmGlb.disposeCharacter();
     if (this._charBlobUrl) {
       try { URL.revokeObjectURL(this._charBlobUrl); } catch {}
@@ -471,6 +492,7 @@ export class WebMMDStage {
       }
     }
 
+    const live2dEntries = entries.filter((e) => e.name.toLowerCase().endsWith(".model3.json"));
     const pmxEntries = entries.filter((e) => {
       const l = e.name.toLowerCase();
       return l.endsWith(".pmx") || l.endsWith(".pmd");
@@ -478,6 +500,53 @@ export class WebMMDStage {
     const vrmGlbEntries = entries.filter((e) => /\.(vrm|glb|gltf)$/i.test(e.name));
     const xStageEntries = entries.filter((e) => /\.x$/i.test(e.name));
     const bgMediaEntries = entries.filter((e) => /\.(hdr|mp4|webm)$/i.test(e.name));
+
+    // If user dropped a Live2D Cubism 3/4/5 package (.model3.json + .moc3 + textures)
+    if (live2dEntries.length && !pmxEntries.length) {
+      live2dEntries.sort((a, b) => a.path.split("/").length - b.path.split("/").length);
+      const mainL2d = live2dEntries[0];
+      this.stopDance();
+      this._disposePMX();
+      this.vrmGlb.disposeCharacter();
+      this.starter.root.visible = false;
+
+      const fileMap = new Map();
+      const baseMap = new Map();
+      for (const e of entries) {
+        const u = URL.createObjectURL(e.blob);
+        this._blobUrls.push(u);
+        const k = normalizePathKey(e.path);
+        fileMap.set(k, u);
+        const b = k.split("/").pop();
+        if (b && !baseMap.has(b)) baseMap.set(b, u);
+      }
+      const mainKey = normalizePathKey(mainL2d.path);
+      const dirPrefix = mainKey.includes("/") ? mainKey.slice(0, mainKey.lastIndexOf("/")) : "";
+      const virtualResolver = (rel) => {
+        const clean = normalizePathKey(rel);
+        if (dirPrefix && fileMap.has(`${dirPrefix}/${clean}`)) return fileMap.get(`${dirPrefix}/${clean}`);
+        if (fileMap.has(clean)) return fileMap.get(clean);
+        for (const [k, v] of fileMap.entries()) {
+          if (k.endsWith("/" + clean) || k === clean) return v;
+        }
+        const b = clean.split("/").pop();
+        return b && baseMap.has(b) ? baseMap.get(b) : null;
+      };
+
+      this.live2d.lookAtCursor = this.lookAtCursor;
+      this.live2d.autoBlink = this.autoBlink;
+      this.live2d.microMotionEnabled = this.microMotionEnabled;
+      this.live2d.lipSyncGain = this.lipSyncGain;
+      await this.live2d.loadModelFromUrl(fileMap.get(mainKey), { virtualResolver });
+      this.mode = "live2d";
+      const cleanName = mainL2d.name.replace(/\.model3\.json$/i, "");
+      this.activeModelName = `${cleanName} (Live2D)`;
+      return {
+        type: "model",
+        name: cleanName,
+        info: `已於本機記憶體載入 Live2D 角色：${mainL2d.name}`,
+      };
+    }
 
     const vmdEntries = entries.filter((e) => e.name.toLowerCase().endsWith(".vmd"));
     const audioEntries = entries.filter((e) => /\.(mp3|wav|ogg|m4a)$/i.test(e.name));
@@ -527,6 +596,7 @@ export class WebMMDStage {
       this._charBlobUrl = blobUrl;
       this.stopDance();
       this._disposePMX();
+      if (this.live2d) this.live2d.disposeModel();
       this.starter.root.visible = false;
       this.mode = "vrm_glb";
       this.activeModelName = `${res.name} (${res.kind === "vrm" ? "VRM" : "GLB"})`;
@@ -544,6 +614,7 @@ export class WebMMDStage {
 
     // If user dropped a PMX/PMD package -> load new 3D model
     if (pmxEntries.length) {
+      if (this.live2d) this.live2d.disposeModel();
       this.vrmGlb.disposeCharacter();
       // Pick the largest PMX if multiple exist (avoids tiny prop PMX files)
       pmxEntries.sort((a, b) => (b.blob.size || 0) - (a.blob.size || 0));
@@ -979,7 +1050,19 @@ export class WebMMDStage {
     const mouthLevel = this.voiceEngine ? this.voiceEngine.getMouthLevel() : 0;
     const isSpeaking = this.voiceEngine ? this.voiceEngine.isSpeaking() : false;
 
-    if (this.mode === "pmx" && this.mesh) {
+    if (this.mode === "live2d" && this.live2d?.active) {
+      this.live2d.lookAtCursor = this.lookAtCursor;
+      this.live2d.autoBlink = this.autoBlink;
+      this.live2d.microMotionEnabled = this.microMotionEnabled;
+      this.live2d.lipSyncGain = this.lipSyncGain;
+      this.live2d.updateAndRender(dt, {
+        cursorCssX: this._cursorCssX,
+        cursorCssY: this._cursorCssY,
+        cursorRecent: nowMs - this._lastCursorMs < 4000,
+        mouthOpen: THREE.MathUtils.clamp(mouthLevel * 1.35, 0, 1),
+        isSpeaking,
+      });
+    } else if (this.mode === "pmx" && this.mesh) {
       // Clear non-animated morphs before mixer update so auto-blink never latches shut on morph-less clips
       if (this.mesh.morphTargetInfluences) {
         this.mesh.morphTargetInfluences.fill(0);

@@ -624,6 +624,9 @@ const DICT = {
 
     // Character & Motions
     "目前服裝模型 (PMX)": "現在の衣装モデル (PMX)",
+    "目前服裝模型 (PMX / Live2D / VRM / GLB)": "現在の衣装モデル (PMX / Live2D / VRM / GLB)",
+    "多角色卡一體化切換（支援 PMX / Live2D / VRM / GLB）": "マルチキャラクター切替（PMX / Live2D / VRM / GLB 対応）",
+    "匯入角色模型 (.zip/.vrm/.glb)": "モデルを読み込む (.zip/.vrm/.glb)",
     "3D 渲染畫質風格（單 Pass 高效著色，即時切換免重啟）": "3D レンダリング品質スタイル（即時切替）",
     "一鍵鏡頭構圖預設（平滑切換，亦可隨時按頂部攝影機圖示輪切）": "カメラ構図プリセット（上部カメラボタンでも切替可）",
     "自然呼吸與說話微動作": "自然な呼吸と発話マイクロモーション",
@@ -632,6 +635,8 @@ const DICT = {
     "自動眨眼": "自動まばたき",
     "待機與說話時定時自然眨眼": "待機中・会話中に自然なまばたきを行います",
     "視線柔和跟隨滑鼠": "カーソルへの視線追従",
+    "人眼與頭部追蹤滑鼠（3D / Live2D 通用）": "目線・頭部のカーソル追従（3D / Live2D 共通）",
+    "開啟時眼球與頭部會自然跟隨游標注視；關閉後視線不再追蹤滑鼠": "ONで眼球と頭部がカーソルを自然に追従、OFFで追従を停止します",
     "視線跟隨游標": "カーソル視線追従",
     "頭部隨游標位置輕微轉向": "カーソル方向へ頭部を軽く向けます",
     "點擊摸頭／戳身體互動": "タップ・頭なでインタラクション",
@@ -1027,6 +1032,9 @@ const DICT = {
 
     // Character & Motions
     "目前服裝模型 (PMX)": "Active Outfit Model (PMX)",
+    "目前服裝模型 (PMX / Live2D / VRM / GLB)": "Active Character Model (PMX / Live2D / VRM / GLB)",
+    "多角色卡一體化切換（支援 PMX / Live2D / VRM / GLB）": "Multi-Character Switcher (PMX / Live2D / VRM / GLB)",
+    "匯入角色模型 (.zip/.vrm/.glb)": "Import Model (.zip/.vrm/.glb)",
     "3D 渲染畫質風格（單 Pass 高效著色，即時切換免重啟）": "3D Rendering Style (Single-Pass, Instant Switch)",
     "一鍵鏡頭構圖預設（平滑切換，亦可隨時按頂部攝影機圖示輪切）": "Camera Framing Presets (Also cycle via top camera button)",
     "自然呼吸與說話微動作": "Natural Breathing & Speaking Micro-Motion",
@@ -1035,6 +1043,8 @@ const DICT = {
     "自動眨眼": "Auto-Blink",
     "待機與說話時定時自然眨眼": "Natural periodic blinking while idle and speaking",
     "視線柔和跟隨滑鼠": "Cursor Eye-Contact Tracking",
+    "人眼與頭部追蹤滑鼠（3D / Live2D 通用）": "Eye & Head Cursor Tracking (3D / Live2D)",
+    "開啟時眼球與頭部會自然跟隨游標注視；關閉後視線不再追蹤滑鼠": "Eyes and head gently follow your pointer when enabled; disabled stops cursor gaze tracking",
     "視線跟隨游標": "Look at Cursor",
     "頭部隨游標位置輕微轉向": "Gently turns head toward your pointer",
     "點擊摸頭／戳身體互動": "Tap Headpat & Poke Interaction",

@@ -913,24 +913,32 @@ class HanserApp {
 
     document.getElementById("btn-settings")?.addEventListener("click", () => this.settingsUI.open());
 
-    // Mobile & Pointer tap-to-pat/poke on 3D canvas (short tap <10px, <320ms directly interacts!)
-    const canvasEl = document.getElementById("mmd-canvas");
-    let tapDown = null;
-    canvasEl.addEventListener("pointerdown", (e) => {
-      if (this.config?.character?.touch_interaction_enabled !== false) {
-        tapDown = { x: e.clientX, y: e.clientY, t: Date.now() };
-      }
-    });
-    canvasEl.addEventListener("pointerup", (e) => {
-      if (!tapDown) return;
-      const dx = e.clientX - tapDown.x;
-      const dy = e.clientY - tapDown.y;
-      const dt = Date.now() - tapDown.t;
-      tapDown = null;
-      if (this.config?.character?.touch_interaction_enabled !== false && Math.hypot(dx, dy) < 10 && dt < 340) {
-        this.handleCharacterTouch(e.clientX, e.clientY);
-      }
-    });
+    // Mobile & Pointer tap-to-pat/poke on 3D & Live2D canvas (short tap <10px, <340ms directly interacts!)
+    const bindMobileCanvasInteraction = (canvasEl) => {
+      if (!canvasEl) return;
+      let tapDown = null;
+      canvasEl.addEventListener("pointerdown", (e) => {
+        this.stage.setCursorPosition(e.clientX, e.clientY);
+        if (this.config?.character?.touch_interaction_enabled !== false) {
+          tapDown = { x: e.clientX, y: e.clientY, t: Date.now() };
+        }
+      });
+      canvasEl.addEventListener("pointermove", (e) => {
+        this.stage.setCursorPosition(e.clientX, e.clientY);
+      });
+      canvasEl.addEventListener("pointerup", (e) => {
+        if (!tapDown) return;
+        const dx = e.clientX - tapDown.x;
+        const dy = e.clientY - tapDown.y;
+        const dt = Date.now() - tapDown.t;
+        tapDown = null;
+        if (this.config?.character?.touch_interaction_enabled !== false && Math.hypot(dx, dy) < 10 && dt < 340) {
+          this.handleCharacterTouch(e.clientX, e.clientY);
+        }
+      });
+    };
+    bindMobileCanvasInteraction(document.getElementById("mmd-canvas"));
+    bindMobileCanvasInteraction(document.getElementById("live2d-canvas"));
     document.getElementById("btn-close-bubble")?.addEventListener("click", () => {
       document.getElementById("speech-bubble").classList.add("hidden");
     });
@@ -1651,11 +1659,11 @@ class HanserApp {
       if (zipFile) {
         const fd = new FormData();
         fd.append("file", zipFile, zipFile.name);
-        this.showToast(`正在匯入 PMX 模型包：${zipFile.name}...`, "info");
+        this.showToast(`正在匯入角色模型包：${zipFile.name}...`, "info");
         try {
           const resp = await fetch("/api/pmx/import", { method: "POST", body: fd });
           const data = await resp.json();
-          if (!resp.ok) throw new Error(data.detail || "匯入 PMX 失敗");
+          if (!resp.ok) throw new Error(data.detail || "匯入模型包失敗");
           this.pmxModels = data.pmx_models || this.pmxModels;
           this.characterCards = data.character_cards || this.characterCards;
           this.showToast(`${data.message}（可至設定 → 角色與動作一鍵切換）`, "success", 4500);
@@ -1665,7 +1673,7 @@ class HanserApp {
         return;
       }
 
-      this.showToast("請拖入 .vmd 舞蹈檔（可配 .mp3/.wav）或包含 .pmx 的 .zip 壓縮檔。", "info", 3800);
+      this.showToast("請拖入 .vmd 舞蹈檔（可配 .mp3/.wav）或包含 PMX／Live2D 的 .zip 壓縮檔。", "info", 3800);
     });
   }
 

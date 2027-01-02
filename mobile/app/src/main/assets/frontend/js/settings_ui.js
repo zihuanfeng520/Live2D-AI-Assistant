@@ -1155,9 +1155,9 @@ export class SettingsUI {
     this.bodyEl.innerHTML = `
       <div class="section-card">
         <h4>
-          <span class="icon-heading">${icon("layers", 15)}多角色卡一體化切換（支援 PMX / VRM / Blender GLB）</span>
+          <span class="icon-heading">${icon("layers", 15)}多角色卡一體化切換（支援 PMX / Live2D / VRM / GLB）</span>
           <div class="chip-group">
-            <button type="button" id="btn-import-pmx-zip" class="btn-secondary btn-with-icon">${icon("upload", 13)}匯入 3D 角色 (.zip/.vrm/.glb)</button>
+            <button type="button" id="btn-import-pmx-zip" class="btn-secondary btn-with-icon">${icon("upload", 13)}匯入角色模型 (.zip/.vrm/.glb)</button>
             <button type="button" id="btn-import-bg-scene" class="btn-secondary btn-with-icon">${icon("monitor", 13)}載入 3D 場景 (.glb)</button>
             ${this.app.stage?.vrmGlb?.hasBackground ? `<button type="button" id="btn-clear-bg-scene" class="btn-secondary mini-btn">清除場景</button>` : ""}
           </div>
@@ -1240,7 +1240,7 @@ export class SettingsUI {
         <h4 class="icon-heading">${icon("user-round", 15)}角色外觀、鏡頭構圖與程序化微動作</h4>
         <div class="form-grid">
           <div class="field">
-            <label>目前服裝模型 (PMX)</label>
+            <label>目前服裝模型 (PMX / Live2D / VRM / GLB)</label>
             ${this._customSelect(
               "character.model_id",
               c.character.model_id,
@@ -1272,7 +1272,7 @@ export class SettingsUI {
         <div class="toggle-list">
           ${this._toggleRow("character.micro_motion_enabled", c.character.micro_motion_enabled !== false, "自然呼吸與說話微動作", "胸腹自然呼吸起伏、說話時柔和點頭歪頭、閒置時自然視線轉移（無物理穿模風險）")}
           ${this._toggleRow("character.auto_blink", c.character.auto_blink, "自然自動眨眼", "待機與說話時定時自然眨眼")}
-          ${this._toggleRow("character.look_at_cursor", c.character.look_at_cursor !== false, "視線柔和跟隨滑鼠", "頭部隨游標位置輕微轉向")}
+          ${this._toggleRow("character.look_at_cursor", c.character.look_at_cursor !== false, "人眼與頭部追蹤滑鼠（3D / Live2D 通用）", "開啟時眼球與頭部會自然跟隨游標／觸控位置注視；關閉後視線不再追蹤")}
           ${this._toggleRow("character.touch_interaction_enabled", c.character.touch_interaction_enabled !== false, "點擊摸頭／戳身體互動", "一般視窗模式輕點角色即可互動（拖曳旋轉鏡頭）；桌面穿透模式請按住 Ctrl 點擊")}
           ${this._toggleRow("character.enable_outline", c.character.enable_outline, "卡通描邊外框", "啟用深墨色 2D 賽璐珞角色輪廓線")}
         </div>

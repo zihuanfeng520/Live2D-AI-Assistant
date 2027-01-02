@@ -269,13 +269,19 @@ html, body {
   background: var(--bg-stage);
 }
 
-#mmd-canvas {
+#mmd-canvas,
+#live2d-canvas {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   display: block;
   touch-action: none;
+  background: transparent;
+}
+
+#live2d-canvas {
+  z-index: 1;
 }
 
 /* ==================== 3. TOP FLOATING TOOLBAR (SPLIT ISLANDS IN APPLE MODE) ==================== */

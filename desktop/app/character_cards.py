@@ -5,9 +5,11 @@ import json
 import logging
 import os
 import re
+import unicodedata
 import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
 from pydantic import BaseModel, Field
 
@@ -51,8 +53,139 @@ class CharacterCard(BaseModel):
 
 
 def _sanitize_id(raw: str) -> str:
-    cleaned = re.sub(r"[^a-zA-Z0-9_\-\u4e00-\u9fff]+", "_", (raw or "").strip()).strip("_").lower()
-    return cleaned[:48] or "custom_char"
+    """Unicode-safe identifier preserving Simplified/Traditional Chinese, Japanese, Korean, Latin, Cyrillic, etc."""
+    text = unicodedata.normalize("NFC", (raw or "").strip())
+    # Strip OS-forbidden filename characters and control chars while keeping international letters & numbers
+    text = re.sub(r'[<>:"/\\|?*\x00-\x1f\s]+', "_", text)
+    text = re.sub(r"_+", "_", text).strip("._ ")
+    if not text or text in (".", ".."):
+        return "custom_char"
+    return text[:64]
+
+
+def _score_decoded_candidate(raw: bytes, enc: str, text: str) -> int:
+    """Scores a candidate legacy ZIP filename decoding using Level-1 script coherence."""
+    score = 0
+    non_ascii = 0
+    cjk_count = 0
+    kana_count = 0
+    hangul_count = 0
+
+    for ch in text:
+        cp = ord(ch)
+        if ch == "\ufffd" or cp < 0x20:
+            return -10**6
+        if cp <= 0x7E:
+            score += 1
+            continue
+        non_ascii += 1
+        if 0x3041 <= cp <= 0x30FA or cp == 0x30FC:  # Hiragana / Katakana
+            kana_count += 1
+            score += 10
+        elif 0xAC00 <= cp <= 0xD7A3:  # Korean Hangul
+            hangul_count += 1
+            score += 7
+        elif 0x4E00 <= cp <= 0x9FFF:  # CJK Unified Ideographs
+            cjk_count += 1
+            score += 5
+        elif (0x00C0 <= cp <= 0x024F) or (0x0400 <= cp <= 0x04FF):  # Latin accents / Cyrillic
+            score += 4
+        elif 0x3000 <= cp <= 0x303F or 0xFF01 <= cp <= 0xFF5E:  # Fullwidth punctuation
+            score += 2
+        else:
+            # Halfwidth katakana, box-drawing, private use, rare symbols -> strong mojibake signal
+            score -= 10
+
+    if non_ascii == 0:
+        return score
+
+    # Script-specific Level-1 coherence bonuses & cross-encoding mojibake penalties
+    if enc == "gb18030":
+        # GB2312 Level-1 common Simplified Chinese (3,755 most common chars): 0xB0A1..0xD7F9
+        i = 0
+        lv1 = 0
+        other_mb = 0
+        while i < len(raw):
+            b = raw[i]
+            if b < 0x80:
+                i += 1
+            elif i + 1 < len(raw):
+                b2 = raw[i + 1]
+                if 0xB0 <= b <= 0xD7 and 0xA1 <= b2 <= 0xFE:
+                    lv1 += 1
+                else:
+                    other_mb += 1
+                i += 2
+            else:
+                i += 1
+        score += lv1 * 6 - other_mb * 4
+    elif enc == "big5":
+        # Big5 Level-1 common Traditional Chinese (5,401 chars): 0xA440..0xC67E
+        i = 0
+        lv1 = 0
+        lv2 = 0
+        while i < len(raw):
+            b = raw[i]
+            if b < 0x80:
+                i += 1
+            elif i + 1 < len(raw):
+                b2 = raw[i + 1]
+                code = (b << 8) | b2
+                if 0xA440 <= code <= 0xC67E:
+                    lv1 += 1
+                else:
+                    lv2 += 1
+                i += 2
+            else:
+                i += 1
+        score += lv1 * 5 - lv2 * 5
+    elif enc == "cp932":
+        # Shift-JIS: genuine Japanese filenames almost always have Hiragana/Katakana or JIS Lv1 Kanji
+        if kana_count > 0:
+            score += kana_count * 6
+        else:
+            score -= 6
+    elif enc == "cp949":
+        # Korean CP949: genuine Korean filenames are predominantly Hangul; mixed Hangul+Hanja is classic GBK mojibake!
+        if cjk_count > 0 and hangul_count > 0:
+            score -= cjk_count * 12 + hangul_count * 4
+        elif hangul_count > 0:
+            score += hangul_count * 6
+        else:
+            score -= 10
+    elif enc == "cp1252":
+        # Penalize cp1252 if raw bytes look like multibyte CJK (pairs of bytes >= 0x80)
+        high_pairs = sum(1 for j in range(len(raw) - 1) if raw[j] >= 0x80 and raw[j + 1] >= 0x80)
+        score -= high_pairs * 8
+
+    return score
+
+
+def decode_zip_filename(info: zipfile.ZipInfo) -> str:
+    """Decodes ZIP member filename across UTF-8, GB18030/GBK, Big5, Shift-JIS, EUC-KR with zero mojibake."""
+    name = info.filename
+    if info.flag_bits & 0x800:
+        return unicodedata.normalize("NFC", name)
+    try:
+        raw = name.encode("cp437")
+    except UnicodeEncodeError:
+        return unicodedata.normalize("NFC", name)
+    try:
+        return unicodedata.normalize("NFC", raw.decode("utf-8"))
+    except UnicodeDecodeError:
+        pass
+    best_text = name
+    best_score = -10**9
+    for enc in ("gb18030", "big5", "cp932", "cp949", "cp1252"):
+        try:
+            cand = raw.decode(enc)
+            sc = _score_decoded_candidate(raw, enc, cand)
+            if sc > best_score:
+                best_score = sc
+                best_text = cand
+        except UnicodeDecodeError:
+            continue
+    return unicodedata.normalize("NFC", best_text)
 
 
 class CharacterCardManager:
@@ -68,13 +201,27 @@ class CharacterCardManager:
         return get_characters_data_dir()
 
     def _discover_pmx_ids(self) -> List[str]:
-        pmx_root = get_assets_root() / "pmx"
-        if not pmx_root.is_dir():
-            return []
+        assets_root = get_assets_root()
+        pmx_root = assets_root / "pmx"
+        live2d_root = assets_root / "live2d"
         ids: List[str] = []
-        for folder in sorted(pmx_root.iterdir()):
-            if folder.is_dir() and any(folder.glob("*.pmx")):
-                ids.append(folder.name)
+        if pmx_root.is_dir():
+            for folder in sorted(pmx_root.iterdir()):
+                if not folder.is_dir():
+                    continue
+                if (
+                    any(folder.glob("*.pmx"))
+                    or any(folder.glob("*.vrm"))
+                    or any(folder.glob("*.glb"))
+                    or any(folder.glob("*.gltf"))
+                    or any(folder.rglob("*.model3.json"))
+                ):
+                    ids.append(folder.name)
+        if live2d_root.is_dir():
+            for folder in sorted(live2d_root.iterdir()):
+                if folder.is_dir() and any(folder.rglob("*.model3.json")):
+                    mid = folder.name if folder.name not in ids else f"l2d_{folder.name}"
+                    ids.append(mid)
         return ids
 
     def _find_char_voice_assets(self, char_id: str, model_ids: List[str]) -> Dict[str, str]:
@@ -180,16 +327,20 @@ class CharacterCardManager:
             if cid in cards:
                 continue
             extra_assets = self._find_char_voice_assets(cid, [mid])
+            is_l2d = (get_assets_root() / "live2d" / mid).is_dir() or (
+                (get_assets_root() / "pmx" / mid).is_dir()
+                and any((get_assets_root() / "pmx" / mid).rglob("*.model3.json"))
+            )
             cards[cid] = CharacterCard(
                 id=cid,
                 name=mid,
-                tagline="自訂 PMX 角色卡",
+                tagline="自訂 Live2D 角色卡" if is_l2d else "自訂角色卡",
                 model_id=mid,
                 outfit_ids=[mid],
                 persona=PersonaProfile(
                     name=mid,
                     user_nickname="你",
-                    background=f"你是常駐在桌面上的 3D 角色夥伴「{mid}」，親切自然地陪伴使用者工作、娛樂與聊天。",
+                    background=f"你是常駐在桌面上的 {'Live2D' if is_l2d else '3D'} 角色夥伴「{mid}」，親切自然地陪伴使用者工作、娛樂與聊天。",
                     speaking_style="使用自然親切的繁體中文，語氣生動簡潔（1~3 句），適合語音朗讀。",
                     extra_instructions="自然互動、關心使用者並對螢幕內容給出有趣回應。",
                 ),
@@ -286,12 +437,13 @@ class CharacterCardManager:
         for ext in ("*.wav", "*.mp3", "*.ogg"):
             for f in sorted(target_dir.glob(ext)):
                 rel_file = f"{sub_prefix}/{f.name}" if sub_prefix else f.name
+                encoded_rel = "/".join(quote(seg, safe="") for seg in rel_file.split("/") if seg)
                 voices.append(
                     {
                         "id": f.stem,
                         "text": f.stem,
                         "filename": f.name,
-                        "url": f"/assets/{root_cat}/{rel_file}",
+                        "url": f"/assets/{root_cat}/{encoded_rel}",
                         "size_bytes": f.stat().st_size,
                     }
                 )
@@ -317,40 +469,55 @@ class CharacterCardManager:
         }
 
     def import_pmx_zip(self, zip_bytes: bytes, folder_name: str) -> Dict[str, Any]:
-        """Safely extracts a user-dropped PMX/VRM/GLB .zip archive into pmx/<folder_name>/ (blocks path traversal)."""
+        """Safely extracts a user-dropped PMX/VRM/GLB or Live2D (.model3.json) .zip archive with full i18n encoding support."""
         safe_name = _sanitize_id(Path(folder_name).stem)
-        dest = (get_assets_root() / "pmx" / safe_name).resolve()
-        pmx_root = (get_assets_root() / "pmx").resolve()
-        if not dest.is_relative_to(pmx_root):
-            raise ValueError("無效的模型資料夾名稱。")
 
-        allowed_exts = {
+        allowed_3d_exts = {
             ".pmx", ".vrm", ".glb", ".gltf", ".bin", ".webp",
             ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".spa", ".sph", ".txt",
+        }
+        allowed_live2d_exts = {
+            ".moc3", ".json", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".txt",
         }
         import io
 
         with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
-            members = [m for m in zf.infolist() if not m.is_dir()]
-            model_members = [
-                m for m in members if Path(m.filename).suffix.lower() in (".pmx", ".vrm", ".glb", ".gltf")
-            ]
-            if not model_members:
-                raise ValueError("壓縮檔內找不到任何 .pmx / .vrm / .glb / .gltf 模型檔案。")
+            decoded_members = []
+            for m in zf.infolist():
+                if m.is_dir():
+                    continue
+                dname = decode_zip_filename(m).replace("\\", "/").lstrip("/")
+                if not dname or dname.startswith("__MACOSX/") or "/._" in dname:
+                    continue
+                decoded_members.append((m, dname))
+
+            has_live2d = any(dname.lower().endswith(".model3.json") for _, dname in decoded_members)
+            has_3d = any(Path(dname).suffix.lower() in (".pmx", ".vrm", ".glb", ".gltf") for _, dname in decoded_members)
+            if not has_live2d and not has_3d:
+                raise ValueError("壓縮檔內找不到任何 .pmx / .vrm / .glb / .gltf 或 Live2D (.model3.json) 模型檔案。")
+
+            is_live2d = has_live2d and not has_3d
+            target_root_name = "live2d" if is_live2d else "pmx"
+            allowed_exts = allowed_live2d_exts if is_live2d else allowed_3d_exts
+            root_dir = (get_assets_root() / target_root_name).resolve()
+            dest = (root_dir / safe_name).resolve()
+            if not dest.is_relative_to(root_dir):
+                raise ValueError("無效的模型資料夾名稱。")
 
             # Strip single common top-level directory if present
-            top_dirs = {Path(m.filename).parts[0] for m in members if len(Path(m.filename).parts) > 1}
+            top_dirs = {dname.split("/")[0] for _, dname in decoded_members if "/" in dname}
             strip_prefix = next(iter(top_dirs)) if len(top_dirs) == 1 else None
 
             dest.mkdir(parents=True, exist_ok=True)
             extracted = 0
-            for m in members:
-                rel_parts = list(Path(m.filename).parts)
+            for m, dname in decoded_members:
+                rel_parts = [unicodedata.normalize("NFC", p) for p in dname.split("/") if p]
                 if strip_prefix and rel_parts and rel_parts[0] == strip_prefix:
                     rel_parts = rel_parts[1:]
                 if not rel_parts or any(p in ("..", "") or ":" in p for p in rel_parts):
                     continue
-                if Path(rel_parts[-1]).suffix.lower() not in allowed_exts:
+                suffix = Path(rel_parts[-1]).suffix.lower()
+                if suffix not in allowed_exts:
                     continue
                 out_path = (dest / Path(*rel_parts)).resolve()
                 if not out_path.is_relative_to(dest):
@@ -360,4 +527,10 @@ class CharacterCardManager:
                     dst.write(src.read())
                 extracted += 1
 
-        return {"model_id": safe_name, "extracted_files": extracted, "message": f"已匯入 PMX 模型：{safe_name}（共 {extracted} 個檔案）"}
+        kind_label = "Live2D" if is_live2d else "3D"
+        return {
+            "model_id": safe_name,
+            "format": "live2d" if is_live2d else "3d",
+            "extracted_files": extracted,
+            "message": f"已匯入 {kind_label} 模型：{safe_name}（共 {extracted} 個檔案）",
+        }

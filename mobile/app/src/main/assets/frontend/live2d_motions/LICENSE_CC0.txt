@@ -1,0 +1,11 @@
+Universal Live2D Cubism 3/4/5 Standard-Parameter Motion Library
+License: CC0 1.0 Universal (Public Domain Dedication)
+https://creativecommons.org/publicdomain/zero/1.0/
+
+All 26 .motion3.json files (5 looping idle motions + 21 emotion motions) in this
+directory are original procedural Cubic Bezier parameter curves authored to the
+public Live2D CubismSpecs Motion3 JSON specification using standard Cubism parameter
+IDs (ParamAngleX/Y/Z, ParamBodyAngleX/Y/Z, ParamBreath, ParamEye*, ParamBrow*,
+ParamMouthForm, ParamCheek, etc.).
+
+Free for personal, open-source, and commercial use with zero copyright restrictions.

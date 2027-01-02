@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import sys
+import unicodedata
 from pathlib import Path
 from typing import Dict, Optional
 
@@ -221,9 +222,10 @@ class SecretVault:
 # ---------------------------------------------------------------------------
 # Strict Asset Allowlist Path Resolver
 # ---------------------------------------------------------------------------
-ALLOWED_ASSET_ROOTS = ("pmx", "action", "idle_voices", "voice", "dance", "characters", "scenes")
+ALLOWED_ASSET_ROOTS = ("pmx", "live2d", "action", "idle_voices", "voice", "dance", "characters", "scenes")
 ALLOWED_ASSET_EXTENSIONS = {
     ".pmx", ".vrm", ".glb", ".gltf", ".bin", ".webp",
+    ".moc3", ".json",
     ".vmd", ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".spa", ".sph",
     ".wav", ".mp3", ".ogg", ".m4a", ".flac",
 }
@@ -233,11 +235,17 @@ def resolve_safe_asset(category: str, rel_path: str) -> Optional[Path]:
     """Resolves a relative path strictly inside an allowlisted asset category without traversal."""
     if category not in ALLOWED_ASSET_ROOTS:
         return None
-    norm_rel = rel_path.replace("\\", "/").lstrip("/")
+    norm_rel = unicodedata.normalize("NFC", rel_path).replace("\\", "/").lstrip("/")
     if not norm_rel or ".." in norm_rel.split("/"):
         return None
     base = (get_assets_root() / category).resolve()
     target = (base / norm_rel).resolve()
+    if not target.is_file():
+        # Fallback for NFD/NFC or minor filename Unicode mismatches
+        nfd_rel = unicodedata.normalize("NFD", norm_rel)
+        alt = (base / nfd_rel).resolve()
+        if alt.is_file():
+            target = alt
     try:
         if not target.is_relative_to(base):
             return None
