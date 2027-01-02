@@ -743,22 +743,24 @@ html, body {
 .voice-cycle-btn:hover { background: var(--fill); color: var(--label); }
 .voice-cycle-btn:active { transform: scale(0.92); }
 .voice-cycle-svg { width: 26px; height: 26px; display: block; }
-.voice-cycle-svg .vc-slash { opacity: 0.42; }
+.voice-cycle-svg .vc-slash { color: var(--label-2); opacity: 0.42; }
 .voice-cycle-btn[data-voice-mode="mic"] {
   background: var(--accent-tint);
   border-color: var(--accent);
-  color: var(--accent-text);
+  color: var(--label-2);
   box-shadow: 0 0 0 2px rgba(255, 55, 95, 0.22);
 }
-.voice-cycle-btn[data-voice-mode="mic"] .vc-wave { opacity: 0.26; }
+.voice-cycle-btn[data-voice-mode="mic"] .vc-mic { color: var(--accent-text); opacity: 1; }
+.voice-cycle-btn[data-voice-mode="mic"] .vc-wave { color: var(--label-2); opacity: 1; }
 .voice-cycle-btn[data-voice-mode="mic"].recording { animation: pulse 0.85s infinite; }
 .voice-cycle-btn[data-voice-mode="handsfree"] {
-  background: var(--green-tint);
-  border-color: var(--green);
-  color: var(--green-text);
-  box-shadow: 0 0 0 2px rgba(48, 209, 88, 0.22);
+  background: var(--accent-tint);
+  border-color: var(--accent);
+  color: var(--label-2);
+  box-shadow: 0 0 0 2px rgba(255, 55, 95, 0.22);
 }
-.voice-cycle-btn[data-voice-mode="handsfree"] .vc-mic { opacity: 0.26; }
+.voice-cycle-btn[data-voice-mode="handsfree"] .vc-wave { color: var(--accent-text); opacity: 1; }
+.voice-cycle-btn[data-voice-mode="handsfree"] .vc-mic { color: var(--label-2); opacity: 1; }
 
 .attachment-tray {
   display: flex;

@@ -1049,43 +1049,48 @@ body.desktop-mode .top-bar:hover {
 }
 
 .voice-cycle-svg .vc-slash {
+  color: var(--label-2);
   opacity: 0.42;
 }
 
-/* State 1: Single-turn Mic active */
+/* State 1: Single-turn Mic active — Apple rose-red glow, top-left mic highlighted, bottom-right stays neutral off-gray */
 .voice-cycle-btn[data-voice-mode="mic"] {
   background: var(--accent-tint);
   border-color: var(--accent);
-  color: var(--accent-text);
+  color: var(--label-2);
   box-shadow: 0 0 0 2px rgba(255, 55, 95, 0.22);
 }
 
 .voice-cycle-btn[data-voice-mode="mic"] .vc-mic {
+  color: var(--accent-text);
   opacity: 1;
 }
 
 .voice-cycle-btn[data-voice-mode="mic"] .vc-wave {
-  opacity: 0.26;
+  color: var(--label-2);
+  opacity: 1;
 }
 
 .voice-cycle-btn[data-voice-mode="mic"].recording {
   animation: pulse 0.85s infinite;
 }
 
-/* State 2: Hands-Free Continuous Conversation active */
+/* State 2: Hands-Free Continuous Conversation active — Apple rose-red glow, bottom-right wave highlighted, top-left stays neutral off-gray */
 .voice-cycle-btn[data-voice-mode="handsfree"] {
-  background: var(--green-tint);
-  border-color: var(--green);
-  color: var(--green-text);
-  box-shadow: 0 0 0 2px rgba(48, 209, 88, 0.22);
+  background: var(--accent-tint);
+  border-color: var(--accent);
+  color: var(--label-2);
+  box-shadow: 0 0 0 2px rgba(255, 55, 95, 0.22);
 }
 
 .voice-cycle-btn[data-voice-mode="handsfree"] .vc-wave {
+  color: var(--accent-text);
   opacity: 1;
 }
 
 .voice-cycle-btn[data-voice-mode="handsfree"] .vc-mic {
-  opacity: 0.26;
+  color: var(--label-2);
+  opacity: 1;
 }
 
 /* Multi-File & Clipboard Attachment Tray */
