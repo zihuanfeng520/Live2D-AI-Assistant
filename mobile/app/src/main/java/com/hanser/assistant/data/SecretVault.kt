@@ -26,6 +26,7 @@ class SecretVault(context: Context) {
 
         val KNOWN_KEYS = listOf(
             "gemini_api_key",
+            "nvidia_api_key",
             "deepseek_api_key",
             "openai_api_key",
             "local_llm_api_key",

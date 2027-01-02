@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 _SECRET_PATTERNS = [
     (re.compile(r"AIza[0-9A-Za-z\-_]{20,}"), "[REDACTED_GEMINI_KEY]"),
+    (re.compile(r"nvapi-[0-9A-Za-z\-_]{20,}"), "[REDACTED_NVIDIA_KEY]"),
     (re.compile(r"sk-[0-9A-Za-z\-_]{16,}"), "[REDACTED_API_KEY]"),
     (re.compile(r"(Bearer\s+)[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE), r"\1[REDACTED_TOKEN]"),
     (re.compile(r'("?(?:api_key|password|secret|token|ssh_password)"?\s*[:=]\s*"?)([^"\s,}]+)', re.IGNORECASE), r"\1[REDACTED]"),
@@ -137,6 +138,7 @@ class SecretVault:
 
     KNOWN_KEYS = (
         "gemini_api_key",
+        "nvidia_api_key",
         "deepseek_api_key",
         "openai_api_key",
         "local_llm_api_key",

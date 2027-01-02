@@ -255,51 +255,75 @@ async def query_active_balances(cfg: AppConfig, vault: SecretVault) -> Dict[str,
     static_items: List[Dict[str, Any]] = []
 
     prov = (cfg.ai.provider or "gemini").lower()
-    if prov == "deepseek":
-        tasks.append(_query_deepseek((vault.get("deepseek_api_key") or "").strip(), cfg.ai.deepseek_base_url))
-    elif prov == "custom":
-        c_url = (cfg.ai.custom_base_url or "").strip().lower()
-        c_key = (vault.get("custom_api_key") or "").strip()
-        if "openrouter.ai" in c_url:
-            tasks.append(_query_openrouter(c_key))
-        elif "siliconflow" in c_url:
-            tasks.append(_query_siliconflow(c_key, cfg.ai.custom_base_url, role="llm"))
-        elif "deepseek" in c_url:
-            tasks.append(_query_deepseek(c_key, cfg.ai.custom_base_url))
-        else:
+    seen_provs = set()
+
+    def _enqueue_llm(p_name: str, is_fallback: bool = False) -> None:
+        p = (p_name or "").lower()
+        if not p or p in seen_provs:
+            return
+        seen_provs.add(p)
+        tag = "（備援）" if is_fallback else ""
+        if p == "deepseek":
+            key = (vault.get("deepseek_api_key") or "").strip()
+            if not is_fallback or key:
+                tasks.append(_query_deepseek(key, cfg.ai.deepseek_base_url))
+        elif p == "nvidia":
+            has_nv = bool((vault.get("nvidia_api_key") or "").strip())
             static_items.append({
                 "role": "llm",
-                "provider": "自訂端點",
+                "provider": "NVIDIA NIM",
+                "ok": has_nv,
+                "supported": False,
+                "line": f"NVIDIA NIM{tag}：{'已設定金鑰（開發者額度請至 build.nvidia.com 查看）' if has_nv else '尚未設定 API Key'}",
+            })
+        elif p == "custom":
+            c_url = (cfg.ai.custom_base_url or "").strip().lower()
+            c_key = (vault.get("custom_api_key") or "").strip()
+            if "openrouter.ai" in c_url:
+                tasks.append(_query_openrouter(c_key))
+            elif "siliconflow" in c_url:
+                tasks.append(_query_siliconflow(c_key, cfg.ai.custom_base_url, role="llm"))
+            elif "deepseek" in c_url:
+                tasks.append(_query_deepseek(c_key, cfg.ai.custom_base_url))
+            elif not is_fallback:
+                static_items.append({
+                    "role": "llm",
+                    "provider": "自訂端點",
+                    "ok": True,
+                    "supported": False,
+                    "line": "自訂 AI 端點：未提供標準餘額查詢 API，請至對應服務商後台查看",
+                })
+        elif p == "local_llm" and not is_fallback:
+            static_items.append({
+                "role": "llm",
+                "provider": "本機離線 LLM",
+                "ok": True,
+                "supported": True,
+                "amount": "0.00",
+                "currency": "FREE",
+                "line": "本機離線 LLM：免費離線運行，無需消耗 API 額度",
+            })
+        elif p == "gemini" and not is_fallback:
+            static_items.append({
+                "role": "llm",
+                "provider": "Google Gemini",
                 "ok": True,
                 "supported": False,
-                "line": "自訂 AI 端點：未提供標準餘額查詢 API，請至對應服務商後台查看",
+                "line": "Google Gemini：不開放 API Key 查詢餘額，免費額度／計費請至 Google AI Studio 查看",
             })
-    elif prov == "local_llm":
-        static_items.append({
-            "role": "llm",
-            "provider": "本機離線 LLM",
-            "ok": True,
-            "supported": True,
-            "amount": "0.00",
-            "currency": "FREE",
-            "line": "本機離線 LLM：免費離線運行，無需消耗 API 額度",
-        })
-    elif prov == "gemini":
-        static_items.append({
-            "role": "llm",
-            "provider": "Google Gemini",
-            "ok": True,
-            "supported": False,
-            "line": "Google Gemini：不開放 API Key 查詢餘額，免費額度／計費請至 Google AI Studio 查看",
-        })
-    elif prov == "openai":
-        static_items.append({
-            "role": "llm",
-            "provider": "OpenAI",
-            "ok": True,
-            "supported": False,
-            "line": "OpenAI：一般 API Key 不開放餘額查詢接口，請至 OpenAI Billing 頁面查看",
-        })
+        elif p == "openai" and not is_fallback:
+            static_items.append({
+                "role": "llm",
+                "provider": "OpenAI",
+                "ok": True,
+                "supported": False,
+                "line": "OpenAI：一般 API Key 不開放餘額查詢接口，請至 OpenAI Billing 頁面查看",
+            })
+
+    _enqueue_llm(prov, False)
+    if getattr(cfg.ai, "fallback_enabled", False):
+        for fp in getattr(cfg.ai, "fallback_providers", None) or []:
+            _enqueue_llm(str(fp), True)
 
     # Active Cloud TTS provider (if enabled)
     tts_mode = (cfg.tts.mode or "off").lower()

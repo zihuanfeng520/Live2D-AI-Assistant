@@ -16,8 +16,16 @@ logger = logging.getLogger(__name__)
 
 
 class AIConfig(BaseModel):
-    provider: Literal["gemini", "deepseek", "openai", "local_llm", "custom"] = "gemini"
+    provider: Literal["gemini", "nvidia", "deepseek", "openai", "local_llm", "custom"] = "gemini"
     gemini_model: str = "gemini-3.8-flash"
+    nvidia_model: str = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+    nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
+    nvidia_fallback_models: List[str] = Field(
+        default_factory=lambda: [
+            "nvidia/nemotron-3.5-super-vl-120b-a12b",
+            "qwen/qwen4-35b-a3b",
+        ]
+    )
     deepseek_model: str = "deepseek-flash"
     deepseek_base_url: str = "https://api.deepseek.com/v1"
     openai_model: str = "gpt-6-luna"
@@ -26,6 +34,8 @@ class AIConfig(BaseModel):
     local_llm_base_url: str = "http://127.0.0.1:11434/v1"
     custom_model: str = "local-model"
     custom_base_url: str = "http://127.0.0.1:11434/v1"
+    fallback_enabled: bool = False
+    fallback_providers: List[str] = Field(default_factory=lambda: ["deepseek"])
     temperature: float = Field(default=0.85, ge=0.0, le=2.0)
     max_tokens: int = Field(default=512, ge=64, le=4096)
     timeout_seconds: float = Field(default=45.0, ge=5.0, le=180.0)
@@ -233,6 +243,7 @@ class AppConfig(BaseModel):
         p = self.ai.provider
         model_map = {
             "gemini": self.ai.gemini_model,
+            "nvidia": self.ai.nvidia_model,
             "deepseek": self.ai.deepseek_model,
             "openai": self.ai.openai_model,
             "local_llm": self.ai.local_llm_model,
@@ -240,6 +251,7 @@ class AppConfig(BaseModel):
         }
         label_map = {
             "gemini": "Google Gemini",
+            "nvidia": "NVIDIA NIM",
             "deepseek": "DeepSeek",
             "openai": "OpenAI",
             "local_llm": f"本機離線 LLM ({self.ai.local_llm_base_url})",

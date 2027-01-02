@@ -44,6 +44,22 @@ export const AI_PROVIDERS = {
     supportsVision: true,
     corsNote: "支援純瀏覽器直連串流與視覺看圖",
   },
+  nvidia: {
+    id: "nvidia",
+    label: "NVIDIA NIM（開發者免費額度・Nemotron / Qwen4）",
+    defaultModel: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+    models: [
+      "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+      "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "qwen/qwen4-35b-a3b",
+      "z-ai/glm-5.3-flash",
+    ],
+    baseUrl: "https://integrate.api.nvidia.com/v1",
+    keyPlaceholder: "nvapi-...",
+    keyUrl: "https://build.nvidia.com/explore/discover",
+    supportsVision: true,
+    corsNote: "支援 NVIDIA NIM 免費開發者金鑰；純瀏覽器若遇 CORS 限制建議改用桌面版／手機版",
+  },
   deepseek: {
     id: "deepseek",
     label: "DeepSeek V4（高性價比中文對話・支援看圖）",

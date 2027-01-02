@@ -12,6 +12,12 @@ fun shortId(len: Int = 10): String = UUID.randomUUID().toString().replace("-", "
 data class AIConfig(
     var provider: String = "gemini",
     var gemini_model: String = "gemini-3.8-flash",
+    var nvidia_model: String = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+    var nvidia_base_url: String = "https://integrate.api.nvidia.com/v1",
+    var nvidia_fallback_models: MutableList<String> = mutableListOf(
+        "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "qwen/qwen4-35b-a3b"
+    ),
     var deepseek_model: String = "deepseek-flash",
     var deepseek_base_url: String = "https://api.deepseek.com/v1",
     var openai_model: String = "gpt-6-luna",
@@ -20,6 +26,8 @@ data class AIConfig(
     var local_llm_base_url: String = "http://127.0.0.1:11434/v1",
     var custom_model: String = "local-model",
     var custom_base_url: String = "http://127.0.0.1:11434/v1",
+    var fallback_enabled: Boolean = false,
+    var fallback_providers: MutableList<String> = mutableListOf("deepseek"),
     var temperature: Double = 0.85,
     var max_tokens: Int = 512,
     var timeout_seconds: Double = 45.0
@@ -169,6 +177,7 @@ data class AppConfig(
     fun activeProviderSummary(): Map<String, String> {
         val model = when (ai.provider) {
             "gemini" -> ai.gemini_model
+            "nvidia" -> ai.nvidia_model
             "deepseek" -> ai.deepseek_model
             "openai" -> ai.openai_model
             "local_llm" -> ai.local_llm_model
@@ -176,6 +185,7 @@ data class AppConfig(
         }
         val label = when (ai.provider) {
             "gemini" -> "Google Gemini"
+            "nvidia" -> "NVIDIA NIM"
             "deepseek" -> "DeepSeek"
             "openai" -> "OpenAI"
             "local_llm" -> "本機離線 LLM (${ai.local_llm_base_url})"

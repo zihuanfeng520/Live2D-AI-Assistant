@@ -272,6 +272,7 @@ async function streamOpenAICompat({ provider, baseUrl, apiKey, model, systemProm
   }
 
   const isDeepSeekReasoning = /flash|pro|reasoner/i.test(effectiveModel) && endpoint.includes("deepseek.com");
+  const isNvidia = endpoint.includes("nvidia.com");
   const isNextGenOai = isOpenAiNextGenModel(effectiveModel);
   const reqBody = {
     model: effectiveModel,
@@ -282,7 +283,10 @@ async function streamOpenAICompat({ provider, baseUrl, apiKey, model, systemProm
     reqBody.max_completion_tokens = 2048;
   } else {
     reqBody.temperature = 0.85;
-    reqBody.max_tokens = isDeepSeekReasoning ? 2048 : 512;
+    reqBody.max_tokens = isDeepSeekReasoning ? 2048 : (isNvidia ? 1024 : 512);
+  }
+  if (isNvidia) {
+    reqBody.chat_template_kwargs = { enable_thinking: false };
   }
 
   const resp = await fetch(endpoint, {

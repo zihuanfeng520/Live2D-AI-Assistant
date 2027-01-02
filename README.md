@@ -2,7 +2,7 @@
 
 跨平台、開源、注重隱私的 3D / Live2D 二次元 AI 角色伴侶，同步支援 **Windows 透明置頂穿透桌面版（`desktop/`）**、**Android 原生懸浮桌寵版（`mobile/`）**，以及**免安裝純瀏覽器線上體驗版（`docs/`）**。
 
-### 立即體驗與安裝包下載（v2.11.0）
+### 立即體驗與安裝包下載（v2.12.0）
 
 - **免安裝線上預覽版（GitHub Pages）**：https://zihuanfeng520.github.io/Live2D-AI-Assistant/
 - **完整版本與更新紀錄（GitHub Releases）**：https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases/latest
@@ -10,8 +10,8 @@
 
 | 平台 | 公開乾淨版安裝包（零版權素材・內建原創 3D 角色 Lumi） | 系統需求 | 直接下載 |
 | :--- | :--- | :--- | :--- |
-| **Windows 桌面版** | `HanserAssistant-Windows-Public-v2.11.0.zip`（免安裝綠色版） | Windows 10 / 11 (64-bit) | [下載 Windows 版 (.zip)](https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases/download/v2.11.0/HanserAssistant-Windows-Public-v2.11.0.zip) |
-| **Android 手機版** | `HanserAssistant-Android-Public-v2.11.0.apk`（`versionCode 36`） | Android 8.0 – 16+ | [下載 Android 版 (.apk)](https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases/download/v2.11.0/HanserAssistant-Android-Public-v2.11.0.apk) |
+| **Windows 桌面版** | `HanserAssistant-Windows-Public-v2.12.0.zip`（免安裝綠色版） | Windows 10 / 11 (64-bit) | [下載 Windows 版 (.zip)](https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases/download/v2.12.0/HanserAssistant-Windows-Public-v2.12.0.zip) |
+| **Android 手機版** | `HanserAssistant-Android-Public-v2.12.0.apk`（`versionCode 37`） | Android 8.0 – 16+ | [下載 Android 版 (.apk)](https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases/download/v2.12.0/HanserAssistant-Android-Public-v2.12.0.apk) |
 | **純網頁體驗版** | 100% 純靜態前端運行（零後端、本機拖放模型） | 任意現代瀏覽器 | [開啟 GitHub Pages 線上版](https://zihuanfeng520.github.io/Live2D-AI-Assistant/) |
 
 ![Live2D-AI-Assistant 3D 動漫舞台與互動演示](./docs/media/demo.gif)
@@ -43,7 +43,9 @@
   - 採用 **雙 Pass 舞台 PBR ／ 角色 NPR 解耦光照**，並可即時調整舞台角度、縮放、位移、亮度與景深。
 - **21 種情緒動作 ＋ 自然表情**：AI 依語氣自動觸發 21 種開源動作、嘴型同步、程序化微動作、自動眨眼與滑鼠視線追蹤。
 
-### 2. 全面適配 2026 主流雲端與 100% 本地離線 AI 模型
+### 2. 全面適配 2026 主流雲端、NVIDIA NIM 與多家 API 自動備援
+- **多家 API 混用與自動備援（`v2.12.0` 新增）**：可自由指定主供應商與依序備援清單（如 **NVIDIA NIM → DeepSeek → Gemini**），當主服務遇到逾時、額度不足、503 或不支援看圖時無縫自動切換不中斷。
+- **NVIDIA NIM（`v2.12.0` 新增）**：支援免費開發者金鑰（`nvapi-...`），內建 `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning`、`nvidia/nemotron-3.5-super-vl-120b-a12b`、`qwen/qwen4-35b-a3b`、`z-ai/glm-5.3-flash` 與同帳號多模型備用輪替。
 - **Google Gemini**：`gemini-3.8-flash`（含免費額度、支援螢幕看圖、自動過濾 `thought: true` 思考草稿）
 - **DeepSeek V4**：`deepseek-flash` / `deepseek-v4-pro`（大陸直連、支援多模態視覺看圖）
 - **OpenAI**：`gpt-6-luna` / `gpt-6.2-sol` / `gpt-6.3-astra`（原生支援 `/v1/responses` API）

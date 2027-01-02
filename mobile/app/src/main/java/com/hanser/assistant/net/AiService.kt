@@ -163,6 +163,50 @@ class AiService(private val vault: SecretVault) {
         ).any { it in low }
     }
 
+    private fun providerHasCredentials(provider: String): Boolean {
+        return when (provider) {
+            "local_llm", "custom" -> true
+            "gemini" -> vault.get("gemini_api_key").isNotBlank()
+            "nvidia" -> vault.get("nvidia_api_key").isNotBlank()
+            "deepseek" -> vault.get("deepseek_api_key").isNotBlank()
+            "openai" -> vault.get("openai_api_key").isNotBlank()
+            else -> false
+        }
+    }
+
+    private fun buildAttemptQueue(cfg: AppConfig): List<Pair<String, String?>> {
+        val validProvs = setOf("gemini", "nvidia", "deepseek", "openai", "local_llm", "custom")
+        val orderedProvs = mutableListOf<String>()
+        val primary = cfg.ai.provider.trim().lowercase().ifBlank { "gemini" }
+        if (primary in validProvs) orderedProvs.add(primary)
+        if (cfg.ai.fallback_enabled) {
+            val fallbacks = cfg.ai.fallback_providers ?: emptyList()
+            for (fp in fallbacks) {
+                val cand = fp.trim().lowercase()
+                if (cand in validProvs && cand !in orderedProvs && providerHasCredentials(cand)) {
+                    orderedProvs.add(cand)
+                }
+            }
+        }
+        val queue = mutableListOf<Pair<String, String?>>()
+        for (prov in orderedProvs) {
+            if (prov == "nvidia") {
+                val nvModels = mutableListOf<String>()
+                val m0 = cfg.ai.nvidia_model.trim().ifBlank { "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning" }
+                nvModels.add(m0)
+                val backups = cfg.ai.nvidia_fallback_models ?: emptyList()
+                for (bm in backups) {
+                    val b = bm.trim()
+                    if (b.isNotEmpty() && b !in nvModels) nvModels.add(b)
+                }
+                for (nm in nvModels) queue.add("nvidia" to nm)
+            } else {
+                queue.add(prov to null)
+            }
+        }
+        return if (queue.isNotEmpty()) queue else listOf(primary to null)
+    }
+
     fun chatStream(
         cfg: AppConfig,
         systemPrompt: String,
@@ -171,32 +215,50 @@ class AiService(private val vault: SecretVault) {
         images: List<StagedImage>,
         recentImages: List<Pair<String, StagedImage>> = emptyList()
     ): Flow<String> = flow {
-        val provider = cfg.ai.provider
-        var emittedAny = false
-        try {
-            if (provider == "gemini") {
-                streamGemini(cfg, systemPrompt, history, userText, images, recentImages) {
-                    emittedAny = true
-                    emit(it)
-                }
-            } else {
-                streamOpenAiCompat(cfg, provider, systemPrompt, history, userText, images, recentImages) {
-                    emittedAny = true
-                    emit(it)
-                }
-            }
-        } catch (e: AiServiceError) {
-            if (!emittedAny && images.isNotEmpty() && isVisionUnsupportedError(e.message.orEmpty())) {
-                val fallbackNote = "[系統提示：目前所選的 $provider 模型不支援圖片解析，本次已自動略過 ${images.size} 張圖片並僅傳送文字與文檔內容；請正常回覆文字與文檔問題，並溫和提醒使用者可切換至支援視覺的模型。]\n\n"
-                if (provider == "gemini") {
-                    streamGemini(cfg, systemPrompt, history, fallbackNote + userText, emptyList(), emptyList()) { emit(it) }
+        val queue = buildAttemptQueue(cfg)
+        val errors = mutableListOf<String>()
+        var visionUnsupportedOnly = true
+
+        for (idx in queue.indices) {
+            val (prov, modelOverride) = queue[idx]
+            var emittedAny = false
+            try {
+                if (prov == "gemini") {
+                    streamGemini(cfg, systemPrompt, history, userText, images, recentImages) {
+                        emittedAny = true
+                        emit(it)
+                    }
                 } else {
-                    streamOpenAiCompat(cfg, provider, systemPrompt, history, fallbackNote + userText, emptyList(), emptyList()) { emit(it) }
+                    streamOpenAiCompat(cfg, prov, systemPrompt, history, userText, images, recentImages, modelOverride) {
+                        emittedAny = true
+                        emit(it)
+                    }
                 }
-            } else {
-                throw e
+                return@flow
+            } catch (e: AiServiceError) {
+                if (emittedAny) throw e
+                val msg = e.message.orEmpty()
+                if (!isVisionUnsupportedError(msg)) visionUnsupportedOnly = false
+                errors.add("$prov${if (!modelOverride.isNullOrBlank()) "/$modelOverride" else ""}: $msg")
+                if (idx + 1 < queue.size) continue
             }
         }
+
+        if (images.isNotEmpty() && visionUnsupportedOnly) {
+            val (prov, modelOverride) = queue.first()
+            val fallbackNote = "[系統提示：目前所選的 $prov 模型不支援圖片解析，本次已自動略過 ${images.size} 張圖片並僅傳送文字與文檔內容；請正常回覆文字與文檔問題，並溫和提醒使用者可切換至支援視覺的模型。]\n\n"
+            if (prov == "gemini") {
+                streamGemini(cfg, systemPrompt, history, fallbackNote + userText, emptyList(), emptyList()) { emit(it) }
+            } else {
+                streamOpenAiCompat(cfg, prov, systemPrompt, history, fallbackNote + userText, emptyList(), emptyList(), modelOverride) { emit(it) }
+            }
+            return@flow
+        }
+
+        if (errors.size == 1) {
+            throw AiServiceError(errors[0].substringAfter(": ", errors[0]))
+        }
+        throw AiServiceError("主要與備援 AI 均呼叫失敗：" + errors.take(3).joinToString(" ｜ "))
     }.flowOn(Dispatchers.IO)
 
     private suspend fun streamGemini(
@@ -455,28 +517,34 @@ class AiService(private val vault: SecretVault) {
         userText: String,
         images: List<StagedImage>,
         recentImages: List<Pair<String, StagedImage>>,
+        modelOverride: String? = null,
         onPiece: suspend (String) -> Unit
     ) {
         val (apiKey, baseUrl, model) = when (provider) {
+            "nvidia" -> Triple(
+                vault.get("nvidia_api_key").ifBlank { throw AiServiceError("尚未設定 NVIDIA NIM API Key，請先到設定輸入金鑰。") },
+                cfg.ai.nvidia_base_url.trimEnd('/').ifBlank { "https://integrate.api.nvidia.com/v1" },
+                (modelOverride ?: cfg.ai.nvidia_model).trim().ifBlank { "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning" }
+            )
             "deepseek" -> Triple(
                 vault.get("deepseek_api_key").ifBlank { throw AiServiceError("尚未設定 DeepSeek API Key，請先到設定輸入金鑰。") },
                 cfg.ai.deepseek_base_url.trimEnd('/'),
-                normalizeDeepSeekModel(cfg.ai.deepseek_model)
+                normalizeDeepSeekModel(modelOverride ?: cfg.ai.deepseek_model)
             )
             "openai" -> Triple(
                 vault.get("openai_api_key").ifBlank { throw AiServiceError("尚未設定 OpenAI API Key，請先到設定輸入金鑰。") },
                 cfg.ai.openai_base_url.trimEnd('/'),
-                cfg.ai.openai_model.trim().ifBlank { "gpt-6-luna" }
+                (modelOverride ?: cfg.ai.openai_model).trim().ifBlank { "gpt-6-luna" }
             )
             "local_llm" -> Triple(
                 vault.get("local_llm_api_key"),
                 cfg.ai.local_llm_base_url.trimEnd('/').ifBlank { "http://127.0.0.1:11434/v1" },
-                cfg.ai.local_llm_model.trim().ifBlank { "qwen2.5:7b" }
+                (modelOverride ?: cfg.ai.local_llm_model).trim().ifBlank { "qwen2.5:7b" }
             )
             else -> Triple(
                 vault.get("custom_api_key"),
                 cfg.ai.custom_base_url.trimEnd('/'),
-                cfg.ai.custom_model.trim().ifBlank { "local-model" }
+                (modelOverride ?: cfg.ai.custom_model).trim().ifBlank { "local-model" }
             )
         }
 
@@ -565,18 +633,21 @@ class AiService(private val vault: SecretVault) {
         }
 
         val lowerModel = model.lowercase()
-        val effectiveMaxTokens = if (provider == "deepseek" &&
-            (lowerModel.contains("flash") || lowerModel.contains("pro") || lowerModel.contains("reasoner"))
-        ) {
-            maxOf(cfg.ai.max_tokens, 2048)
-        } else {
-            cfg.ai.max_tokens
+        val effectiveMaxTokens = when {
+            provider == "deepseek" && (lowerModel.contains("flash") || lowerModel.contains("pro") || lowerModel.contains("reasoner")) -> maxOf(cfg.ai.max_tokens, 2048)
+            provider == "nvidia" -> maxOf(cfg.ai.max_tokens, 1024)
+            else -> cfg.ai.max_tokens
         }
 
         val nextGenOai = isOpenAiNextGenModel(model)
         val payload = JsonObject().apply {
             addProperty("model", model)
             add("messages", messages)
+            if (provider == "nvidia") {
+                add("chat_template_kwargs", JsonObject().apply {
+                    addProperty("enable_thinking", false)
+                })
+            }
             if (nextGenOai) {
                 addProperty("max_completion_tokens", maxOf(effectiveMaxTokens, 2048))
             } else {

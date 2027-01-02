@@ -188,6 +188,52 @@ class AIService:
     def __init__(self, vault: SecretVault) -> None:
         self.vault = vault
 
+    def _provider_has_credentials(self, provider: str) -> bool:
+        if provider == "local_llm":
+            return True
+        key_map = {
+            "gemini": "gemini_api_key",
+            "nvidia": "nvidia_api_key",
+            "deepseek": "deepseek_api_key",
+            "openai": "openai_api_key",
+            "custom": "custom_api_key",
+        }
+        kn = key_map.get(provider)
+        if not kn:
+            return False
+        if provider == "custom":
+            return True
+        return bool((self.vault.get(kn) or "").strip())
+
+    def _build_attempt_queue(self, cfg: AppConfig) -> List[Tuple[str, Optional[str]]]:
+        """Builds ordered (provider, optional_model_override) failover attempts."""
+        valid_provs = ("gemini", "nvidia", "deepseek", "openai", "local_llm", "custom")
+        ordered_provs: List[str] = []
+        primary = (cfg.ai.provider or "gemini").strip().lower()
+        if primary in valid_provs:
+            ordered_provs.append(primary)
+        if getattr(cfg.ai, "fallback_enabled", False):
+            for fp in getattr(cfg.ai, "fallback_providers", None) or []:
+                cand = str(fp or "").strip().lower()
+                if cand in valid_provs and cand not in ordered_provs and self._provider_has_credentials(cand):
+                    ordered_provs.append(cand)
+
+        queue: List[Tuple[str, Optional[str]]] = []
+        for prov in ordered_provs:
+            if prov == "nvidia":
+                nv_models: List[str] = []
+                m0 = (cfg.ai.nvidia_model or "").strip() or "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+                nv_models.append(m0)
+                for bm in getattr(cfg.ai, "nvidia_fallback_models", None) or []:
+                    b = str(bm or "").strip()
+                    if b and b not in nv_models:
+                        nv_models.append(b)
+                for nm in nv_models:
+                    queue.append(("nvidia", nm))
+            else:
+                queue.append((prov, None))
+        return queue or [(primary, None)]
+
     async def chat(
         self,
         cfg: AppConfig,
@@ -199,34 +245,65 @@ class AIService:
         extra_images: Optional[List[ScreenshotPayload]] = None,
         extra_pdfs: Optional[List[Tuple[str, str]]] = None,
     ) -> AIReply:
-        provider = cfg.ai.provider
         has_media = bool(screenshot is not None or (extra_images and len(extra_images) > 0) or (extra_pdfs and len(extra_pdfs) > 0))
-        try:
-            if provider == "gemini":
-                raw = await self._call_gemini(
-                    cfg, system_prompt, history, user_text, screenshot, recent_images, extra_images, extra_pdfs
-                )
-                model = cfg.ai.gemini_model
-            elif provider in ("deepseek", "openai", "local_llm", "custom"):
-                raw, model = await self._call_openai_compat(
-                    cfg, provider, system_prompt, history, user_text, screenshot, recent_images, extra_images, extra_pdfs
-                )
-            else:
-                raise AIServiceError(f"不支援的 AI 服務提供者：{provider}")
-        except AIServiceError as exc:
-            if has_media and _is_vision_unsupported_error(str(exc)):
+        queue = self._build_attempt_queue(cfg)
+        errors: List[str] = []
+        used_provider = cfg.ai.provider
+        used_model = ""
+        raw = ""
+        succeeded = False
+        vision_unsupported_only = True
+
+        for idx, (prov, model_override) in enumerate(queue):
+            try:
+                if prov == "gemini":
+                    raw = await self._call_gemini(
+                        cfg, system_prompt, history, user_text, screenshot, recent_images, extra_images, extra_pdfs
+                    )
+                    used_model = cfg.ai.gemini_model
+                elif prov in ("nvidia", "deepseek", "openai", "local_llm", "custom"):
+                    raw, used_model = await self._call_openai_compat(
+                        cfg, prov, system_prompt, history, user_text, screenshot, recent_images, extra_images, extra_pdfs,
+                        model_override=model_override,
+                    )
+                else:
+                    raise AIServiceError(f"不支援的 AI 服務提供者：{prov}")
+                used_provider = prov
+                succeeded = True
+                if idx > 0:
+                    logger.info("[AI Failover] Chat succeeded via fallback %s (%s)", prov, used_model)
+                break
+            except AIServiceError as exc:
+                err_s = str(exc)
+                if not _is_vision_unsupported_error(err_s):
+                    vision_unsupported_only = False
+                errors.append(f"{prov}{f'/{model_override}' if model_override else ''}: {err_s}")
+                if idx + 1 < len(queue):
+                    nxt_p, nxt_m = queue[idx + 1]
+                    logger.warning("[AI Failover] %s failed (%s) -> switching to %s%s", prov, err_s[:120], nxt_p, f"/{nxt_m}" if nxt_m else "")
+                    continue
+
+        if not succeeded:
+            if has_media and vision_unsupported_only:
                 n_imgs = (1 if screenshot is not None else 0) + len(extra_images or [])
+                prov, model_override = queue[0]
                 fallback_note = (
-                    f"[系統提示：目前所選的 {provider} 模型不支援圖片解析，本次已自動略過 {n_imgs} 張圖片並僅傳送文字與文檔內容；"
+                    f"[系統提示：目前所選的 {prov} 模型不支援圖片解析，本次已自動略過 {n_imgs} 張圖片並僅傳送文字與文檔內容；"
                     "請正常回覆文字與文檔問題，並溫和提醒使用者若需解析圖片可切換至支援視覺的模型。]\n\n"
                 )
-                if provider == "gemini":
+                if prov == "gemini":
                     raw = await self._call_gemini(cfg, system_prompt, history, fallback_note + user_text, None, None)
-                    model = cfg.ai.gemini_model
+                    used_model = cfg.ai.gemini_model
                 else:
-                    raw, model = await self._call_openai_compat(cfg, provider, system_prompt, history, fallback_note + user_text, None, None)
+                    raw, used_model = await self._call_openai_compat(
+                        cfg, prov, system_prompt, history, fallback_note + user_text, None, None,
+                        model_override=model_override,
+                    )
+                used_provider = prov
             else:
-                raise
+                if len(errors) == 1:
+                    raise AIServiceError(errors[0].split(": ", 1)[-1])
+                raise AIServiceError("主要與備援 AI 均呼叫失敗：" + " ｜ ".join(errors[:3]))
 
         cleaned, emotion, facts = parse_ai_response(raw)
         dance_id = extract_dance_tag(raw)
@@ -237,8 +314,8 @@ class AIService:
             emotion=emotion,
             remembered_facts=facts,
             dance_id=dance_id,
-            provider=provider,
-            model=model,
+            provider=used_provider,
+            model=used_model,
         )
 
     async def chat_stream(
@@ -252,40 +329,66 @@ class AIService:
         extra_images: Optional[List[ScreenshotPayload]] = None,
         extra_pdfs: Optional[List[Tuple[str, str]]] = None,
     ) -> AsyncGenerator[str, None]:
-        """Streams raw text deltas from Gemini or OpenAI-compatible providers via SSE."""
-        provider = cfg.ai.provider
+        """Streams raw text deltas with automatic multi-provider & intra-NVIDIA failover."""
         has_media = bool(screenshot is not None or (extra_images and len(extra_images) > 0) or (extra_pdfs and len(extra_pdfs) > 0))
-        emitted_any = False
-        try:
-            if provider == "gemini":
-                async for chunk in self._stream_gemini(
-                    cfg, system_prompt, history, user_text, screenshot, recent_images, extra_images, extra_pdfs
-                ):
-                    emitted_any = True
-                    yield chunk
-            elif provider in ("deepseek", "openai", "local_llm", "custom"):
-                async for chunk in self._stream_openai_compat(
-                    cfg, provider, system_prompt, history, user_text, screenshot, recent_images, extra_images, extra_pdfs
-                ):
-                    emitted_any = True
-                    yield chunk
-            else:
-                raise AIServiceError(f"不支援的 AI 服務提供者：{provider}")
-        except AIServiceError as exc:
-            if not emitted_any and has_media and _is_vision_unsupported_error(str(exc)):
-                n_imgs = (1 if screenshot is not None else 0) + len(extra_images or [])
-                fallback_note = (
-                    f"[系統提示：目前所選的 {provider} 模型不支援圖片解析，本次已自動略過 {n_imgs} 張圖片並僅傳送文字與文檔內容；"
-                    "請正常回覆文字與文檔問題，並溫和提醒使用者若需解析圖片可切換至支援視覺的模型。]\n\n"
-                )
-                if provider == "gemini":
-                    async for chunk in self._stream_gemini(cfg, system_prompt, history, fallback_note + user_text, None, None):
+        queue = self._build_attempt_queue(cfg)
+        errors: List[str] = []
+        vision_unsupported_only = True
+
+        for idx, (prov, model_override) in enumerate(queue):
+            emitted_any = False
+            try:
+                if prov == "gemini":
+                    async for chunk in self._stream_gemini(
+                        cfg, system_prompt, history, user_text, screenshot, recent_images, extra_images, extra_pdfs
+                    ):
+                        emitted_any = True
+                        yield chunk
+                elif prov in ("nvidia", "deepseek", "openai", "local_llm", "custom"):
+                    async for chunk in self._stream_openai_compat(
+                        cfg, prov, system_prompt, history, user_text, screenshot, recent_images, extra_images, extra_pdfs,
+                        model_override=model_override,
+                    ):
+                        emitted_any = True
                         yield chunk
                 else:
-                    async for chunk in self._stream_openai_compat(cfg, provider, system_prompt, history, fallback_note + user_text, None, None):
-                        yield chunk
+                    raise AIServiceError(f"不支援的 AI 服務提供者：{prov}")
+                if idx > 0:
+                    logger.info("[AI Failover] Stream succeeded via fallback %s%s", prov, f"/{model_override}" if model_override else "")
+                return
+            except AIServiceError as exc:
+                if emitted_any:
+                    raise
+                err_s = str(exc)
+                if not _is_vision_unsupported_error(err_s):
+                    vision_unsupported_only = False
+                errors.append(f"{prov}{f'/{model_override}' if model_override else ''}: {err_s}")
+                if idx + 1 < len(queue):
+                    nxt_p, nxt_m = queue[idx + 1]
+                    logger.warning("[AI Failover] Stream %s failed (%s) -> switching to %s%s", prov, err_s[:120], nxt_p, f"/{nxt_m}" if nxt_m else "")
+                    continue
+
+        if has_media and vision_unsupported_only:
+            n_imgs = (1 if screenshot is not None else 0) + len(extra_images or [])
+            prov, model_override = queue[0]
+            fallback_note = (
+                f"[系統提示：目前所選的 {prov} 模型不支援圖片解析，本次已自動略過 {n_imgs} 張圖片並僅傳送文字與文檔內容；"
+                "請正常回覆文字與文檔問題，並溫和提醒使用者若需解析圖片可切換至支援視覺的模型。]\n\n"
+            )
+            if prov == "gemini":
+                async for chunk in self._stream_gemini(cfg, system_prompt, history, fallback_note + user_text, None, None):
+                    yield chunk
             else:
-                raise
+                async for chunk in self._stream_openai_compat(
+                    cfg, prov, system_prompt, history, fallback_note + user_text, None, None,
+                    model_override=model_override,
+                ):
+                    yield chunk
+            return
+
+        if len(errors) == 1:
+            raise AIServiceError(errors[0].split(": ", 1)[-1])
+        raise AIServiceError("主要與備援 AI 均呼叫失敗：" + " ｜ ".join(errors[:3]))
 
     @staticmethod
     def _build_gemini_user_parts(
@@ -683,17 +786,24 @@ class AIService:
         recent_images: Optional[List[Tuple[str, ScreenshotPayload]]] = None,
         extra_images: Optional[List[ScreenshotPayload]] = None,
         extra_pdfs: Optional[List[Tuple[str, str]]] = None,
+        model_override: Optional[str] = None,
     ) -> AsyncGenerator[str, None]:
-        if provider == "deepseek":
+        if provider == "nvidia":
+            api_key = self.vault.get("nvidia_api_key")
+            base_url = (cfg.ai.nvidia_base_url or "https://integrate.api.nvidia.com/v1").rstrip("/")
+            model = (model_override or cfg.ai.nvidia_model or "").strip() or "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+            if not api_key:
+                raise AIServiceError("尚未設定 NVIDIA NIM API Key，請先到「設定 → AI 模型」輸入金鑰。")
+        elif provider == "deepseek":
             api_key = self.vault.get("deepseek_api_key")
             base_url = cfg.ai.deepseek_base_url.rstrip("/")
-            model = normalize_deepseek_model(cfg.ai.deepseek_model)
+            model = normalize_deepseek_model(model_override or cfg.ai.deepseek_model)
             if not api_key:
                 raise AIServiceError("尚未設定 DeepSeek API Key，請先到「設定 → AI 模型」輸入金鑰。")
         elif provider == "openai":
             api_key = self.vault.get("openai_api_key")
             base_url = cfg.ai.openai_base_url.rstrip("/")
-            model = cfg.ai.openai_model.strip() or "gpt-6-luna"
+            model = (model_override or cfg.ai.openai_model or "").strip() or "gpt-6-luna"
             if not api_key:
                 raise AIServiceError("尚未設定 OpenAI API Key，請先到「設定 → AI 模型」輸入金鑰。")
             if "api.openai.com" in base_url.lower() and is_openai_nextgen_model(model):
@@ -705,11 +815,11 @@ class AIService:
         elif provider == "local_llm":
             api_key = self.vault.get("local_llm_api_key") or ""
             base_url = cfg.ai.local_llm_base_url.rstrip("/") or "http://127.0.0.1:11434/v1"
-            model = cfg.ai.local_llm_model.strip() or "qwen2.5:7b"
+            model = (model_override or cfg.ai.local_llm_model or "").strip() or "qwen2.5:7b"
         else:
             api_key = self.vault.get("custom_api_key")
             base_url = cfg.ai.custom_base_url.rstrip("/")
-            model = cfg.ai.custom_model.strip() or "local-model"
+            model = (model_override or cfg.ai.custom_model or "").strip() or "local-model"
 
         messages: List[dict] = [{"role": "system", "content": system_prompt}]
         for msg in history:
@@ -731,6 +841,8 @@ class AIService:
         if provider == "deepseek" and any(k in model.lower() for k in ("flash", "pro", "reasoner")):
             # DeepSeek V4/Flash emit reasoning_content before final answer; ensure sufficient budget
             effective_max_tokens = max(effective_max_tokens, 2048)
+        elif provider == "nvidia":
+            effective_max_tokens = max(effective_max_tokens, 1024)
 
         nextgen_oai = is_openai_nextgen_model(model)
         payload: dict = {
@@ -743,6 +855,8 @@ class AIService:
         else:
             payload["temperature"] = cfg.ai.temperature
             payload["max_tokens"] = effective_max_tokens
+        if provider == "nvidia":
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
 
         try:
             async with httpx.AsyncClient(timeout=cfg.ai.timeout_seconds) as client:
@@ -936,17 +1050,24 @@ class AIService:
         recent_images: Optional[List[Tuple[str, ScreenshotPayload]]] = None,
         extra_images: Optional[List[ScreenshotPayload]] = None,
         extra_pdfs: Optional[List[Tuple[str, str]]] = None,
+        model_override: Optional[str] = None,
     ) -> Tuple[str, str]:
-        if provider == "deepseek":
+        if provider == "nvidia":
+            api_key = self.vault.get("nvidia_api_key")
+            base_url = (cfg.ai.nvidia_base_url or "https://integrate.api.nvidia.com/v1").rstrip("/")
+            model = (model_override or cfg.ai.nvidia_model or "").strip() or "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+            if not api_key:
+                raise AIServiceError("尚未設定 NVIDIA NIM API Key，請先到「設定 → AI 模型」輸入金鑰。")
+        elif provider == "deepseek":
             api_key = self.vault.get("deepseek_api_key")
             base_url = cfg.ai.deepseek_base_url.rstrip("/")
-            model = normalize_deepseek_model(cfg.ai.deepseek_model)
+            model = normalize_deepseek_model(model_override or cfg.ai.deepseek_model)
             if not api_key:
                 raise AIServiceError("尚未設定 DeepSeek API Key，請先到「設定 → AI 模型」輸入金鑰。")
         elif provider == "openai":
             api_key = self.vault.get("openai_api_key")
             base_url = cfg.ai.openai_base_url.rstrip("/")
-            model = cfg.ai.openai_model.strip() or "gpt-6-luna"
+            model = (model_override or cfg.ai.openai_model or "").strip() or "gpt-6-luna"
             if not api_key:
                 raise AIServiceError("尚未設定 OpenAI API Key，請先到「設定 → AI 模型」輸入金鑰。")
             if "api.openai.com" in base_url.lower() and is_openai_nextgen_model(model):
@@ -956,11 +1077,11 @@ class AIService:
         elif provider == "local_llm":
             api_key = self.vault.get("local_llm_api_key") or ""
             base_url = cfg.ai.local_llm_base_url.rstrip("/") or "http://127.0.0.1:11434/v1"
-            model = cfg.ai.local_llm_model.strip() or "qwen2.5:7b"
+            model = (model_override or cfg.ai.local_llm_model or "").strip() or "qwen2.5:7b"
         else:
             api_key = self.vault.get("custom_api_key")
             base_url = cfg.ai.custom_base_url.rstrip("/")
-            model = cfg.ai.custom_model.strip() or "local-model"
+            model = (model_override or cfg.ai.custom_model or "").strip() or "local-model"
 
         messages: List[dict] = [{"role": "system", "content": system_prompt}]
         for msg in history:
@@ -981,6 +1102,8 @@ class AIService:
         effective_max_tokens = cfg.ai.max_tokens
         if provider == "deepseek" and any(k in model.lower() for k in ("flash", "pro", "reasoner")):
             effective_max_tokens = max(effective_max_tokens, 2048)
+        elif provider == "nvidia":
+            effective_max_tokens = max(effective_max_tokens, 1024)
 
         nextgen_oai = is_openai_nextgen_model(model)
         payload: dict = {
@@ -992,6 +1115,8 @@ class AIService:
         else:
             payload["temperature"] = cfg.ai.temperature
             payload["max_tokens"] = effective_max_tokens
+        if provider == "nvidia":
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
 
         try:
             async with httpx.AsyncClient(timeout=cfg.ai.timeout_seconds) as client:

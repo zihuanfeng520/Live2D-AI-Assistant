@@ -101,7 +101,7 @@ class HanserMobileApp : Application() {
      */
     private fun applyOptionalPrivateSeedOnce() {
         val prefs = getSharedPreferences("hanser_seed_state", Context.MODE_PRIVATE)
-        if (prefs.getBoolean("private_seed_v1_applied", false)) return
+        if (prefs.getBoolean("private_seed_v2_applied", false)) return
         val raw = try {
             assets.open("private_seed.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
         } catch (_: Exception) {
@@ -110,17 +110,26 @@ class HanserMobileApp : Application() {
         try {
             val obj = Gson().fromJson(raw, JsonObject::class.java) ?: return
             val secretUpdates = LinkedHashMap<String, String?>()
-            obj.get("deepseek_api_key")?.asString?.trim()?.takeIf { it.isNotEmpty() }?.let { k ->
-                secretUpdates["deepseek_api_key"] = k
-            }
-            obj.get("fish_api_key")?.asString?.trim()?.takeIf { it.isNotEmpty() }?.let { k ->
-                secretUpdates["fish_api_key"] = k
+            listOf("nvidia_api_key", "deepseek_api_key", "fish_api_key", "gemini_api_key", "openai_api_key").forEach { keyName ->
+                obj.get(keyName)?.asString?.trim()?.takeIf { it.isNotEmpty() }?.let { k ->
+                    secretUpdates[keyName] = k
+                }
             }
             if (secretUpdates.isNotEmpty()) {
                 secretVault.setMany(secretUpdates)
             }
             val cfg = configStore.config
             obj.get("provider")?.asString?.trim()?.takeIf { it.isNotEmpty() }?.let { cfg.ai.provider = it }
+            obj.get("nvidia_model")?.asString?.trim()?.takeIf { it.isNotEmpty() }?.let { cfg.ai.nvidia_model = it }
+            obj.getAsJsonArray("nvidia_fallback_models")?.let { arr ->
+                val list = arr.mapNotNull { it.asString?.trim()?.takeIf { s -> s.isNotEmpty() } }.toMutableList()
+                if (list.isNotEmpty()) cfg.ai.nvidia_fallback_models = list
+            }
+            obj.get("fallback_enabled")?.takeIf { !it.isJsonNull }?.asBoolean?.let { cfg.ai.fallback_enabled = it }
+            obj.getAsJsonArray("fallback_providers")?.let { arr ->
+                val list = arr.mapNotNull { it.asString?.trim()?.takeIf { s -> s.isNotEmpty() } }.toMutableList()
+                if (list.isNotEmpty()) cfg.ai.fallback_providers = list
+            }
             obj.get("deepseek_model")?.asString?.trim()?.takeIf { it.isNotEmpty() }?.let { cfg.ai.deepseek_model = it }
             obj.get("tts_mode")?.asString?.trim()?.takeIf { it.isNotEmpty() }?.let {
                 cfg.tts.enabled = true
@@ -131,7 +140,7 @@ class HanserMobileApp : Application() {
             obj.get("prompt_text")?.asString?.trim()?.takeIf { it.isNotEmpty() }?.let { cfg.tts.prompt_text = it }
             cfg.system.onboarding_completed = true
             configStore.save(cfg)
-            prefs.edit().putBoolean("private_seed_v1_applied", true).apply()
+            prefs.edit().putBoolean("private_seed_v1_applied", true).putBoolean("private_seed_v2_applied", true).apply()
         } catch (_: Exception) {}
     }
 

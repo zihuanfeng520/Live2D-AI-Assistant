@@ -87,8 +87,10 @@ class ControlConfirmRequest(BaseModel):
 
 class SecretUpdateRequest(BaseModel):
     gemini_api_key: Optional[str] = None
+    nvidia_api_key: Optional[str] = None
     deepseek_api_key: Optional[str] = None
     openai_api_key: Optional[str] = None
+    local_llm_api_key: Optional[str] = None
     custom_api_key: Optional[str] = None
     remote_tts_token: Optional[str] = None
     fish_api_key: Optional[str] = None

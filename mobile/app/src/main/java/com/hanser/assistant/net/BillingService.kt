@@ -184,21 +184,44 @@ class BillingService(private val vault: SecretVault) {
         val deferred = mutableListOf<kotlinx.coroutines.Deferred<Map<String, Any?>>>()
         val staticItems = mutableListOf<Map<String, Any?>>()
 
-        when (cfg.ai.provider.lowercase(Locale.US)) {
-            "deepseek" -> deferred.add(async { queryDeepSeek(vault.get("deepseek_api_key").trim(), cfg.ai.deepseek_base_url) })
-            "custom" -> {
-                val u = cfg.ai.custom_base_url.trim().lowercase(Locale.US)
-                val k = vault.get("custom_api_key").trim()
-                when {
-                    u.contains("openrouter.ai") -> deferred.add(async { queryOpenRouter(k) })
-                    u.contains("siliconflow") -> deferred.add(async { querySiliconFlow(k, cfg.ai.custom_base_url, "llm") })
-                    u.contains("deepseek") -> deferred.add(async { queryDeepSeek(k, cfg.ai.custom_base_url) })
-                    else -> staticItems.add(mapOf("role" to "llm", "provider" to "自訂端點", "ok" to true, "supported" to false, "line" to "自訂 AI 端點：未提供標準餘額查詢 API，請至對應服務商後台查看"))
+        val seen = HashSet<String>()
+        fun enqueueLlm(rawProv: String, isFallback: Boolean) {
+            val p = rawProv.trim().lowercase(Locale.US)
+            if (p.isEmpty() || !seen.add(p)) return
+            val tag = if (isFallback) "（備援）" else ""
+            when (p) {
+                "deepseek" -> {
+                    val k = vault.get("deepseek_api_key").trim()
+                    if (!isFallback || k.isNotEmpty()) deferred.add(async { queryDeepSeek(k, cfg.ai.deepseek_base_url) })
                 }
+                "nvidia" -> {
+                    val hasNv = vault.get("nvidia_api_key").trim().isNotEmpty()
+                    staticItems.add(mapOf(
+                        "role" to "llm",
+                        "provider" to "NVIDIA NIM",
+                        "ok" to hasNv,
+                        "supported" to false,
+                        "line" to "NVIDIA NIM$tag：${if (hasNv) "已設定金鑰（開發者額度請至 build.nvidia.com 查看）" else "尚未設定 API Key"}"
+                    ))
+                }
+                "custom" -> {
+                    val u = cfg.ai.custom_base_url.trim().lowercase(Locale.US)
+                    val k = vault.get("custom_api_key").trim()
+                    when {
+                        u.contains("openrouter.ai") -> deferred.add(async { queryOpenRouter(k) })
+                        u.contains("siliconflow") -> deferred.add(async { querySiliconFlow(k, cfg.ai.custom_base_url, "llm") })
+                        u.contains("deepseek") -> deferred.add(async { queryDeepSeek(k, cfg.ai.custom_base_url) })
+                        !isFallback -> staticItems.add(mapOf("role" to "llm", "provider" to "自訂端點", "ok" to true, "supported" to false, "line" to "自訂 AI 端點：未提供標準餘額查詢 API，請至對應服務商後台查看"))
+                    }
+                }
+                "local_llm" -> if (!isFallback) staticItems.add(mapOf("role" to "llm", "provider" to "本機離線 LLM", "ok" to true, "supported" to true, "amount" to "0.00", "currency" to "FREE", "line" to "本機離線 LLM：免費離線運行，無需消耗 API 額度"))
+                "gemini" -> if (!isFallback) staticItems.add(mapOf("role" to "llm", "provider" to "Google Gemini", "ok" to true, "supported" to false, "line" to "Google Gemini：不開放 API Key 查詢餘額，免費額度／計費請至 Google AI Studio 查看"))
+                "openai" -> if (!isFallback) staticItems.add(mapOf("role" to "llm", "provider" to "OpenAI", "ok" to true, "supported" to false, "line" to "OpenAI：一般 API Key 不開放餘額查詢接口，請至 OpenAI Billing 頁面查看"))
             }
-            "local_llm" -> staticItems.add(mapOf("role" to "llm", "provider" to "本機離線 LLM", "ok" to true, "supported" to true, "amount" to "0.00", "currency" to "FREE", "line" to "本機離線 LLM：免費離線運行，無需消耗 API 額度"))
-            "gemini" -> staticItems.add(mapOf("role" to "llm", "provider" to "Google Gemini", "ok" to true, "supported" to false, "line" to "Google Gemini：不開放 API Key 查詢餘額，免費額度／計費請至 Google AI Studio 查看"))
-            "openai" -> staticItems.add(mapOf("role" to "llm", "provider" to "OpenAI", "ok" to true, "supported" to false, "line" to "OpenAI：一般 API Key 不開放餘額查詢接口，請至 OpenAI Billing 頁面查看"))
+        }
+        enqueueLlm(cfg.ai.provider, false)
+        if (cfg.ai.fallback_enabled) {
+            (cfg.ai.fallback_providers ?: emptyList()).forEach { enqueueLlm(it, true) }
         }
 
         val ttsMode = cfg.tts.mode.lowercase(Locale.US)

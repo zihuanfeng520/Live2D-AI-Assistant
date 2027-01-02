@@ -321,6 +321,48 @@ export class SettingsUI {
         </div>
       `;
     }
+    if (p === "nvidia") {
+      const nvFallbacks = Array.isArray(c.ai.nvidia_fallback_models)
+        ? c.ai.nvidia_fallback_models.join(", ")
+        : "nvidia/nemotron-3.5-super-vl-120b-a12b, qwen/qwen4-35b-a3b";
+      return `
+        <div class="provider-box">
+          <div class="provider-box-head">
+            <div class="icon-heading">
+              ${icon("cpu", 14)}<strong>NVIDIA NIM 設定</strong>
+              <span class="pill-badge accent">多模型輪替・免費開發者額度</span>
+            </div>
+            <div class="provider-links">
+              <button type="button" class="btn-link" data-open-url="https://build.nvidia.com/explore/discover">${icon("external-link", 12)}前往 NVIDIA Build</button>
+            </div>
+          </div>
+          <div class="chip-group" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">
+            <button type="button" class="btn-secondary mini-btn" data-nvidia-model="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning">Nemotron 3 Nano Omni（推薦）</button>
+            <button type="button" class="btn-secondary mini-btn" data-nvidia-model="nvidia/nemotron-3.5-super-vl-120b-a12b">Nemotron 3.5 Super VL 120B</button>
+            <button type="button" class="btn-secondary mini-btn" data-nvidia-model="qwen/qwen4-35b-a3b">Qwen 4 35B</button>
+            <button type="button" class="btn-secondary mini-btn" data-nvidia-model="z-ai/glm-5.3-flash">GLM 5.3 Flash</button>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label>預設模型名稱</label>
+              <input type="text" id="inp-nvidia-model" value="${_esc(c.ai.nvidia_model || "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning")}" placeholder="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning" data-bind="ai.nvidia_model" />
+            </div>
+            <div class="field">
+              <label>NVIDIA API Key ${this._secBadge("nvidia_api_key")}</label>
+              <input type="password" placeholder="輸入 nvapi-... 金鑰（留空不變更）" data-secret="nvidia_api_key" />
+            </div>
+            <div class="field" style="grid-column: 1 / -1;">
+              <label>同帳號備用模型（以逗號分隔，主模型異常時依序切換）</label>
+              <input type="text" id="inp-nvidia-fallbacks" value="${_esc(nvFallbacks)}" placeholder="nvidia/nemotron-3.5-super-vl-120b-a12b, qwen/qwen4-35b-a3b" />
+            </div>
+            <div class="field" style="grid-column: 1 / -1;">
+              <label>API 位址 (Base URL)</label>
+              <input type="text" value="${_esc(c.ai.nvidia_base_url || "https://integrate.api.nvidia.com/v1")}" placeholder="https://integrate.api.nvidia.com/v1" data-bind="ai.nvidia_base_url" />
+            </div>
+          </div>
+        </div>
+      `;
+    }
     if (p === "deepseek") {
       return `
         <div class="provider-box">
@@ -431,6 +473,76 @@ export class SettingsUI {
     `;
   }
 
+  _renderAiFailoverBox(c) {
+    const primary = c.ai.provider || "gemini";
+    const enabled = Boolean(c.ai.fallback_enabled);
+    const metaMap = {
+      nvidia: { label: "NVIDIA NIM", secret: "nvidia_api_key" },
+      deepseek: { label: "DeepSeek", secret: "deepseek_api_key" },
+      gemini: { label: "Google Gemini", secret: "gemini_api_key" },
+      openai: { label: "OpenAI", secret: "openai_api_key" },
+      local_llm: { label: "本機 / 區網離線 LLM", secret: "" },
+      custom: { label: "自訂端點", secret: "custom_api_key" },
+    };
+    const allOrder = ["nvidia", "deepseek", "gemini", "openai", "local_llm", "custom"];
+    const activeList = (Array.isArray(c.ai.fallback_providers) ? c.ai.fallback_providers : ["deepseek"]).filter(
+      (id) => id !== primary && metaMap[id]
+    );
+    const inactiveList = allOrder.filter((id) => id !== primary && !activeList.includes(id));
+
+    const chainText = [
+      `主：${metaMap[primary]?.label || primary}`,
+      ...activeList.map((id, i) => `備援 ${i + 1}：${metaMap[id]?.label || id}`),
+    ].join(" → ");
+
+    const renderRow = (id, idxInActive) => {
+      const m = metaMap[id];
+      const isSelected = idxInActive >= 0;
+      const badge = m.secret ? this._secBadge(m.secret) : `<span class="pill-badge accent">免金鑰</span>`;
+      return `
+        <div class="resource-row" style="padding:8px 10px;">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;flex:1;min-width:0;">
+            <input type="checkbox" data-fallback-toggle="${id}" ${isSelected ? "checked" : ""} />
+            <span class="resource-title" style="margin:0;">${_esc(m.label)}</span>
+            ${badge}
+          </label>
+          ${
+            isSelected
+              ? `<div style="display:flex;gap:4px;">
+                  <button type="button" class="btn-secondary mini-btn" data-fallback-move="${id}" data-dir="-1" ${idxInActive === 0 ? "disabled" : ""}>上移</button>
+                  <button type="button" class="btn-secondary mini-btn" data-fallback-move="${id}" data-dir="1" ${idxInActive === activeList.length - 1 ? "disabled" : ""}>下移</button>
+                </div>`
+              : ""
+          }
+        </div>
+      `;
+    };
+
+    return `
+      <div class="provider-box" style="margin-top:10px;">
+        <div class="provider-box-head">
+          <div class="icon-heading">
+            ${icon("refresh-cw", 14)}<strong>多家 API 混用與自動備援</strong>
+          </div>
+          <span class="pill-badge ${enabled ? "accent" : ""}">${enabled ? "自動備援開啟" : "僅用主服務"}</span>
+        </div>
+        <div class="toggle-list" style="margin-bottom:8px;">
+          ${this._toggleRow(
+            "ai.fallback_enabled",
+            enabled,
+            "啟用多家 API 自動備援切換",
+            "主服務遇到超時、額度不足、503 或暫不支援看圖時，自動依序切換至已勾選的備援服務"
+          )}
+        </div>
+        <div class="resource-desc" style="margin-bottom:8px;">目前呼叫順序：<strong>${_esc(chainText)}</strong></div>
+        <div style="display:flex;flex-direction:column;gap:6px;opacity:${enabled ? "1" : "0.55"};">
+          ${activeList.map((id, i) => renderRow(id, i)).join("")}
+          ${inactiveList.map((id) => renderRow(id, -1)).join("")}
+        </div>
+      </div>
+    `;
+  }
+
   _renderAiTab() {
     const c = this.draftConfig;
     this.bodyEl.innerHTML = `
@@ -441,6 +553,7 @@ export class SettingsUI {
             <label>AI 服務提供者</label>
             ${this._customSelect("ai.provider", c.ai.provider, [
               { value: "gemini", label: "Google Gemini（推薦，免費額度・支援截圖視覺）" },
+              { value: "nvidia", label: "NVIDIA NIM（開發者免費額度・支援多模型輪替）" },
               { value: "deepseek", label: "DeepSeek（大陸直連，中文流暢）" },
               { value: "openai", label: "OpenAI（支援截圖視覺）" },
               { value: "local_llm", label: "本機 / 區網離線 LLM（Ollama / LM Studio・免金鑰）" },
@@ -453,6 +566,7 @@ export class SettingsUI {
           </div>
         </div>
         ${this._renderAiProviderBox(c)}
+        ${this._renderAiFailoverBox(c)}
         <div class="toggle-list">
           ${this._toggleRow(
             "system.streaming_chat",
@@ -549,6 +663,59 @@ export class SettingsUI {
       </div>
     `;
     this._wireBindings();
+
+    this.bodyEl.querySelectorAll("[data-nvidia-model]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const m = btn.dataset.nvidiaModel;
+        this.draftConfig.ai.nvidia_model = m;
+        const inp = document.getElementById("inp-nvidia-model");
+        if (inp) inp.value = m;
+        this.app.showToast(`已選擇 NVIDIA 模型：${m}`, "success");
+      });
+    });
+    document.getElementById("inp-nvidia-fallbacks")?.addEventListener("input", (e) => {
+      this.draftConfig.ai.nvidia_fallback_models = String(e.target.value || "")
+        .split(/[,，\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+    });
+    this.bodyEl.querySelector('[data-bind-bool="ai.fallback_enabled"]')?.addEventListener("change", () => {
+      this._renderAiTab();
+    });
+    this.bodyEl.querySelectorAll("[data-fallback-toggle]").forEach((chk) => {
+      chk.addEventListener("change", () => {
+        const id = chk.dataset.fallbackToggle;
+        const primary = this.draftConfig.ai.provider || "gemini";
+        const cur = (Array.isArray(this.draftConfig.ai.fallback_providers) ? this.draftConfig.ai.fallback_providers : []).filter(
+          (x) => x !== primary
+        );
+        if (chk.checked) {
+          if (!cur.includes(id)) cur.push(id);
+        } else {
+          const idx = cur.indexOf(id);
+          if (idx >= 0) cur.splice(idx, 1);
+        }
+        this.draftConfig.ai.fallback_providers = cur;
+        this._renderAiTab();
+      });
+    });
+    this.bodyEl.querySelectorAll("[data-fallback-move]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.fallbackMove;
+        const dir = Number(btn.dataset.dir || 0);
+        const primary = this.draftConfig.ai.provider || "gemini";
+        const cur = (Array.isArray(this.draftConfig.ai.fallback_providers) ? this.draftConfig.ai.fallback_providers : []).filter(
+          (x) => x !== primary
+        );
+        const idx = cur.indexOf(id);
+        const nxt = idx + dir;
+        if (idx >= 0 && nxt >= 0 && nxt < cur.length) {
+          [cur[idx], cur[nxt]] = [cur[nxt], cur[idx]];
+          this.draftConfig.ai.fallback_providers = cur;
+          this._renderAiTab();
+        }
+      });
+    });
 
     this.bodyEl.querySelectorAll("[data-local-preset]").forEach((btn) => {
       btn.addEventListener("click", () => {
