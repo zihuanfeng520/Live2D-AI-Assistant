@@ -56,6 +56,23 @@ def _start_server_thread(app, port: int) -> uvicorn.Server:
 
 
 def main(argv=None) -> int:
+    # Ensure Per-Monitor DPI Awareness v2 at the earliest possible moment so GetSystemMetrics,
+    # UIA bounding rects, ImageGrab screenshots, and SendInput share 1:1 physical pixel coordinates!
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+        except Exception:
+            try:
+                import ctypes
+                ctypes.windll.shcore.SetProcessDpiAwareness(2)
+            except Exception:
+                try:
+                    import ctypes
+                    ctypes.windll.user32.SetProcessDPIAware()
+                except Exception:
+                    pass
+
     # In PyInstaller --windowed builds on Windows, sys.stdout/stderr are None;
     # redirect to devnull before logging/uvicorn initialization to prevent isatty() crashes.
     if sys.stdout is None:

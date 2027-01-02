@@ -516,10 +516,38 @@ export class MMDStage {
   }
 
   /**
-   * Dampens extreme lower-body Z-roll in idle.vmd if needed and ensures upright grounding.
+   * Auto-reparents orphan physics chest/breast bones (PMX parent === -1) under 上半身2/上半身
+   * so that when Bullet physics is off, chest meshes move in 1:1 lockstep with the torso & dress
+   * instead of staying frozen in world space and clipping through clothing during motions like shy/bow.
+   */
+  _repairOrphanChestBones(mesh) {
+    const bones = mesh?.skeleton?.bones || [];
+    const torso = this.upperBody2Bone || this.upperBodyBone;
+    if (!torso || !bones.length) return;
+    mesh.updateMatrixWorld(true);
+    const chestRe = /(?:胸|乳|バスト|bust|breast)/i;
+    let reparented = 0;
+    for (const bone of bones) {
+      if (!bone || bone === torso || bone.parent !== mesh) continue;
+      if (!chestRe.test(bone.name || "")) continue;
+      // Preserve exact bind-pose world transform while attaching to upper torso
+      torso.attach(bone);
+      reparented += 1;
+    }
+    if (reparented > 0) {
+      mesh.updateMatrixWorld(true);
+      console.info(`[MMDStage] Reparented ${reparented} orphan chest bone(s) under ${torso.name}`);
+    }
+  }
+
+  /**
+   * Dampens extreme lower-body Z-roll in idle.vmd and strips mismatched baked chest physics tracks
+   * from foreign VMDs so chest bones never clip through model outfits.
    */
   _sanitizeClip(clip, motionId) {
     if (!clip || !clip.tracks) return clip;
+    const chestTrackRe = /(?:左胸|右胸|胸上|胸下|胸変形|乳|バスト)/;
+    clip.tracks = clip.tracks.filter((tr) => !chestTrackRe.test(tr.name || ""));
     // In idle.vmd, 下半身 Z-roll (±8.1°) without full MikuMikuDance physics can make the
     // character look noticeably crooked/leaning sideways. Soften 下半身 rotation amplitude
     // to a subtle natural breathing sway (~20%) so she stands upright and balanced.
@@ -641,11 +669,12 @@ export class MMDStage {
 
     this._indexMorphTargets(mesh);
     const bones = mesh.skeleton?.bones || [];
-    this._restBonePositions = bones.map((b) => b.position.clone());
     this.headBone = bones.find((b) => b.name === "頭") || null;
     this.neckBone = bones.find((b) => b.name === "首") || null;
     this.upperBodyBone = bones.find((b) => b.name === "上半身") || null;
     this.upperBody2Bone = bones.find((b) => b.name === "上半身2") || null;
+    this._repairOrphanChestBones(mesh);
+    this._restBonePositions = bones.map((b) => b.position.clone());
 
     // pmxAnimation: true ensures PMX GrantSolver (腰キャンセル) and CCDIKSolver (左足ＩＫ/右足ＩＫ)
     // execute in true PMX transformationClass order so feet stay planted and body stays upright!

@@ -656,6 +656,83 @@ body.desktop-mode .top-bar:hover {
 .toast.success .ui-icon { color: var(--green-text); }
 .toast.info .ui-icon { color: var(--accent-text); }
 
+.toast.toast-persistent {
+  pointer-events: auto;
+  border-radius: 18px;
+  padding: 9px 10px 9px 14px;
+  max-width: min(490px, calc(100vw - 32px));
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+
+.toast-msg-text {
+  flex: 1 1 170px;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.toast-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.toast-resume-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 12px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: var(--accent-fill);
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--dur-fast) ease, transform var(--dur-fast) ease;
+}
+
+.toast-resume-btn:hover {
+  background: var(--accent-fill-hover);
+}
+
+.toast .toast-resume-btn .ui-icon {
+  color: #ffffff;
+}
+
+.toast .toast-close-btn .ui-icon {
+  color: currentColor;
+}
+
+.toast-resume-btn:active {
+  transform: scale(0.96);
+}
+
+.toast-close-btn {
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: var(--fill-2);
+  color: var(--label-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.toast-close-btn:hover {
+  background: var(--fill);
+  color: var(--label);
+}
+
 @keyframes toastSlideIn {
   from { opacity: 0; transform: translateY(-8px) scale(0.96); }
   to { opacity: 1; transform: translateY(0) scale(1); }

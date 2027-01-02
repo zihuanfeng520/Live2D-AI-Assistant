@@ -191,9 +191,11 @@ class SystemConfig(BaseModel):
 class DeviceControlConfig(BaseModel):
     enabled: bool = False
     disclaimer_accepted: bool = False
+    shell_enabled: bool = False
+    shell_disclaimer_accepted: bool = False
     confirm_high_risk: bool = True
     use_vision_in_control: bool = True
-    screenshot_max_width: int = Field(default=1920, ge=960, le=3840)
+    screenshot_max_width: int = Field(default=1920, ge=640, le=3840)
     annotate_elements: bool = True
     control_mode: Literal["auto", "background", "guide"] = "auto"
     multi_monitor: bool = True

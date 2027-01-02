@@ -33,7 +33,7 @@ from app.paths import get_assets_root, get_frontend_dir
 from app.security import SecretVault, resolve_safe_asset
 from app.stt_service import STTError, STTService
 from app.tts_service import TTSError, TTSService, split_tts_segments
-from app.vision import ScreenshotPayload, capture_desktop_screenshot, encode_image_for_vision
+from app.vision import ScreenshotPayload, capture_desktop_screenshot, encode_image_for_vision, get_display_resolution_presets
 from app.watch_companion import WatchCompanionService
 from app.win32_helper import get_autostart_enabled, set_autostart_enabled
 
@@ -319,6 +319,19 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
     @app.post("/api/control/stop")
     async def control_stop() -> dict:
         return await st.control_service.stop_task("使用者點擊停止按鈕")
+
+    @app.post("/api/control/resume")
+    async def control_resume() -> dict:
+        try:
+            return await st.control_service.resume_task()
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.get("/api/system/display-info")
+    async def system_display_info() -> dict:
+        return get_display_resolution_presets()
 
     @app.post("/api/control/confirm")
     async def control_confirm(req: ControlConfirmRequest) -> dict:

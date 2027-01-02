@@ -67,12 +67,23 @@ class JournalEntry(BaseModel):
     created_at: str = Field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
 
 
+class ControlTaskRecord(BaseModel):
+    id: str = Field(default_factory=lambda: uuid.uuid4().hex[:10])
+    goal: str
+    status: str = "running"  # "running" | "done" | "stopped" | "ask_user" | "error"
+    steps: List[str] = Field(default_factory=list)
+    summary: str = ""
+    started_at: str = Field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
+    updated_at: str = Field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
+
+
 class MemoryStoreData(BaseModel):
     persona: PersonaProfile = Field(default_factory=PersonaProfile)
     long_term_facts: List[MemoryFact] = Field(default_factory=list)
     summaries: List[MemoryFact] = Field(default_factory=list)
     journals: List[JournalEntry] = Field(default_factory=list)
     short_term: List[ChatMessage] = Field(default_factory=list)
+    control_short_term: List[ControlTaskRecord] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -284,7 +295,76 @@ class MemoryManager:
 
     def clear_short_term(self) -> None:
         self.data.short_term = []
+        self.data.control_short_term = []
         self.save()
+
+    # --- Computer Use Short-Term & Long-Term Task Memory ---
+    def record_control_task(
+        self,
+        goal: str,
+        status: str,
+        steps: List[str],
+        summary: str = "",
+        task_id: Optional[str] = None,
+        promote_long_term: bool = False,
+    ) -> ControlTaskRecord:
+        """Persists a Computer Use task with its step-by-step trace into control_short_term,
+        and optionally promotes a concise daily record into long_term_facts (indexed by FTS5)."""
+        now_iso = datetime.now().isoformat(timespec="seconds")
+        clean_steps = [str(s).strip()[:220] for s in (steps or [])[-30:] if str(s).strip()]
+        rec: Optional[ControlTaskRecord] = None
+        if task_id:
+            for item in self.data.control_short_term:
+                if item.id == task_id:
+                    rec = item
+                    break
+        if rec is None:
+            rec = ControlTaskRecord(
+                id=task_id or uuid.uuid4().hex[:10],
+                goal=(goal or "").strip(),
+                status=status,
+                steps=clean_steps,
+                summary=(summary or "").strip(),
+                started_at=now_iso,
+                updated_at=now_iso,
+            )
+            self.data.control_short_term.append(rec)
+        else:
+            rec.goal = (goal or rec.goal).strip()
+            rec.status = status
+            rec.steps = clean_steps
+            rec.summary = (summary or rec.summary).strip()
+            rec.updated_at = now_iso
+
+        if len(self.data.control_short_term) > 12:
+            self.data.control_short_term = self.data.control_short_term[-12:]
+
+        if promote_long_term and rec.goal:
+            day = datetime.now().strftime("%Y-%m-%d")
+            step_hint = f"共 {len(clean_steps)} 步" if clean_steps else "直達完成"
+            result_part = f"；結果：{rec.summary[:90]}" if rec.summary else ""
+            fact_text = f"[{day}] 協助執行電腦操控「{rec.goal[:80]}」（{step_hint}，狀態：{status}{result_part}）"
+            # Avoid duplicate identical facts
+            if not any(f.content.strip() == fact_text for f in self.data.long_term_facts[-20:]):
+                self.data.long_term_facts.append(MemoryFact(category="control_task", content=fact_text))
+                if len(self.data.long_term_facts) > 300:
+                    self.data.long_term_facts = self.data.long_term_facts[-300:]
+
+        self.save()
+        return rec
+
+    def format_control_memory_for_prompt(self, max_tasks: int = 5, exclude_task_id: Optional[str] = None) -> str:
+        """Builds a compact step-by-step memory block of recent Computer Use tasks so the AI can
+        seamlessly continue follow-up instructions ('接著剛剛的做下去')."""
+        items = [t for t in self.data.control_short_term if t.id != exclude_task_id][-max_tasks:]
+        if not items:
+            return ""
+        lines: List[str] = []
+        for idx, t in enumerate(items, start=1):
+            lines.append(f"{idx}. [{t.updated_at}] 任務「{t.goal}」| 狀態：{t.status} | 結果：{t.summary or '(無)'}")
+            for st in t.steps[-6:]:
+                lines.append(f"   - {st}")
+        return "\n".join(lines)
 
     # --- Long-term facts ---
     def add_fact(self, content: str, category: str = "fact") -> MemoryFact:
@@ -359,6 +439,7 @@ class MemoryManager:
 
     def clear_all(self) -> None:
         self.data.short_term = []
+        self.data.control_short_term = []
         self.data.long_term_facts = []
         self.data.summaries = []
         self.data.journals = []
@@ -472,6 +553,12 @@ class MemoryManager:
                     f"- [{j.date}] {j.title}：{j.content[:120]}" for j in self.data.journals[:2]
                 )
                 lines.append(f"【近期角色日記】\n{j_txt}")
+            if self.data.control_short_term:
+                ctrl_txt = "\n".join(
+                    f"- [{t.updated_at}] {t.goal}（狀態：{t.status}；{t.summary[:80] or '已執行'}）"
+                    for t in self.data.control_short_term[-4:]
+                )
+                lines.append(f"【近期電腦操控任務紀錄】\n{ctrl_txt}")
 
         dance_hint = ""
         if available_dances:

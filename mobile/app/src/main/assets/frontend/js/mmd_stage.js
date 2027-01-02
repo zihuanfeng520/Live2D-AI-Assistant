@@ -491,14 +491,27 @@ export class MMDStage {
     applyTrue2DAnimeMaterials(mesh, modelId, this.renderStyle, this.headCenterUniform);
   }
 
+  _repairOrphanChestBones(mesh) {
+    const bones = mesh?.skeleton?.bones || [];
+    const torso = this.upperBody2Bone || this.upperBodyBone;
+    if (!torso || !bones.length) return;
+    mesh.updateMatrixWorld(true);
+    const chestRe = /(?:胸|乳|バスト|bust|breast)/i;
+    for (const bone of bones) {
+      if (!bone || bone === torso || bone.parent !== mesh) continue;
+      if (!chestRe.test(bone.name || "")) continue;
+      torso.attach(bone);
+    }
+    mesh.updateMatrixWorld(true);
+  }
+
   /**
-   * Dampens extreme lower-body Z-roll in idle.vmd if needed and ensures upright grounding.
+   * Dampens extreme lower-body Z-roll in idle.vmd and strips mismatched baked chest physics tracks.
    */
   _sanitizeClip(clip, motionId) {
     if (!clip || !clip.tracks) return clip;
-    // In idle.vmd, 下半身 Z-roll (±8.1°) without full MikuMikuDance physics can make the
-    // character look noticeably crooked/leaning sideways. Soften 下半身 rotation amplitude
-    // to a subtle natural breathing sway (~20%) so she stands upright and balanced.
+    const chestTrackRe = /(?:左胸|右胸|胸上|胸下|胸変形|乳|バスト)/;
+    clip.tracks = clip.tracks.filter((tr) => !chestTrackRe.test(tr.name || ""));
     if (motionId === "idle") {
       const identity = new THREE.Quaternion();
       const q = new THREE.Quaternion();
@@ -616,10 +629,11 @@ export class MMDStage {
     this._indexMorphTargets(mesh);
     const bones = mesh.skeleton?.bones || [];
     this.headBone = bones.find((b) => b.name === "頭") || null;
-    this._restBonePositions = bones.map((b) => b.position.clone());
     this.neckBone = bones.find((b) => b.name === "首") || null;
     this.upperBodyBone = bones.find((b) => b.name === "上半身") || null;
     this.upperBody2Bone = bones.find((b) => b.name === "上半身2") || null;
+    this._repairOrphanChestBones(mesh);
+    this._restBonePositions = bones.map((b) => b.position.clone());
 
     // pmxAnimation: true ensures PMX GrantSolver (腰キャンセル) and CCDIKSolver (左足ＩＫ/右足ＩＫ)
     // execute in true PMX transformationClass order so feet stay planted and body stays upright!

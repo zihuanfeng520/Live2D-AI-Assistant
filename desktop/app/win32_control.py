@@ -14,12 +14,15 @@ import ctypes
 import ctypes.wintypes as wintypes
 import logging
 import os
+import re
+import shutil
 import subprocess
 import sys
 import threading
 import time
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional, Tuple
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.paths import get_data_dir
 from app.win32_helper import get_assistant_hwnd, is_fullscreen_app_active
@@ -198,8 +201,9 @@ class PROCESSENTRY32W(ctypes.Structure):
     ]
 
 
-# Common app aliases for open_app and Instant Router
+# Common app & popular game aliases for open_app and 0.1s Instant Router
 APP_ALIASES: Dict[str, str] = {
+    # Windows built-in & utilities
     "notepad": "notepad.exe",
     "記事本": "notepad.exe",
     "记事本": "notepad.exe",
@@ -215,22 +219,159 @@ APP_ALIASES: Dict[str, str] = {
     "檔案總管": "explorer.exe",
     "文件资源管理器": "explorer.exe",
     "資料夾": "explorer.exe",
-    "edge": "msedge",
-    "chrome": "chrome",
-    "瀏覽器": "msedge",
-    "浏览器": "msedge",
     "settings": "ms-settings:",
     "系統設定": "ms-settings:",
     "系统设置": "ms-settings:",
     "設定": "ms-settings:",
     "设置": "ms-settings:",
+    "store": "ms-windows-store:",
+    "微軟商店": "ms-windows-store:",
+    "微软商店": "ms-windows-store:",
     "taskmgr": "taskmgr.exe",
     "工作管理員": "taskmgr.exe",
     "任务管理器": "taskmgr.exe",
     "snippingtool": "snippingtool.exe",
     "剪取工具": "snippingtool.exe",
     "截图工具": "snippingtool.exe",
+    # Browsers
+    "edge": "msedge",
+    "microsoft edge": "msedge",
+    "chrome": "chrome",
+    "google chrome": "chrome",
+    "谷歌瀏覽器": "chrome",
+    "谷歌浏览器": "chrome",
+    "firefox": "firefox",
+    "火狐": "firefox",
+    "brave": "brave",
+    "瀏覽器": "msedge",
+    "浏览器": "msedge",
+    # Social & Chat
+    "discord": "discord",
+    "dc": "discord",
+    "line": "line",
+    "賴": "line",
+    "wechat": "wechat",
+    "微信": "wechat",
+    "qq": "qq",
+    "telegram": "telegram",
+    "tg": "telegram",
+    "teams": "ms-teams:",
+    "slack": "slack",
+    "zoom": "zoom",
+    # Microsoft Office & Productivity
+    "word": "winword.exe",
+    "microsoft word": "winword.exe",
+    "excel": "excel.exe",
+    "microsoft excel": "excel.exe",
+    "ppt": "powerpnt.exe",
+    "powerpoint": "powerpnt.exe",
+    "microsoft powerpoint": "powerpnt.exe",
+    "outlook": "outlook.exe",
+    "onenote": "onenote.exe",
+    "notion": "notion",
+    "obsidian": "obsidian",
+    "vscode": "code",
+    "vs code": "code",
+    "visual studio code": "code",
+    # Adobe Creative Suite & Media / Creator Tools
+    "adobe": "Adobe Creative Cloud",
+    "creative cloud": "Adobe Creative Cloud",
+    "photoshop": "photoshop.exe",
+    "ps": "photoshop.exe",
+    "adobe photoshop": "photoshop.exe",
+    "premiere": "Adobe Premiere Pro",
+    "pr": "Adobe Premiere Pro",
+    "premiere pro": "Adobe Premiere Pro",
+    "after effects": "Adobe After Effects",
+    "ae": "Adobe After Effects",
+    "illustrator": "illustrator.exe",
+    "ai軟體": "illustrator.exe",
+    "adobe illustrator": "illustrator.exe",
+    "lightroom": "Adobe Lightroom",
+    "acrobat": "acrobat.exe",
+    "obs": "OBS Studio",
+    "obs studio": "OBS Studio",
+    "blender": "blender",
+    "剪映": "JianyingPro",
+    "capcut": "CapCut",
+    "spotify": "spotify:",
+    "potplayer": "PotPlayerMini64.exe",
+    "vlc": "vlc.exe",
+    "網易雲音樂": "cloudmusic",
+    "网易云音乐": "cloudmusic",
+    "qq音樂": "QQMusic",
+    "qq音乐": "QQMusic",
+    "steam": "steam://open/main",
+    "epic": "com.epicgames.launcher://",
+    "epic games": "com.epicgames.launcher://",
+    "battle.net": "Battle.net",
+    "戰網": "Battle.net",
+    "战网": "Battle.net",
+    "ea": "EA",
+    "ubisoft": "Ubisoft Connect",
+    "wegame": "WeGame",
+    "riot": "Riot Client",
+    "riot client": "Riot Client",
+    # Popular Games (Start Menu / Launcher / Steam protocol)
+    "hoyoplay": "HoYoPlay",
+    "米哈遊啟動器": "HoYoPlay",
+    "米哈游启动器": "HoYoPlay",
+    "原神": "HoYoPlay",
+    "genshin": "HoYoPlay",
+    "genshin impact": "HoYoPlay",
+    "星穹鐵道": "HoYoPlay",
+    "崩壞星穹鐵道": "HoYoPlay",
+    "崩坏星穹铁道": "HoYoPlay",
+    "星鐵": "HoYoPlay",
+    "星铁": "HoYoPlay",
+    "star rail": "HoYoPlay",
+    "絕區零": "HoYoPlay",
+    "绝区零": "HoYoPlay",
+    "zzz": "HoYoPlay",
+    "鳴潮": "Wuthering Waves",
+    "鸣潮": "Wuthering Waves",
+    "wuthering waves": "Wuthering Waves",
+    "lol": "League of Legends",
+    "英雄聯盟": "League of Legends",
+    "英雄联盟": "League of Legends",
+    "league of legends": "League of Legends",
+    "valorant": "VALORANT",
+    "特戰英豪": "VALORANT",
+    "無畏契約": "VALORANT",
+    "无畏契约": "VALORANT",
+    "apex": "steam://rungameid/1172470",
+    "apex legends": "steam://rungameid/1172470",
+    "cs2": "steam://rungameid/730",
+    "csgo": "steam://rungameid/730",
+    "pubg": "steam://rungameid/578080",
+    "絕地求生": "steam://rungameid/578080",
+    "绝地求生": "steam://rungameid/578080",
+    "dota2": "steam://rungameid/570",
+    "dota 2": "steam://rungameid/570",
+    "艾爾登法環": "steam://rungameid/1245620",
+    "艾尔登法环": "steam://rungameid/1245620",
+    "elden ring": "steam://rungameid/1245620",
+    "魔物獵人荒野": "steam://rungameid/2246340",
+    "怪物猎人荒野": "steam://rungameid/2246340",
+    "永劫無間": "steam://rungameid/1203220",
+    "永劫无间": "steam://rungameid/1203220",
+    "minecraft": "Minecraft Launcher",
+    "麥塊": "Minecraft Launcher",
+    "我的世界": "Minecraft Launcher",
+    "wallpaper engine": "steam://rungameid/431960",
+    "小紅車": "steam://rungameid/431960",
 }
+
+# Destructive / high-risk shell command patterns (ALWAYS require user confirmation!)
+DANGEROUS_SHELL_PATTERNS: Tuple[Tuple[re.Pattern, str], ...] = (
+    (re.compile(r"(?:^|[\s;&|])(?:del|erase|rd|rmdir)\b", re.IGNORECASE), "CMD 檔案／資料夾刪除指令"),
+    (re.compile(r"\b(?:remove-item|ri|rm|clear-content|clc)\b", re.IGNORECASE), "PowerShell 刪除／清空指令"),
+    (re.compile(r"\b(?:format(?:\.com)?|diskpart|bcdedit|cipher\s+/w)\b", re.IGNORECASE), "磁碟格式化／開機分割區指令"),
+    (re.compile(r"\b(?:shutdown|stop-computer|restart-computer)\b", re.IGNORECASE), "關機／重新啟動指令"),
+    (re.compile(r"\b(?:reg\s+(?:delete|add)|remove-itemproperty|set-itemproperty.*hk(?:lm|cu))\b", re.IGNORECASE), "登錄檔修改／刪除指令"),
+    (re.compile(r"\b(?:taskkill|stop-process|sc\s+(?:delete|stop)|net\s+user|icacls|takeown|schtasks)\b", re.IGNORECASE), "系統進程／權限／排程變更指令"),
+    (re.compile(r"\b(?:invoke-expression|iex)\b|\|\s*(?:iex|powershell|cmd)\b", re.IGNORECASE), "遠端腳本動態執行指令"),
+)
 
 VK_MAP: Dict[str, int] = {
     "backspace": 0x08,
@@ -409,6 +550,17 @@ def _init_user32():
     if sys.platform != "win32":
         return None
     u32 = ctypes.WinDLL("user32", use_last_error=True)
+    # Guarantee Per-Monitor DPI Awareness v2 so GetSystemMetrics, UIA rects, ImageGrab, and SendInput are 1:1 physical pixels
+    try:
+        u32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    except Exception:
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:
+            try:
+                u32.SetProcessDPIAware()
+            except Exception:
+                pass
     u32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
     u32.SendInput.restype = wintypes.UINT
     u32.GetSystemMetrics.argtypes = [ctypes.c_int]
@@ -449,6 +601,10 @@ def _init_user32():
     u32.PostThreadMessageW.restype = wintypes.BOOL
     u32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
     u32.GetCursorPos.restype = wintypes.BOOL
+    u32.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    u32.OpenInputDesktop.restype = wintypes.HANDLE
+    u32.CloseDesktop.argtypes = [wintypes.HANDLE]
+    u32.CloseDesktop.restype = wintypes.BOOL
     return u32
 
 
@@ -911,20 +1067,260 @@ def press_hotkey(keys: List[str]) -> None:
         release_all_modifiers()
 
 
+_SHORTCUT_CACHE: Optional[Dict[str, str]] = None
+_SHORTCUT_CACHE_TS: float = 0.0
+
+
+def _scan_start_menu_shortcuts(force: bool = False) -> Dict[str, str]:
+    """Caches Windows Start Menu & Desktop .lnk/.url shortcuts (refreshed every 120s) for instant 0.01s app launching."""
+    global _SHORTCUT_CACHE, _SHORTCUT_CACHE_TS
+    now = time.monotonic()
+    if not force and _SHORTCUT_CACHE is not None and (now - _SHORTCUT_CACHE_TS) < 120.0:
+        return _SHORTCUT_CACHE
+    mapping: Dict[str, str] = {}
+    roots = [
+        Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+        Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+        Path.home() / "Desktop",
+        Path(os.environ.get("PUBLIC", r"C:\Users\Public")) / "Desktop",
+    ]
+    for root in roots:
+        if not root.is_dir():
+            continue
+        try:
+            for p in root.rglob("*"):
+                if p.suffix.lower() not in (".lnk", ".url"):
+                    continue
+                stem = p.stem.strip().lower()
+                if stem and stem not in mapping:
+                    mapping[stem] = str(p)
+        except Exception:
+            continue
+    _SHORTCUT_CACHE = mapping
+    _SHORTCUT_CACHE_TS = now
+    return mapping
+
+
+def _lookup_registry_app_path(exe_name: str) -> Optional[str]:
+    """Looks up executable paths registered under Windows App Paths (Word, Excel, Chrome, Photoshop, etc.)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import winreg
+    except Exception:
+        return None
+    cand = exe_name if exe_name.lower().endswith(".exe") else f"{exe_name}.exe"
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for key_path in (
+            rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{cand}",
+            rf"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\{cand}",
+        ):
+            try:
+                with winreg.OpenKey(hive, key_path) as k:
+                    val, _ = winreg.QueryValueEx(k, None)
+                    val = str(val or "").strip().strip('"')
+                    if val and os.path.exists(val):
+                        return val
+            except OSError:
+                continue
+    return None
+
+
+def _resolve_local_app_target(target: str) -> Tuple[str, Optional[List[str]]]:
+    """
+    4-stage zero-dependency Windows app resolver:
+      1. URI scheme (steam://, ms-settings:, spotify:) or PATH executable
+      2. Well-known %LOCALAPPDATA% launchers (Discord, LINE, VS Code)
+      3. Windows Registry App Paths (Word, Excel, PowerPoint, Chrome, Edge, Photoshop, VLC...)
+      4. Start Menu & Desktop .lnk shortcut fuzzy match (HoYoPlay, Riot, OBS, Adobe, games...)
+    Returns (launch_target, optional_popen_args).
+    """
+    resolved = APP_ALIASES.get(target.lower(), APP_ALIASES.get(target, target))
+    low = resolved.lower()
+
+    # 1. Protocol URI or explicit existing file
+    if "://" in low or low.startswith(("ms-settings:", "ms-windows-store:", "ms-teams:", "spotify:")):
+        return resolved, None
+    if os.path.exists(resolved):
+        return resolved, None
+    found_path = shutil.which(resolved)
+    if found_path:
+        return found_path, None
+
+    # 2. Well-known per-user app paths
+    local_app = Path(os.environ.get("LOCALAPPDATA", ""))
+    if low == "discord":
+        upd = local_app / "Discord" / "Update.exe"
+        if upd.is_file():
+            return str(upd), [str(upd), "--processStart", "Discord.exe"]
+    elif low == "line":
+        for cand in (
+            local_app / "LINE" / "bin" / "LineLauncher.exe",
+            local_app / "LINE" / "bin" / "current" / "LINE.exe",
+        ):
+            if cand.is_file():
+                return str(cand), None
+    elif low == "code":
+        cand = local_app / "Programs" / "Microsoft VS Code" / "Code.exe"
+        if cand.is_file():
+            return str(cand), None
+
+    # 3. Registry App Paths
+    reg_hit = _lookup_registry_app_path(resolved)
+    if reg_hit:
+        return reg_hit, None
+
+    # 4. Start Menu & Desktop shortcut index (exact stem -> token/substring match)
+    shortcuts = _scan_start_menu_shortcuts()
+    queries = [low, target.lower()]
+    for q in queries:
+        q_clean = q.replace(".exe", "").strip()
+        if q_clean in shortcuts:
+            return shortcuts[q_clean], None
+    for q in queries:
+        q_clean = q.replace(".exe", "").strip()
+        if len(q_clean) < 2:
+            continue
+        for stem, full_path in shortcuts.items():
+            if q_clean in stem and "uninstall" not in stem and "解除安裝" not in stem and "卸载" not in stem:
+                return full_path, None
+
+    return resolved, None
+
+
 def open_application(app_name: str) -> str:
-    """Safely launches an application or URI on Windows via os.startfile / ShellExecute."""
+    """Safely launches an application, Start Menu shortcut, game, or URI on Windows without showing a console."""
     target = (app_name or "").strip()
     if not target:
         raise ValueError("未指定要開啟的應用程式名稱。")
-    resolved = APP_ALIASES.get(target.lower(), APP_ALIASES.get(target, target))
+    resolved, popen_args = _resolve_local_app_target(target)
     if sys.platform != "win32":
         return f"Non-Windows skip: {resolved}"
+    if popen_args:
+        subprocess.Popen(popen_args, creationflags=0x08000000)
+        return resolved
     try:
         os.startfile(resolved)  # type: ignore[attr-defined]
         return resolved
     except OSError:
         subprocess.Popen(["cmd", "/c", "start", "", resolved], creationflags=0x08000000)
         return resolved
+
+
+def assess_shell_high_risk(command: str) -> Optional[str]:
+    """Checks whether a CMD/PowerShell command contains destructive or system-modifying operations."""
+    cmd = (command or "").strip()
+    if not cmd:
+        return None
+    for pattern, desc in DANGEROUS_SHELL_PATTERNS:
+        if pattern.search(cmd):
+            return f"偵測到高風險指令（{desc}），需使用者明確確認後方可執行"
+    return None
+
+
+def run_silent_shell_command(
+    command: str,
+    shell: str = "powershell",
+    timeout_s: float = 25.0,
+    max_output_chars: int = 3500,
+) -> Dict[str, Any]:
+    """
+    Executes a PowerShell or CMD command completely silently in the background (CREATE_NO_WINDOW,
+    zero black console flash) and returns exit_code + decoded stdout/stderr so the AI agent can
+    inspect files, folders, and command output to plan subsequent steps.
+    """
+    cmd_text = (command or "").strip()
+    if not cmd_text:
+        raise ValueError("指令內容不可為空。")
+    sh = (shell or "powershell").strip().lower()
+    if sh not in ("powershell", "cmd"):
+        sh = "powershell"
+
+    if sys.platform != "win32":
+        return {"shell": sh, "exit_code": 0, "stdout": "", "stderr": "Non-Windows mock", "truncated": False}
+
+    if sh == "powershell":
+        wrapped = (
+            "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; "
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+            "$OutputEncoding = [System.Text.Encoding]::UTF8; "
+            f"{cmd_text}"
+        )
+        args = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", wrapped]
+    else:
+        args = ["cmd.exe", "/d", "/c", f"chcp 65001 >nul & {cmd_text}"]
+
+    try:
+        proc = subprocess.run(
+            args,
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=max(2.0, min(60.0, float(timeout_s))),
+            creationflags=0x08000000,
+        )
+    except subprocess.TimeoutExpired:
+        return {
+            "shell": sh,
+            "exit_code": -1,
+            "stdout": "",
+            "stderr": f"指令執行超過 {int(timeout_s)} 秒逾時已自動中止。",
+            "truncated": False,
+        }
+
+    def _dec(raw: bytes) -> str:
+        for enc in ("utf-8", "cp950", "gbk"):
+            try:
+                return raw.decode(enc)
+            except UnicodeDecodeError:
+                continue
+        return raw.decode("utf-8", errors="replace")
+
+    out = _dec(proc.stdout or b"").strip()
+    err = _dec(proc.stderr or b"").strip()
+    truncated = False
+    if len(out) > max_output_chars:
+        out = out[:max_output_chars] + "\n...（輸出過長已截斷）"
+        truncated = True
+    if len(err) > 1200:
+        err = err[:1200] + "\n...（錯誤輸出已截斷）"
+        truncated = True
+
+    return {
+        "shell": sh,
+        "exit_code": int(proc.returncode),
+        "stdout": out,
+        "stderr": err,
+        "truncated": truncated,
+    }
+
+
+def is_secure_desktop_active() -> bool:
+    """Returns True when Windows has switched to the UAC / Winlogon Secure Desktop."""
+    if sys.platform != "win32" or _U32 is None:
+        return False
+    hdesk = _U32.OpenInputDesktop(0, False, 0x0001)  # DESKTOP_READOBJECTS
+    if not hdesk:
+        return True
+    try:
+        _U32.CloseDesktop(hdesk)
+    except Exception:
+        pass
+    return False
+
+
+def is_uac_prompt_active() -> bool:
+    """Detects Windows User Account Control (UAC) prompts (both dimmed Secure Desktop and non-dimmed consent.exe)."""
+    if sys.platform != "win32":
+        return False
+    if is_secure_desktop_active():
+        return True
+    try:
+        for proc_name in list_running_process_names():
+            if proc_name.lower() == "consent.exe":
+                return True
+    except Exception:
+        pass
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -934,12 +1330,13 @@ class EmergencyStopMonitor:
     """Listens passively via WH_KEYBOARD_LL & WH_MOUSE_LL on a background thread.
     Ignores events tagged with OUR_TAG; triggers callback on:
       - Esc press (always active, including in background/guide mode)
-      - When watch_mouse_takeover=True: real human mouse click, >=36px mouse move, or key press
+      - When watch_mouse_takeover=True and NOT paused for UAC: real human mouse click, >=36px mouse move, or key press
     """
 
     def __init__(self, on_trigger: Callable[[str], None], watch_mouse_takeover: bool = True) -> None:
         self._on_trigger = on_trigger
         self._watch_mouse_takeover = watch_mouse_takeover
+        self._uac_paused = False
         self._thread: Optional[threading.Thread] = None
         self._thread_id: int = 0
         self._stop_evt = threading.Event()
@@ -950,10 +1347,22 @@ class EmergencyStopMonitor:
         self._kb_cb = None
         self._ms_cb = None
 
+    def pause_mouse_watch(self, paused: bool) -> None:
+        """Temporarily suspends human mouse/keyboard takeover detection (e.g. while user clicks UAC Yes/No)
+        and cleanly re-anchors the cursor upon resume so continuing the task never false-triggers."""
+        self._uac_paused = bool(paused)
+        if not paused and _U32 is not None:
+            pt = wintypes.POINT()
+            if _U32.GetCursorPos(ctypes.byref(pt)):
+                self._anchor_pt = (pt.x, pt.y)
+            else:
+                self._anchor_pt = None
+
     def start(self) -> None:
         if _U32 is None or _K32 is None:
             return
         self._triggered = False
+        self._uac_paused = False
         self._stop_evt.clear()
         self._anchor_pt = None
         pt = wintypes.POINT()
@@ -993,12 +1402,12 @@ class EmergencyStopMonitor:
                 if info.dwExtraInfo != OUR_TAG and w_param in (WM_KEYDOWN, WM_SYSKEYDOWN):
                     if info.vkCode == 0x1B:  # VK_ESCAPE
                         self._fire("使用者按下 Esc 緊急停止")
-                    elif self._watch_mouse_takeover:
+                    elif self._watch_mouse_takeover and not self._uac_paused:
                         self._fire("偵測到真人鍵盤輸入，已交還控制權")
             return _U32.CallNextHookEx(self._kb_hook, n_code, w_param, l_param)
 
         def _ms_proc(n_code: int, w_param: int, l_param: int) -> int:
-            if n_code >= 0 and not self._triggered and self._watch_mouse_takeover:
+            if n_code >= 0 and not self._triggered and self._watch_mouse_takeover and not self._uac_paused:
                 info = ctypes.cast(l_param, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
                 if info.dwExtraInfo != OUR_TAG:
                     if w_param in (WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN):
@@ -1421,27 +1830,43 @@ def format_uia_for_prompt(
     all_screens: bool = True,
     redacted_count: int = 0,
     shot_size: Optional[Tuple[int, int]] = None,
+    shot_orig_size: Optional[Tuple[int, int]] = None,
+    shot_origin: Tuple[int, int] = (0, 0),
 ) -> str:
     vl, vt, vw, vh = get_virtual_screen_bounds() if all_screens else get_screen_bounds()
     mons = list_monitors()
-    mon_desc = (
-        f"多螢幕虛擬桌面原點 ({vl},{vt}) 真實尺寸 {vw}x{vh}（共 {len(mons)} 台螢幕）"
-        if (all_screens and len(mons) > 1)
-        else f"桌面真實座標尺寸：{vw}x{vh}"
-    )
-    if shot_size and (shot_size[0] != vw or shot_size[1] != vh):
-        mon_desc += f"（附圖已縮放為 {shot_size[0]}x{shot_size[1]}，手動座標 (x,y) 請以桌面真實尺寸 {vw}x{vh} 或直接用截圖上的 #element_id）"
+    if shot_size:
+        sw, sh = shot_size
+        ow, oh = shot_orig_size or (vw, vh)
+        ox, oy = shot_origin
+        sx = sw / float(max(1, ow))
+        sy = sh / float(max(1, oh))
+        mon_desc = (
+            f"附圖座標空間：{sw}x{sh}（對應真實桌面 {ow}x{oh}，系統會自動等比例精準換算；手動填寫 (x,y) 請直接以附圖左上角 0,0 至右下角 {sw},{sh} 為準！）"
+        )
+    else:
+        sx = sy = 1.0
+        ox, oy = vl, vt
+        mon_desc = (
+            f"多螢幕虛擬桌面原點 ({vl},{vt}) 真實尺寸 {vw}x{vh}（共 {len(mons)} 台螢幕）"
+            if (all_screens and len(mons) > 1)
+            else f"桌面真實座標尺寸：{vw}x{vh}"
+        )
     lines = [f"目標視窗：{title or '(無標題)'} | {mon_desc}"]
     if redacted_count > 0:
         lines.append(f"隱私保護：已自動於截圖上塗黑 {redacted_count} 個並排密碼視窗／密碼輸入框。")
     if not elements:
-        lines.append("（未擷取到可互動 UIA 元件，請依截圖精準換算為桌面真實像素座標 (x, y) 操作）")
+        lines.append("（未擷取到可互動 UIA 元件，請依附圖座標 (x, y) 操作）")
         return "\n".join(lines)
     lines.append("可互動 UI 元件清單（截圖已標註對應 #ID 編號框，請優先指定 element_id）：")
     for el in elements:
         if el.is_password:
             lines.append(f"  #{el.element_id} [PasswordField] [已遮罩密碼欄，嚴禁點擊或輸入]")
         else:
+            dx = int(round((el.x - ox) * sx)) if shot_size else el.x
+            dy = int(round((el.y - oy) * sy)) if shot_size else el.y
+            dw = max(1, int(round(el.width * sx))) if shot_size else el.width
+            dh = max(1, int(round(el.height * sy))) if shot_size else el.height
             extra = []
             if el.has_focus:
                 extra.append("目前焦點")
@@ -1449,6 +1874,6 @@ def format_uia_for_prompt(
                 extra.append(f"目前內容=\"{el.value_preview}\"")
             suffix = f" ({', '.join(extra)})" if extra else ""
             lines.append(
-                f"  #{el.element_id} [{el.control_type}] \"{el.name}\" @ ({el.x}, {el.y}) [{el.width}x{el.height}]{suffix}"
+                f"  #{el.element_id} [{el.control_type}] \"{el.name}\" @ ({dx}, {dy}) [{dw}x{dh}]{suffix}"
             )
     return "\n".join(lines)

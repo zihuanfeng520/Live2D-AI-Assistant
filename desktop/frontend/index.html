@@ -233,6 +233,30 @@
       </div>
     </div>
 
+    <!-- Silent Background Shell Tool (CMD / PowerShell) Independent Disclaimer Dialog -->
+    <div id="shell-disclaimer-dialog" class="confirm-dialog">
+      <div class="confirm-card update-dialog-card anticheat-warning-card">
+        <div class="update-dialog-head">
+          <h3 class="icon-heading danger-warning-title"><span class="danger-warning-icon" data-icon="terminal" data-size="19"></span><span>啟用「背景靜默指令（CMD / PowerShell）」免責聲明</span></h3>
+          <span class="pill-badge danger-pill">進階系統權限</span>
+        </div>
+        <div class="anticheat-warning-box">
+          <p class="danger-warning-text"><strong>高風險提醒：啟用後，AI 助理可在不彈出黑框的情況下於背景靜默執行 PowerShell / CMD 指令並讀取輸出結果！</strong></p>
+          <p class="danger-warning-text">1. 此功能可大幅提升查找／開啟本機檔案、整理資料夾與查詢系統狀態的效率，但指令具有直接操作檔案系統與系統設定的能力。</p>
+          <p class="danger-warning-text">2. 系統已內建高風險指令攔截（凡涉及刪除、清空、格式化、登錄檔修改、強制終止進程等指令皆會強制彈窗請您二次確認），但 AI 仍可能產生非預期的指令行為。</p>
+          <p class="danger-warning-text">3. <strong>因開啟並使用背景指令執行功能所造成之任何檔案誤刪、系統異常或軟硬體／資料損壞，本專案與開發者概不負責，所有風險均由使用者自行承擔。</strong></p>
+        </div>
+        <label class="check-row" style="margin-bottom: 10px;">
+          <input type="checkbox" id="chk-shell-disclaimer" />
+          <span class="danger-warning-text">我已充分了解背景靜默執行 CMD / PowerShell 指令的風險，若發生誤刪或損壞電腦本專案概不負責，並同意自行承擔一切責任</span>
+        </label>
+        <div class="confirm-actions">
+          <button id="btn-shell-disclaimer-ok" type="button" class="btn-override-white" disabled>確認啟用背景指令工具</button>
+          <button id="btn-shell-disclaimer-cancel" type="button" class="btn-keep-red">維持關閉（推薦）</button>
+        </div>
+      </div>
+    </div>
+
     <!-- Settings / Persona / Memory / Model Manager Modal -->
     <div id="settings-modal" class="modal-backdrop">
       <div class="modal-card">

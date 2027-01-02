@@ -50,6 +50,46 @@ export class SettingsUI {
     });
   }
 
+  _buildResolutionSelectOptions(currentVal) {
+    const disp = this._displayInfo || {
+      native_width: 1920,
+      native_height: 1080,
+      aspect_label: "16:9",
+      presets: [
+        { width: 1920, height: 1080, label: "1920×1080 (16:9・原生 100%・最清晰)" },
+        { width: 1600, height: 900, label: "1600×900 (16:9・83%・同比例縮放)" },
+        { width: 1280, height: 720, label: "1280×720 (16:9・67%・省流極速)" },
+      ],
+    };
+    const nativeW = Number(disp.native_width || 1920);
+    const clampedVal = Math.min(nativeW, Math.max(640, Number(currentVal || disp.recommended_width || nativeW)));
+    const presets = Array.isArray(disp.presets) && disp.presets.length ? disp.presets : [];
+    const options = presets.map((p) => ({ value: String(p.width), label: p.label }));
+    let selected = String(clampedVal);
+    if (!options.some((o) => o.value === selected) && options.length) {
+      let best = presets[0];
+      let bestDiff = Math.abs(presets[0].width - clampedVal);
+      for (const p of presets) {
+        const d = Math.abs(p.width - clampedVal);
+        if (d < bestDiff) { best = p; bestDiff = d; }
+      }
+      selected = String(best.width);
+    }
+    return { options, selected, aspectLabel: disp.aspect_label || "16:9", nativeText: `${disp.native_width}×${disp.native_height}` };
+  }
+
+  async _ensureDisplayInfoLoaded() {
+    if (this._displayInfo) return this._displayInfo;
+    try {
+      const resp = await fetch("/api/system/display-info");
+      if (resp.ok) {
+        this._displayInfo = await resp.json();
+        return this._displayInfo;
+      }
+    } catch {}
+    return null;
+  }
+
   async open(tab = null) {
     if (tab) {
       this.activeTab = tab;
@@ -64,7 +104,7 @@ export class SettingsUI {
     // prevent Chromium/QtWebEngine DWM compositor flicker and save GPU power.
     this.app.stage.setRenderPaused(true);
     this.app.bridge.syncNow();
-    await this._refreshAuxData();
+    await Promise.all([this._refreshAuxData(), this._ensureDisplayInfoLoaded()]);
     this.renderTab();
   }
 
@@ -465,8 +505,11 @@ export class SettingsUI {
             <div class="resource-desc" style="margin-top:4px;">開啟後圖片僅暫存於記憶體、絕不寫入硬碟；清除短期記憶或關閉程式會立即清空。</div>
           </div>
           <div class="field">
-            <label>截圖最大寬度 (px，預設 1920 / 1080p)</label>
-            <input type="number" min="480" max="3840" value="${c.vision.max_width}" data-bind-int="vision.max_width" />
+            <label>截圖解析度（僅依原生 ${this._buildResolutionSelectOptions(c.vision.max_width).aspectLabel} 同比例向下調整）</label>
+            ${(() => {
+              const r = this._buildResolutionSelectOptions(c.vision.max_width);
+              return this._customSelect("vision.max_width", r.selected, r.options);
+            })()}
           </div>
           <div class="field">
             <label>JPEG 壓縮品質 (30~95)</label>
@@ -1713,6 +1756,16 @@ export class SettingsUI {
               <span class="switch-track"></span>
             </span>
           </label>
+          <label class="toggle-row">
+            <span class="toggle-copy">
+              <span class="toggle-title">允許背景靜默執行 CMD / PowerShell 指令（獨立授權・預設關閉）</span>
+              <span class="toggle-desc">像 Agent 一樣在背景無黑框靜默執行指令並讀取輸出結果（適合查找／開啟本機檔案與系統查詢）；刪除與系統修改指令一律強制二次確認，誤刪或損壞電腦本專案概不負責。</span>
+            </span>
+            <span class="switch">
+              <input type="checkbox" id="chk-shell-control-enabled" ${c.device_control?.shell_enabled && c.device_control?.shell_disclaimer_accepted ? "checked" : ""} />
+              <span class="switch-track"></span>
+            </span>
+          </label>
           ${this._toggleRow(
             "device_control.confirm_high_risk",
             c.device_control?.confirm_high_risk !== false,
@@ -1762,13 +1815,11 @@ export class SettingsUI {
         </div>
         <div id="anticheat-live-status" class="hidden"></div>
         <div class="field">
-          <label>控機截圖解析度上限（預設 1080p 清晰度最佳）</label>
-          ${this._customSelect("device_control.screenshot_max_width", String(c.device_control?.screenshot_max_width ?? 1920), [
-            { value: "1920", label: "1080p Full HD（1920px・預設推薦，小字與搜尋框最清晰）" },
-            { value: "1600", label: "900p 平衡（1600px・省些 Token）" },
-            { value: "1280", label: "720p 省流（1280px・僅建議極速省費）" },
-            { value: "2560", label: "2K QHD（2560px・原生超清，Token 較高）" },
-          ])}
+          <label>控機截圖解析度（依原生 ${this._buildResolutionSelectOptions(c.device_control?.screenshot_max_width ?? 1920).nativeText} 同比例向下縮放，絕不失真放大）</label>
+          ${(() => {
+            const r = this._buildResolutionSelectOptions(c.device_control?.screenshot_max_width ?? 1920);
+            return this._customSelect("device_control.screenshot_max_width", r.selected, r.options);
+          })()}
         </div>
         <div class="field">
           <label>操控運作模式（可選背景不搶滑鼠或只指不點引導）</label>
@@ -1931,6 +1982,25 @@ export class SettingsUI {
         }
       } else {
         this.draftConfig.device_control.enabled = false;
+      }
+    });
+
+    document.getElementById("chk-shell-control-enabled")?.addEventListener("change", async (e) => {
+      const box = e.currentTarget;
+      if (!this.draftConfig.device_control) {
+        this.draftConfig.device_control = { shell_enabled: false, shell_disclaimer_accepted: false };
+      }
+      if (box.checked) {
+        box.checked = false;
+        const agreed = await this.app.openShellDisclaimerModal();
+        if (agreed) {
+          box.checked = true;
+          this.draftConfig.device_control.shell_enabled = true;
+          this.draftConfig.device_control.shell_disclaimer_accepted = true;
+          this.app.showToast("已同意背景指令風險聲明，請點擊下方「儲存並套用」正式啟用。", "info", 4200);
+        }
+      } else {
+        this.draftConfig.device_control.shell_enabled = false;
       }
     });
 

@@ -5,10 +5,11 @@ import base64
 import ctypes
 import io
 import logging
+import math
 import sys
 import time
 from dataclasses import dataclass
-from typing import Any, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from PIL import Image, ImageDraw, ImageFont, ImageGrab
 
@@ -37,6 +38,86 @@ def _get_virtual_screen_origin() -> Tuple[int, int]:
         return (int(u32.GetSystemMetrics(76)), int(u32.GetSystemMetrics(77)))
     except Exception:
         return (0, 0)
+
+
+def get_display_resolution_presets() -> Dict[str, Any]:
+    """
+    Detects the primary display's native physical resolution & aspect ratio (e.g. 16:9, 4:3, 16:10, 21:9)
+    and returns strictly proportional downward-only screenshot resolution presets (NEVER upscales beyond
+    native resolution and NEVER distorts the aspect ratio).
+    """
+    native_w, native_h = 1920, 1080
+    if sys.platform == "win32":
+        try:
+            u32 = ctypes.windll.user32
+            w = int(u32.GetSystemMetrics(0))
+            h = int(u32.GetSystemMetrics(1))
+            if w >= 640 and h >= 480:
+                native_w, native_h = w, h
+        except Exception:
+            pass
+
+    g = math.gcd(native_w, native_h)
+    rw, rh = native_w // g, native_h // g
+    # Normalize near-standard aspect ratios (e.g. 1366x768 -> 16:9, 3440x1440 -> 21:9)
+    ratio = native_w / float(max(1, native_h))
+    if abs(ratio - 16 / 9) < 0.02:
+        aspect_label = "16:9"
+        std_widths = [3840, 2560, 1920, 1600, 1280, 960]
+    elif abs(ratio - 4 / 3) < 0.02:
+        aspect_label = "4:3"
+        std_widths = [2048, 1600, 1400, 1280, 1024, 800, 640]
+    elif abs(ratio - 16 / 10) < 0.02:
+        aspect_label = "16:10"
+        std_widths = [2560, 1920, 1680, 1440, 1280, 960]
+    elif abs(ratio - 21 / 9) < 0.05:
+        aspect_label = "21:9"
+        std_widths = [3440, 2560, 1920, 1680, 1280]
+    elif abs(ratio - 3 / 2) < 0.02:
+        aspect_label = "3:2"
+        std_widths = [3000, 2160, 1800, 1440, 1200, 960]
+    else:
+        aspect_label = f"{rw}:{rh}"
+        std_widths = [int(round(native_w * f)) for f in (1.0, 0.75, 0.625, 0.5)]
+
+    candidates: List[int] = [native_w]
+    for sw in std_widths:
+        if 640 <= sw < native_w:
+            if not any(abs(sw - c) < 60 for c in candidates):
+                candidates.append(sw)
+    candidates = sorted(set(candidates), reverse=True)
+
+    # Pick default recommended width: 1920 if native >= 1920 and aspect ~16:9/16:10/21:9, else native_w
+    rec_w = native_w
+    if native_w > 1920 and 1920 in candidates:
+        rec_w = 1920
+
+    presets: List[Dict[str, Any]] = []
+    for w in candidates:
+        h = max(1, int(round(native_h * (w / float(native_w)))))
+        pct = int(round((w / float(native_w)) * 100))
+        if w == native_w:
+            tag = "原生 100%・最清晰"
+        elif w == rec_w:
+            tag = f"{pct}%・推薦平衡"
+        elif pct <= 55:
+            tag = f"{pct}%・省流極速"
+        else:
+            tag = f"{pct}%・同比例縮放"
+        presets.append({
+            "width": w,
+            "height": h,
+            "percent": pct,
+            "label": f"{w}×{h} ({aspect_label}・{tag})",
+        })
+
+    return {
+        "native_width": native_w,
+        "native_height": native_h,
+        "aspect_label": aspect_label,
+        "recommended_width": rec_w,
+        "presets": presets,
+    }
 
 
 def redact_screen_rects(
@@ -180,10 +261,11 @@ def encode_image_for_vision(
     if img.mode != "RGB":
         img = img.convert("RGB")
 
-    if orig_w > max_width:
+    # Strictly proportional downscale ONLY (never upscale past native resolution, never distort aspect ratio)
+    if max_width > 0 and orig_w > max_width:
         ratio = max_width / float(orig_w)
-        new_h = max(1, int(orig_h * ratio))
-        img = img.resize((max_width, new_h), Image.Resampling.LANCZOS)
+        new_h = max(1, int(round(orig_h * ratio)))
+        img = img.resize((int(max_width), new_h), Image.Resampling.LANCZOS)
 
     if annotate_elements or last_point is not None:
         img = annotate_control_image(

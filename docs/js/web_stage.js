@@ -729,6 +729,16 @@ export class WebMMDStage {
     this.headBone = bones.find((b) => b.name === "頭" || b.name === "头" || b.name.toLowerCase() === "head") || null;
     this.neckBone = bones.find((b) => b.name === "首" || b.name === "脖" || b.name.toLowerCase() === "neck") || null;
     this.upperBodyBone = bones.find((b) => b.name === "上半身2" || b.name === "上半身") || null;
+    if (this.upperBodyBone) {
+      mesh.updateMatrixWorld(true);
+      const chestRe = /(?:胸|乳|バスト|bust|breast)/i;
+      for (const bone of bones) {
+        if (bone && bone !== this.upperBodyBone && bone.parent === mesh && chestRe.test(bone.name || "")) {
+          this.upperBodyBone.attach(bone);
+        }
+      }
+      mesh.updateMatrixWorld(true);
+    }
   }
 
   async _playVmdBlob(vmdBlob, name, audioBlob = null) {

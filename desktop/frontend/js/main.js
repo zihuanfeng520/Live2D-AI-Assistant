@@ -520,6 +520,44 @@ class HanserApp {
     }, durationMs);
   }
 
+  dismissControlResumeToast() {
+    if (this._controlResumeToastEl) {
+      this._controlResumeToastEl.remove();
+      this._controlResumeToastEl = null;
+      this.bridge.syncNow();
+    }
+  }
+
+  showControlResumeToast(message) {
+    this.dismissControlResumeToast();
+    const container = document.getElementById("toast-container");
+    if (!container) return;
+    const el = document.createElement("div");
+    el.id = "control-resume-toast";
+    el.className = "toast info toast-persistent";
+    el.setAttribute("data-interactive", "true");
+    const localizedMsg = translateText(message);
+    el.innerHTML = `
+      ${icon("mouse-pointer-click", 15)}
+      <span class="toast-msg-text">${escapeHtml(localizedMsg)}</span>
+      <span class="toast-actions">
+        <button type="button" id="btn-toast-resume-control" class="toast-resume-btn">${icon("play", 12)}<span>繼續完成任務</span></button>
+        <button type="button" id="btn-toast-close-control" class="toast-close-btn" title="關閉提示" aria-label="關閉提示">${icon("x", 13)}</button>
+      </span>
+    `;
+    el.querySelector("#btn-toast-resume-control")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.resumeControlTask();
+    });
+    el.querySelector("#btn-toast-close-control")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.dismissControlResumeToast();
+    });
+    container.appendChild(el);
+    this._controlResumeToastEl = el;
+    this.bridge.syncNow();
+  }
+
   showSpeechBubble(text, emotion = "neutral", sourceLabel = "", autoHideMs = 11000) {
     const bubble = document.getElementById("speech-bubble");
     setTranslatedText(document.getElementById("bubble-emotion"), EMOTION_LABELS[emotion] || emotion);
@@ -726,6 +764,32 @@ class HanserApp {
       if (this._pendingAntiCheatResolve) {
         const fn = this._pendingAntiCheatResolve;
         this._pendingAntiCheatResolve = null;
+        fn(true);
+      }
+    });
+
+    // Silent Background Shell Disclaimer modal bindings
+    const shChk = document.getElementById("chk-shell-disclaimer");
+    const shOk = document.getElementById("btn-shell-disclaimer-ok");
+    shChk?.addEventListener("change", () => {
+      if (shOk) shOk.disabled = !shChk.checked;
+    });
+    document.getElementById("btn-shell-disclaimer-cancel")?.addEventListener("click", () => {
+      document.getElementById("shell-disclaimer-dialog")?.classList.remove("open");
+      this.bridge.syncNow();
+      if (this._pendingShellDisclaimerResolve) {
+        const fn = this._pendingShellDisclaimerResolve;
+        this._pendingShellDisclaimerResolve = null;
+        fn(false);
+      }
+    });
+    shOk?.addEventListener("click", () => {
+      if (!shChk?.checked) return;
+      document.getElementById("shell-disclaimer-dialog")?.classList.remove("open");
+      this.bridge.syncNow();
+      if (this._pendingShellDisclaimerResolve) {
+        const fn = this._pendingShellDisclaimerResolve;
+        this._pendingShellDisclaimerResolve = null;
         fn(true);
       }
     });
@@ -1628,6 +1692,7 @@ class HanserApp {
     inp.value = "";
     inp.style.height = "auto";
     this._clearStagedScreenshot(false);
+    this.dismissControlResumeToast();
     const prefixMatch = text.match(/^\/(?:控|control)\s+([\s\S]+)$/i);
     if (prefixMatch) {
       this.startControlTask(prefixMatch[1].trim());
@@ -1674,12 +1739,43 @@ class HanserApp {
     });
   }
 
+  openShellDisclaimerModal() {
+    return new Promise((resolve) => {
+      this._pendingShellDisclaimerResolve = resolve;
+      const dlg = document.getElementById("shell-disclaimer-dialog");
+      const chk = document.getElementById("chk-shell-disclaimer");
+      const okBtn = document.getElementById("btn-shell-disclaimer-ok");
+      if (!dlg) {
+        resolve(false);
+        return;
+      }
+      if (chk) chk.checked = false;
+      if (okBtn) okBtn.disabled = true;
+      dlg.classList.add("open");
+      this.bridge.syncNow();
+    });
+  }
+
+  async _refreshShortTermHistory() {
+    try {
+      const resp = await fetch("/api/memory");
+      if (resp.ok) {
+        const mem = await resp.json();
+        if (Array.isArray(mem.short_term)) {
+          this.recentMessages = mem.short_term;
+          this.renderHistory();
+        }
+      }
+    } catch {}
+  }
+
   async startControlTask(goal) {
     const enabled = Boolean(this.config?.device_control?.enabled && this.config?.device_control?.disclaimer_accepted);
     if (!enabled) {
       this.showToast("AI 電腦操控預設關閉，請至「設定 → 視窗與系統」同意免責聲明後手動啟用。", "info", 4600);
       return;
     }
+    this.dismissControlResumeToast();
     try {
       const resp = await fetch("/api/control/start", {
         method: "POST",
@@ -1688,9 +1784,24 @@ class HanserApp {
       });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.detail || `啟動失敗 (${resp.status})`);
-      this._updateControlBanner(true, `準備執行：${goal.slice(0, 32)}（按 Esc 或動滑鼠隨時急停）`);
+      this._refreshShortTermHistory();
+      if (!data.instant_handled) {
+        this._updateControlBanner(true, `準備執行：${goal.slice(0, 32)}（按 Esc 或動滑鼠隨時急停）`);
+      }
     } catch (err) {
       this.showToast(err.message || "無法啟動 AI 電腦操控", "error", 4800);
+    }
+  }
+
+  async resumeControlTask() {
+    this.dismissControlResumeToast();
+    try {
+      const resp = await fetch("/api/control/resume", { method: "POST" });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.detail || `無法繼續任務 (${resp.status})`);
+      this._updateControlBanner(true, `正在接續任務：${(data.goal || "").slice(0, 32)}（按 Esc 或動滑鼠隨時急停）`);
+    } catch (err) {
+      this.showToast(err.message || "無法繼續電腦操控任務", "error", 4400);
     }
   }
 
@@ -1734,6 +1845,7 @@ class HanserApp {
     const st = payload.status || {};
 
     if (phase === "started" || phase === "running") {
+      this.dismissControlResumeToast();
       this._updateControlBanner(true, `第 ${st.step || 1} 步：${msg}（按 Esc / 動滑鼠急停）`);
       this._setStatus("thinking", "AI 操控電腦中...");
       if (msg) this.showSpeechBubble(msg, emotion, "電腦操控", 6500);
@@ -1753,15 +1865,22 @@ class HanserApp {
       this._updateControlBanner(false);
       document.getElementById("control-risk-confirm-dialog")?.classList.remove("open");
       this._setStatus("idle", "待機中");
+      this._refreshShortTermHistory();
       if (msg) {
         this.showSpeechBubble(msg, emotion, "電腦操控", 9000);
-        this.showToast(msg, phase === "done" ? "success" : phase === "error" ? "error" : "info", 4200);
+        if (st.resumable && (phase === "stopped" || phase === "ask_user" || phase === "error")) {
+          this.showControlResumeToast(msg);
+        } else {
+          this.dismissControlResumeToast();
+          this.showToast(msg, phase === "done" ? "success" : phase === "error" ? "error" : "info", 4200);
+        }
       }
       this.stage.setEmotion(phase === "done" ? "happy" : "neutral", { loop: false });
     }
   }
 
   async sendChat(message, includeScreenshot = false, confirmedVision = false, stagedScreenshotId = null) {
+    this.dismissControlResumeToast();
     if (this.isThinking) {
       const charName = this.persona?.name || "助理";
       this.showToast(`${charName} 正在思考上一句話，請等她說完再傳送喔！`, "info");
