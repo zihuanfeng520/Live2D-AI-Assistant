@@ -1838,7 +1838,7 @@ export class SettingsUI {
         </div>
         <div id="anticheat-live-status" class="hidden"></div>
         <div class="field">
-          <label>控機截圖解析度（依原生 ${this._buildResolutionSelectOptions(c.device_control?.screenshot_max_width ?? 1920).nativeText} 同比例向下縮放，絕不失真放大）</label>
+          <label>控機截圖解析度</label>
           ${this._renderAspectResolutionControl("device_control.screenshot_max_width", c.device_control?.screenshot_max_width ?? 1920)}
         </div>
         <div class="field">
@@ -1852,9 +1852,6 @@ export class SettingsUI {
         <div class="field">
           <label>每步操作緩衝間隔 (<span id="lbl-ctrl-delay">${c.device_control?.action_delay_ms ?? 600}</span> ms)</label>
           <input type="range" min="150" max="3000" step="50" value="${c.device_control?.action_delay_ms ?? 600}" data-bind-int="device_control.action_delay_ms" data-label="lbl-ctrl-delay" />
-        </div>
-        <div class="resource-desc">
-          安全與精準保護：打字前即時檢查前景焦點防通知搶焦、打完自動 UIA 回讀驗證；密碼欄與並排密碼管理器強制保護、嚴禁點擊助理自身視窗；不設單次任務步數上限，隨時按 <code>Esc</code> 即可急停。
         </div>
       </div>
 
@@ -1875,9 +1872,7 @@ export class SettingsUI {
           <button type="button" id="btn-check-update-now" class="btn-secondary btn-with-icon">${icon("refresh-cw", 13)}立即手動檢查更新</button>
           ${c.system?.skipped_update_version ? `<button type="button" id="btn-clear-skipped-update" class="btn-secondary">清除已略過版本 (${_esc(c.system.skipped_update_version)})</button>` : ""}
         </div>
-        <div id="update-check-status" class="resource-desc">
-          ${c.system?.skipped_update_version ? `目前已略過 ${_esc(c.system.skipped_update_version)} 的自動彈窗提醒，點擊「立即手動檢查更新」仍可隨時查看。` : "可隨時點擊手動檢查，或前往 GitHub Releases 下載最新公開版。"}
-        </div>
+        <div id="update-check-status" class="resource-desc">${c.system?.skipped_update_version ? `目前已略過 ${_esc(c.system.skipped_update_version)} 的自動彈窗提醒，點擊「立即手動檢查更新」仍可隨時查看。` : ""}</div>
       </div>
 
       <div class="section-card">
@@ -1910,7 +1905,7 @@ export class SettingsUI {
           <button type="button" id="btn-reopen-onboarding" class="btn-secondary btn-with-icon">${icon("sparkles", 13)}開啟 3 步驟新手引導</button>
         </div>
         <div class="resource-desc">
-          目前記憶視窗：${c.window.width} × ${c.window.height}（座標 ${c.window.x}, ${c.window.y}）。一般視窗模式下可用左鍵旋轉鏡頭、右鍵平移、滾輪縮放。
+          一般視窗模式下可用左鍵旋轉鏡頭、右鍵平移、滾輪縮放。
         </div>
       </div>
     `;
@@ -2367,7 +2362,7 @@ export class SettingsUI {
 
     this.bodyEl.innerHTML = `
       <div class="section-card">
-        <h4 class="icon-heading">${icon("layers", 15)}功能版本方案（依需求彈性啟用，不必強迫安裝完整本機 AI）</h4>
+        <h4 class="icon-heading">${icon("layers", 15)}功能版本方案</h4>
         <div class="edition-grid">
           ${inv.editions
             .map(

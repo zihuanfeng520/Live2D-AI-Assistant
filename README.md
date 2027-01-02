@@ -2,15 +2,15 @@
 
 跨平台、開源、注重隱私的 3D / Live2D 二次元 AI 角色伴侶，同步支援 **Windows 透明置頂穿透桌面版（`desktop/`）**、**Android 原生懸浮桌寵版（`mobile/`）**，以及**免安裝純瀏覽器線上體驗版（`docs/`）**。
 
-### 立即體驗與安裝包下載（v2.10.4）
+### 立即體驗與安裝包下載（v2.10.5）
 
 - **免安裝線上預覽版（GitHub Pages）**：https://zihuanfeng520.github.io/Live2D-AI-Assistant/
 - **完整版本與更新紀錄（GitHub Releases）**：https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases/latest
 
 | 平台 | 公開乾淨版安裝包（零版權素材・內建原創 3D 角色 Lumi） | 系統需求 | 直接下載 |
 | :--- | :--- | :--- | :--- |
-| **Windows 桌面版** | `HanserAssistant-Windows-Public-v2.10.4.zip`（免安裝綠色版） | Windows 10 / 11 (64-bit) | [下載 Windows 版 (.zip)](https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases/download/v2.10.4/HanserAssistant-Windows-Public-v2.10.4.zip) |
-| **Android 手機版** | `HanserAssistant-Android-Public-v2.10.4.apk`（`versionCode 29`） | Android 8.0 – 16+ | [下載 Android 版 (.apk)](https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases/download/v2.10.4/HanserAssistant-Android-Public-v2.10.4.apk) |
+| **Windows 桌面版** | `HanserAssistant-Windows-Public-v2.10.5.zip`（免安裝綠色版） | Windows 10 / 11 (64-bit) | [下載 Windows 版 (.zip)](https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases/download/v2.10.5/HanserAssistant-Windows-Public-v2.10.5.zip) |
+| **Android 手機版** | `HanserAssistant-Android-Public-v2.10.5.apk`（`versionCode 30`） | Android 8.0 – 16+ | [下載 Android 版 (.apk)](https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases/download/v2.10.5/HanserAssistant-Android-Public-v2.10.5.apk) |
 | **純網頁體驗版** | 100% 純靜態前端運行（零後端、本機拖放模型） | 任意現代瀏覽器 | [開啟 GitHub Pages 線上版](https://zihuanfeng520.github.io/Live2D-AI-Assistant/) |
 
 ![Live2D-AI-Assistant 3D 動漫舞台與互動演示](./docs/media/demo.gif)

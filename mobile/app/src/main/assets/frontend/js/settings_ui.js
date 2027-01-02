@@ -1720,9 +1720,7 @@ export class SettingsUI {
           <button type="button" id="btn-check-update-now" class="btn-secondary btn-with-icon">${icon("refresh-cw", 13)}立即手動檢查更新</button>
           ${c.system?.skipped_update_version ? `<button type="button" id="btn-clear-skipped-update" class="btn-secondary">清除已略過版本 (${_esc(c.system.skipped_update_version)})</button>` : ""}
         </div>
-        <div id="update-check-status" class="resource-desc">
-          ${c.system?.skipped_update_version ? `目前已略過 ${_esc(c.system.skipped_update_version)} 的自動彈窗提醒，點擊「立即手動檢查更新」仍可隨時查看。` : "可隨時點擊手動檢查，或前往 GitHub Releases 下載最新公開版。"}
-        </div>
+        <div id="update-check-status" class="resource-desc">${c.system?.skipped_update_version ? `目前已略過 ${_esc(c.system.skipped_update_version)} 的自動彈窗提醒，點擊「立即手動檢查更新」仍可隨時查看。` : ""}</div>
       </div>
 
       <div class="section-card">
@@ -2123,7 +2121,7 @@ export class SettingsUI {
 
     this.bodyEl.innerHTML = `
       <div class="section-card">
-        <h4 class="icon-heading">${icon("layers", 15)}功能版本方案（依需求彈性啟用，不必強迫安裝完整本機 AI）</h4>
+        <h4 class="icon-heading">${icon("layers", 15)}功能版本方案</h4>
         <div class="edition-grid">
           ${inv.editions
             .map(

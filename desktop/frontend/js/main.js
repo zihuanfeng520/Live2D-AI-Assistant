@@ -552,20 +552,29 @@ class HanserApp {
 
   showControlResumeToast(message) {
     this.dismissControlResumeToast();
-    const container = document.getElementById("toast-container");
-    if (!container) return;
+    const root = document.getElementById("app-root") || document.body;
+    if (!root) return;
+    // Hide the normal speech bubble so the bottom control-resume card takes the exact same slot cleanly
+    clearTimeout(this._bubbleHideTimer);
+    document.getElementById("speech-bubble")?.classList.add("hidden");
+
     const el = document.createElement("div");
     el.id = "control-resume-toast";
-    el.className = "toast info toast-persistent";
+    el.className = "control-resume-card";
     el.setAttribute("data-interactive", "true");
     const localizedMsg = translateText(message);
     el.innerHTML = `
-      ${icon("mouse-pointer-click", 15)}
-      <span class="toast-msg-text">${escapeHtml(localizedMsg)}</span>
-      <span class="toast-actions">
-        <button type="button" id="btn-toast-resume-control" class="toast-resume-btn">${icon("play", 12)}<span>繼續完成任務</span></button>
-        <button type="button" id="btn-toast-close-control" class="toast-close-btn" title="關閉提示" aria-label="關閉提示">${icon("x", 13)}</button>
-      </span>
+      <div class="control-resume-header">
+        <span class="emotion-tag">${escapeHtml(translateText("電腦操控"))}</span>
+        <span class="source-tag">${icon("mouse-pointer-click", 13)}</span>
+        <button type="button" id="btn-toast-close-control" class="mini-close" title="關閉提示" aria-label="關閉提示">${icon("x", 14)}</button>
+      </div>
+      <div class="control-resume-body">
+        <div class="control-resume-text">${escapeHtml(localizedMsg)}</div>
+        <div class="control-resume-actions">
+          <button type="button" id="btn-toast-resume-control" class="toast-resume-btn">${icon("play", 12)}<span>${escapeHtml(translateText("繼續完成任務"))}</span></button>
+        </div>
+      </div>
     `;
     el.querySelector("#btn-toast-resume-control")?.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -575,12 +584,13 @@ class HanserApp {
       e.stopPropagation();
       this.dismissControlResumeToast();
     });
-    container.appendChild(el);
+    root.appendChild(el);
     this._controlResumeToastEl = el;
     this.bridge.syncNow();
   }
 
   showSpeechBubble(text, emotion = "neutral", sourceLabel = "", autoHideMs = 11000) {
+    this.dismissControlResumeToast();
     const bubble = document.getElementById("speech-bubble");
     setTranslatedText(document.getElementById("bubble-emotion"), EMOTION_LABELS[emotion] || emotion);
     document.getElementById("bubble-source").textContent = translateText(sourceLabel || "");
@@ -2089,11 +2099,11 @@ class HanserApp {
       this._setStatus("idle", "待機中");
       this._refreshShortTermHistory();
       if (msg) {
-        this.showSpeechBubble(msg, emotion, "電腦操控", 9000);
         if (st.resumable && (phase === "stopped" || phase === "ask_user" || phase === "error")) {
           this.showControlResumeToast(msg);
         } else {
           this.dismissControlResumeToast();
+          this.showSpeechBubble(msg, emotion, "電腦操控", 9000);
           this.showToast(msg, phase === "done" ? "success" : phase === "error" ? "error" : "info", 4200);
         }
       }
