@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 
 from app import __version__ as APP_VERSION
 from app.ai_service import AIService, AIServiceError, VALID_EMOTIONS, extract_dance_tag, parse_ai_response
+from app.billing_service import query_active_balances
 from app.attachments import (
     MAX_ATTACHMENTS_PER_TURN,
     StagedAttachment,
@@ -452,6 +453,13 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
                 "release_url": fallback_url,
                 "error": f"無法連線檢查更新（{type(exc).__name__}）",
             }
+
+    # -----------------------------------------------------------------------
+    # API Credit / Balance Query
+    # -----------------------------------------------------------------------
+    @app.get("/api/billing/balance")
+    async def billing_balance_endpoint() -> dict:
+        return await query_active_balances(st.config_mgr.config, st.vault)
 
     # -----------------------------------------------------------------------
     # Chat & Vision

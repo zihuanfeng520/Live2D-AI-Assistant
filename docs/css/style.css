@@ -466,6 +466,31 @@ html, body {
   font-size: 0.875rem;
   font-weight: 500;
 }
+@media (min-width: 720px) {
+  :root:not([data-theme="classic_purple_pink"]) .apple-more-btn {
+    display: none !important;
+  }
+  :root:not([data-theme="classic_purple_pink"]) .toolbar-overflow-wrap,
+  :root:not([data-theme="classic_purple_pink"]) .toolbar-overflow-group {
+    display: contents !important;
+    position: static !important;
+    opacity: 1 !important;
+    transform: none !important;
+    pointer-events: auto !important;
+  }
+  :root:not([data-theme="classic_purple_pink"]) .toolbar-overflow-group .icon-btn {
+    width: 32px;
+    min-width: 32px;
+    height: 32px;
+    padding: 0;
+    border-radius: 999px;
+    justify-content: center;
+    gap: 0;
+  }
+  :root:not([data-theme="classic_purple_pink"]) .toolbar-overflow-group .overflow-label {
+    display: none !important;
+  }
+}
 
 /* ==================== 4. STAGE HINT, DANCE BANNER, TOASTS & SPEECH BUBBLE ==================== */
 .stage-hint {
@@ -726,6 +751,35 @@ html, body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.composer-inline-btn {
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  min-height: 30px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: var(--label-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  padding: 0;
+  transition: background 0.16s ease, color 0.16s ease, transform 0.14s ease;
+}
+.composer-inline-btn:hover {
+  background: var(--fill);
+  color: var(--label);
+}
+.composer-inline-btn.active {
+  background: var(--accent-tint);
+  color: var(--accent-text);
+}
+#btn-api-balance.loading svg {
+  animation: pulse 0.9s infinite;
 }
 
 .voice-cycle-btn {

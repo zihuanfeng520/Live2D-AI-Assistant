@@ -885,6 +885,11 @@ const DICT = {
     "AI 手機操控模式": "AI スマホ操作モード",
     "附加多文檔或圖片（支援多選與 Ctrl+V 剪貼簿貼上）": "ファイルや画像を添付（複数選択・Ctrl+V 貼付対応）",
     "附加多文檔或圖片": "ファイル・画像を添付",
+    "歷史對話紀錄": "会話履歴",
+    "查詢 API 剩餘額度": "API 残高を確認",
+    "查詢 API 額度中...": "API 残高を確認中...",
+    "API 餘額": "API 残高",
+    "合成語音中...": "音声合成中...",
     "語音模式：已關閉（點擊切換：麥克風 → 連續對話 → 關閉）": "音声モード：オフ（クリックで切替：マイク → 連続会話 → オフ）",
     "切換語音模式（關閉／麥克風／連續對話）": "音声モード切替（オフ／マイク／連続会話）",
 
@@ -1722,6 +1727,11 @@ const DICT = {
     "AI 手機操控模式": "AI Phone Control Mode",
     "附加多文檔或圖片（支援多選與 Ctrl+V 剪貼簿貼上）": "Attach files or images (multi-select & Ctrl+V paste supported)",
     "附加多文檔或圖片": "Attach Files or Images",
+    "歷史對話紀錄": "Chat History",
+    "查詢 API 剩餘額度": "Check API Balance",
+    "查詢 API 額度中...": "Checking API balance...",
+    "API 餘額": "API Balance",
+    "合成語音中...": "Synthesizing speech...",
     "語音模式：已關閉（點擊切換：麥克風 → 連續對話 → 關閉）": "Voice Mode: Off (Click to cycle: Mic → Continuous → Off)",
     "切換語音模式（關閉／麥克風／連續對話）": "Cycle Voice Mode (Off / Mic / Continuous)",
 

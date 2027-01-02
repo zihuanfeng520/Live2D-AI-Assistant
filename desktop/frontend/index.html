@@ -45,7 +45,6 @@
             <button id="btn-minimal-mode" class="icon-btn" title="極簡純角色模式：隱藏工具列與輸入框，按 F4 隨時呼出" aria-label="極簡純角色模式"><span data-icon="eye-off" data-size="15"></span><span class="overflow-label">極簡純角色模式</span><span class="overflow-kbd">F4</span></button>
             <button id="btn-camera-preset" class="icon-btn" title="一鍵切換鏡頭構圖（全身 ／ 半身 ／ 特寫）" aria-label="切換鏡頭構圖"><span data-icon="video" data-size="15"></span><span class="overflow-label">切換鏡頭構圖</span></button>
             <button id="btn-ghost" class="icon-btn" title="切換滑鼠虛化挖空＋穿透桌面 (F3 / G)" aria-label="滑鼠虛化模式"><span data-icon="ghost" data-size="15"></span><span class="overflow-label">滑鼠虛化挖空</span><span class="overflow-kbd">F3</span></button>
-            <button id="btn-fullscreen-menu" class="icon-btn" title="無邊框全螢幕切換 (F11)" aria-label="無邊框全螢幕"><span data-icon="maximize-2" data-size="15"></span><span class="overflow-label">無邊框全螢幕</span><span class="overflow-kbd">F11</span></button>
             <button id="btn-open-browser" class="icon-btn hidden" title="同時在瀏覽器中開啟" aria-label="瀏覽器開啟"><span data-icon="globe" data-size="15"></span><span class="overflow-label">在瀏覽器開啟</span></button>
           </div>
         </div>
@@ -54,10 +53,10 @@
         <button id="btn-watch-toggle" class="icon-btn" title="陪看／陪玩主動反應模式（畫面有變化時偶爾主動搭話，預設關閉）" aria-label="陪看主動反應"><span data-icon="scan-eye" data-size="15"></span></button>
         <button id="btn-mute-toggle" class="icon-btn" title="靜音／開啟語音（靜音時停用 AI 語音生成與待機語音）" aria-label="靜音切換"><span data-icon="volume-2" data-size="15"></span></button>
         <span class="toolbar-sep" aria-hidden="true"></span>
-        <button id="btn-history" class="icon-btn" title="對話紀錄" aria-label="對話紀錄"><span data-icon="message-square" data-size="15"></span></button>
+        <button id="btn-api-balance" class="icon-btn" title="查詢 API 剩餘額度" aria-label="查詢 API 剩餘額度"><span data-icon="dollar-sign" data-size="15"></span></button>
         <button id="btn-settings" class="icon-btn" title="設定、記憶與模型管理" aria-label="設定中心"><span data-icon="settings" data-size="15"></span></button>
-        <button id="btn-win-fullscreen" class="icon-btn" title="無邊框全螢幕切換 (F11)" aria-label="無邊框全螢幕"><span data-icon="maximize-2" data-size="14"></span></button>
         <button id="btn-win-min" class="icon-btn win-ctrl hidden" title="最小化" aria-label="最小化"><span data-icon="minus" data-size="14"></span></button>
+        <button id="btn-win-fullscreen" class="icon-btn" title="無邊框全螢幕切換 (F11)" aria-label="無邊框全螢幕"><span data-icon="maximize-2" data-size="14"></span></button>
         <button id="btn-win-close" class="icon-btn win-ctrl close hidden" title="關閉程式" aria-label="關閉程式"><span data-icon="x" data-size="14"></span></button>
       </div>
     </header>
@@ -122,13 +121,14 @@
       <div class="chat-input-row">
         <button id="btn-attach-shot" class="dock-btn" title="本次訊息附帶螢幕截圖（等同輸入 +截圖）" aria-label="附帶螢幕截圖"><span data-icon="camera" data-size="16"></span></button>
         <button id="btn-control-mode" class="dock-btn hidden" title="切換 AI 電腦操控模式（開啟後傳送文字或語音將直接讓助理操作電腦，按 Esc 隨時急停）" aria-label="AI 電腦操控模式"><span data-icon="mouse-pointer-click" data-size="16"></span></button>
-        <button id="btn-attach-files" class="dock-btn" title="附加多文檔或圖片（支援多選與 Ctrl+V 剪貼簿貼上）" aria-label="附加多文檔或圖片"><span data-icon="folder" data-size="16"></span></button>
+        <button id="btn-history" class="dock-btn" title="歷史對話紀錄" aria-label="歷史對話紀錄"><span data-icon="message-history" data-size="17"></span></button>
         <div class="composer-input-shell">
           <textarea
             id="chat-input"
             rows="1"
             placeholder="開始聊聊天…（Enter 傳送 / Ctrl+V 貼上檔案）"
           ></textarea>
+          <button id="btn-attach-files" type="button" class="composer-inline-btn" title="附加多文檔或圖片（支援多選與 Ctrl+V 剪貼簿貼上）" aria-label="附加多文檔或圖片"><span data-icon="folder" data-size="16"></span></button>
           <button
             id="btn-voice-cycle"
             type="button"
@@ -157,7 +157,7 @@
     <!-- Chat History Drawer -->
     <aside id="history-drawer" class="history-drawer">
       <div class="drawer-header">
-        <h3 class="icon-heading"><span data-icon="message-square" data-size="15"></span>對話紀錄</h3>
+        <h3 class="icon-heading"><span data-icon="message-history" data-size="16"></span>對話紀錄</h3>
         <div class="drawer-actions">
           <button id="btn-clear-history-quick" class="text-btn danger">清除短期</button>
           <button id="btn-close-history" class="icon-btn" aria-label="關閉對話紀錄"><span data-icon="x" data-size="14"></span></button>

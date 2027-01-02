@@ -49,7 +49,7 @@
             <button id="btn-mute-toggle" class="icon-btn" title="靜音切換" aria-label="靜音切換"><span data-icon="volume-2" data-size="16"></span><span class="overflow-label">語音靜音切換</span></button>
           </div>
         </div>
-        <button id="btn-history" class="icon-btn" title="對話紀錄" aria-label="對話紀錄"><span data-icon="message-square" data-size="17"></span></button>
+        <button id="btn-api-balance" class="icon-btn" title="查詢 API 剩餘額度" aria-label="查詢 API 剩餘額度"><span data-icon="dollar-sign" data-size="17"></span></button>
         <button id="btn-settings" class="icon-btn" title="設定、角色卡與記憶管理" aria-label="設定中心"><span data-icon="settings" data-size="17"></span></button>
       </div>
     </header>
@@ -113,9 +113,10 @@
       <div class="chat-input-row">
         <button id="btn-attach-shot" class="dock-btn" title="附帶圖片（相簿／拍照／定格螢幕）" aria-label="附帶圖片"><span data-icon="camera" data-size="17"></span></button>
         <button id="btn-control-mode" class="dock-btn hidden" title="切換 AI 手機操控模式（開啟後傳送文字或語音將透過無障礙服務自動操作手機）" aria-label="AI 手機操控模式"><span data-icon="smartphone" data-size="17"></span></button>
-        <button id="btn-attach-files" class="dock-btn" title="附加多文檔或圖片（呼叫系統檔案管理器多選或剪貼簿貼上）" aria-label="附加多文檔或圖片"><span data-icon="folder" data-size="17"></span></button>
+        <button id="btn-history" class="dock-btn" title="歷史對話紀錄" aria-label="歷史對話紀錄"><span data-icon="message-history" data-size="18"></span></button>
         <div class="composer-input-shell">
           <textarea id="chat-input" rows="1" placeholder="開始聊聊天…"></textarea>
+          <button id="btn-attach-files" type="button" class="composer-inline-btn" title="附加多文檔或圖片（呼叫系統檔案管理器多選或剪貼簿貼上）" aria-label="附加多文檔或圖片"><span data-icon="folder" data-size="16"></span></button>
           <button
             id="btn-voice-cycle"
             type="button"
@@ -145,7 +146,7 @@
     <aside id="history-drawer" class="history-drawer">
       <div class="sheet-grabber" aria-hidden="true"></div>
       <div class="drawer-header">
-        <h3 class="icon-heading"><span data-icon="message-square" data-size="15"></span>對話紀錄</h3>
+        <h3 class="icon-heading"><span data-icon="message-history" data-size="16"></span>對話紀錄</h3>
         <div class="drawer-actions">
           <button id="btn-clear-history-quick" class="text-btn danger">清除短期</button>
           <button id="btn-close-history" class="icon-btn" aria-label="關閉對話紀錄"><span data-icon="x" data-size="14"></span></button>

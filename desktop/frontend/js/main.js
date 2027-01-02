@@ -428,11 +428,9 @@ class HanserApp {
     setT("btn-vision", `擷取螢幕交由 AI 分析 (${hk.vision_capture || "未設"})`);
     setT("btn-ghost", `切換滑鼠虛化挖空＋穿透桌面 (${hk.toggle_ghost || "未設"} / G)`);
     setT("btn-win-fullscreen", `無邊框全螢幕切換 (${fsKey})`);
-    setT("btn-fullscreen-menu", `無邊框全螢幕切換 (${fsKey})`);
     setKbd("btn-desktop-mode", hk.toggle_mode || "F1");
     setKbd("btn-minimal-mode", hk.toggle_minimal || "F4");
     setKbd("btn-ghost", hk.toggle_ghost || "F3");
-    setKbd("btn-fullscreen-menu", fsKey);
     const timing = this.config?.vision?.capture_timing || "on_click";
     setT(
       "btn-attach-shot",
@@ -847,7 +845,7 @@ class HanserApp {
     document.getElementById("btn-desktop-mode").addEventListener("click", () => this.toggleDesktopMode());
     document.getElementById("btn-minimal-mode").addEventListener("click", () => this.toggleMinimalMode());
     document.getElementById("btn-win-fullscreen")?.addEventListener("click", () => this.toggleBorderlessFullscreen());
-    document.getElementById("btn-fullscreen-menu")?.addEventListener("click", () => this.toggleBorderlessFullscreen());
+    document.getElementById("btn-api-balance")?.addEventListener("click", () => this.checkApiBalance());
     document.addEventListener("fullscreenchange", () => {
       if (!this.isDesktopApp) this._applyFullscreenVisuals(Boolean(document.fullscreenElement));
     });
@@ -864,7 +862,8 @@ class HanserApp {
     const overflowMenu = document.getElementById("toolbar-overflow-menu");
     if (moreBtn && overflowMenu) {
       const positionOverflowMenu = () => {
-        if (document.documentElement.getAttribute("data-theme") === "classic_purple_pink") {
+        const vwCheck = window.innerWidth || document.documentElement.clientWidth || 360;
+        if (document.documentElement.getAttribute("data-theme") === "classic_purple_pink" || vwCheck >= 720) {
           overflowMenu.style.left = "";
           overflowMenu.style.right = "";
           overflowMenu.style.top = "";
@@ -897,7 +896,11 @@ class HanserApp {
       };
       window.addEventListener("resize", () => {
         if (overflowMenu.classList.contains("open")) {
-          positionOverflowMenu();
+          if ((window.innerWidth || 0) >= 720) {
+            setOverflowOpen(false);
+          } else {
+            positionOverflowMenu();
+          }
         }
       });
       moreBtn.addEventListener("click", (e) => {
@@ -1814,10 +1817,11 @@ class HanserApp {
     const isHead = zone === "head";
     const baseLabel = isHead ? "摸頭互動" : "點擊互動";
     const zoneVoices = this.idleVoices.filter((v) => _getVoiceProfile(v.text).zones.includes(zone));
+    const ttsActiveNow = this.audio.isSpeakingTTS && (this.audio.isPlaying || this.audio._synthesizingTTS);
     const canSpeakTouch =
       !this.config?.tts?.muted &&
       !this.inGameMode &&
-      !this.audio.isSpeakingTTS &&
+      !ttsActiveNow &&
       zoneVoices.length > 0;
 
     // 50% motion + matching voice + synced dialogue bubble; 50% motion-only (silent)
@@ -2169,18 +2173,9 @@ class HanserApp {
       const emotion = data.emotion || "neutral";
       const replyText = data.assistant_message?.content || "";
       const willSpeak = Boolean(!this.config?.tts?.muted && data.tts_segments && data.tts_segments.length > 0);
-      this.stage.setEmotion(emotion, {
-        loop: false,
-        resetEmotion: !willSpeak,
-        onComplete: () => {
-          if (!this.audio.isPlaying && !this.isThinking) this._scheduleIdleMotion();
-        },
-      });
-
       const srcInfo = data.screenshot_meta
         ? `視覺 ${data.screenshot_meta.width}×${data.screenshot_meta.height}`
         : "";
-      this.showSpeechBubble(replyText, emotion, srcInfo, 14000);
 
       if (data.remembered_facts && data.remembered_facts.length > 0) {
         const charName = this.persona?.name || "助理";
@@ -2188,8 +2183,37 @@ class HanserApp {
       }
 
       if (willSpeak) {
-        this.audio.speakSegments(data.tts_segments);
+        this._setStatus("thinking", "合成語音中...");
+        const timeoutMs = Math.max(30000, Math.min(60000, Number(this.config?.tts?.timeout_seconds || 25) * 1000));
+        const synth = await this.audio.synthesizeAllBuffered(data.tts_segments, timeoutMs);
+        const displayText = synth.timedOut ? `${replyText}（音檔超時）` : replyText;
+        this.stage.setEmotion(emotion, {
+          loop: false,
+          resetEmotion: !synth.ok,
+          onComplete: () => {
+            if (!this.audio.isPlaying && !this.isThinking) this._scheduleIdleMotion();
+          },
+        });
+        this.showSpeechBubble(displayText, emotion, srcInfo, 14000);
+        if (synth.ok) {
+          this.audio.playPreparedItems(synth.items, synth.sessionId);
+        } else {
+          if (!synth.timedOut && synth.reason && synth.reason !== "cancelled") {
+            this.showToast(synth.reason, "error", 4200);
+          }
+          this.stage.setTextSpeaking(true, Math.min(2400, Math.max(900, replyText.length * 90)));
+          this._setStatus("idle", "待機中");
+          if (emotion === "neutral") this._scheduleIdleMotion();
+        }
       } else {
+        this.stage.setEmotion(emotion, {
+          loop: false,
+          resetEmotion: true,
+          onComplete: () => {
+            if (!this.audio.isPlaying && !this.isThinking) this._scheduleIdleMotion();
+          },
+        });
+        this.showSpeechBubble(replyText, emotion, srcInfo, 14000);
         this._setStatus("idle", "待機中");
         if (emotion === "neutral") this._scheduleIdleMotion();
       }
@@ -2210,12 +2234,41 @@ class HanserApp {
     }
   }
 
+  async checkApiBalance() {
+    const btn = document.getElementById("btn-api-balance");
+    if (btn?.classList.contains("loading")) return;
+    btn?.classList.add("loading");
+    this._setStatus("thinking", "查詢 API 額度中...");
+    try {
+      const resp = await fetch("/api/billing/balance");
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.detail || `查詢失敗 (${resp.status})`);
+      const reply = data.reply_text || "無法取得額度資訊。";
+      this.stage.setEmotion("confident", {
+        loop: false,
+        resetEmotion: true,
+        onComplete: () => {
+          if (!this.audio.isPlaying && !this.isThinking) this._scheduleIdleMotion();
+        },
+      });
+      this.stage.setTextSpeaking(true, 1600);
+      this.showSpeechBubble(reply, "confident", "API 餘額", 14000);
+    } catch (err) {
+      this.showToast(`API 額度查詢失敗：${err.message || err}`, "error", 4500);
+    } finally {
+      btn?.classList.remove("loading");
+      if (!this.isThinking && !this.audio.isPlaying) {
+        this._setStatus("idle", "待機中");
+      }
+    }
+  }
+
   async sendChatStreaming(message, includeScreenshot = false, confirmedVision = false, stagedScreenshotId = null, attachmentIds = []) {
     clearTimeout(this._idleMotionTimer);
     this.audio.stopAll();
     this.isThinking = true;
     document.getElementById("btn-send").disabled = true;
-    this._setStatus("thinking", includeScreenshot ? "觀察螢幕與串流思考中..." : (attachmentIds.length > 0 ? "閱讀檔案與思考中..." : "串流思考中..."));
+    this._setStatus("thinking", includeScreenshot ? "觀察螢幕與串流思考中..." : (attachmentIds.length > 0 ? "閱讀檔案與思考中..." : "思考中..."));
     this.stage.setEmotion("thinking", { loop: true });
 
     const ttsMode = this.config?.tts?.mode || "off";
@@ -2223,52 +2276,11 @@ class HanserApp {
       this.config?.tts?.enabled &&
       ttsMode !== "off" &&
       !this.config?.tts?.muted;
-    const useLiveWs =
-      ttsCanSpeak &&
-      this.config?.tts?.ws_streaming !== false &&
-      (ttsMode === "fish_audio" || ttsMode === "minimax");
 
-    let streamSessionId = null;
-    let liveWsSessionId = null;
-    let liveWsFailed = false;
-    let liveDeltaBuf = "";
     let collectedSentences = [];
-    let chatDone = false;
     let streamEmotion = "neutral";
     let streamedText = "";
-
-    const startHttpFallback = () => {
-      if (liveWsFailed) return;
-      liveWsFailed = true;
-      liveWsSessionId = null;
-      if (collectedSentences.length > 0) {
-        streamSessionId = this.audio.beginStream();
-        for (const s of collectedSentences) {
-          this.audio.enqueueStreamSentence(s, streamSessionId);
-        }
-        if (chatDone) this.audio.finishStream(streamSessionId);
-      }
-    };
-
-    const flushLiveClause = (force = false) => {
-      if (liveWsSessionId === null || liveWsFailed) return;
-      if (force) {
-        if (liveDeltaBuf.trim()) {
-          this.audio.pushLiveText(liveDeltaBuf, liveWsSessionId);
-          liveDeltaBuf = "";
-        }
-        return;
-      }
-      // Push early clause chunks (6+ chars ending at punctuation, or 16+ chars) for <0.5s first-audio latency!
-      const match = liveDeltaBuf.match(/^([\s\S]{5,}?[，,、。！？!?；;…\n])([\s\S]*)$/);
-      if (match) {
-        this.audio.pushLiveText(match[1], liveWsSessionId);
-        liveDeltaBuf = match[2];
-      } else if (liveDeltaBuf.length >= 16) {
-        this.audio.pushLiveText(liveDeltaBuf, liveWsSessionId);
-        liveDeltaBuf = "";
-      }
-    };
+    let donePayload = null;
 
     try {
       const resp = await fetch("/api/chat/stream", {
@@ -2308,82 +2320,25 @@ class HanserApp {
           this.bridge.syncNow();
         } else if (evType === "emotion") {
           streamEmotion = payload.emotion || "neutral";
-          this.stage.setEmotion(streamEmotion, { loop: false, resetEmotion: false });
+          if (!ttsCanSpeak) {
+            this.stage.setEmotion(streamEmotion, { loop: false, resetEmotion: false });
+          }
         } else if (evType === "delta") {
           const chunk = payload.text || "";
           streamedText += chunk;
-          this.showSpeechBubble(streamedText, streamEmotion, "串流回覆中…", 0);
-          if (chunk && !this.audio.isPlaying) {
-            this.stage.setTextSpeaking(true, 900);
-          }
-          if (useLiveWs && !liveWsFailed && chunk) {
-            if (liveWsSessionId === null) {
-              liveWsSessionId = this.audio.beginLiveStream(ttsMode, () => startHttpFallback());
+          // When TTS is OFF/muted, stream text immediately; when TTS is ON, hold bubble so text + full audio play together!
+          if (!ttsCanSpeak) {
+            this.showSpeechBubble(streamedText, streamEmotion, "串流回覆中…", 0);
+            if (chunk && !this.audio.isPlaying) {
+              this.stage.setTextSpeaking(true, 900);
             }
-            liveDeltaBuf += chunk;
-            flushLiveClause(false);
           }
         } else if (evType === "sentence") {
           if (ttsCanSpeak && payload.text) {
             collectedSentences.push(payload.text);
-            if (!useLiveWs || liveWsFailed) {
-              if (streamSessionId === null) {
-                streamSessionId = this.audio.beginStream();
-              }
-              this.audio.enqueueStreamSentence(payload.text, streamSessionId);
-            }
           }
         } else if (evType === "done") {
-          chatDone = true;
-          if (!ttsCanSpeak || this.config?.tts?.muted) {
-            this.stage.setTextSpeaking(false);
-          }
-          if (liveWsSessionId !== null && !liveWsFailed) {
-            flushLiveClause(true);
-            this.audio.finishLiveStream(liveWsSessionId);
-          }
-          if (streamSessionId !== null) {
-            this.audio.finishStream(streamSessionId);
-          }
-          if (payload.user_message) this.recentMessages.push(payload.user_message);
-          if (payload.assistant_message) this.recentMessages.push(payload.assistant_message);
-          this.renderHistory();
-
-          const speakingActive = liveWsSessionId !== null || streamSessionId !== null;
-          const finalEmotion = payload.emotion || streamEmotion;
-          const finalText = payload.assistant_message?.content || streamedText;
-          if (finalEmotion !== streamEmotion || this.stage.currentMotionId === "thinking") {
-            this.stage.setEmotion(finalEmotion, {
-              loop: false,
-              resetEmotion: !speakingActive,
-              onComplete: () => {
-                if (!this.audio.isPlaying && !this.isThinking) this._scheduleIdleMotion();
-              },
-            });
-          } else if (!speakingActive) {
-            if (this.stage.currentMotionId === "idle") {
-              this.stage.setEmotion("neutral");
-              this._scheduleIdleMotion();
-            } else if (this.stage._activeOneShot) {
-              this.stage._activeOneShot.resetEmotion = true;
-              this.stage._activeOneShot.onComplete = () => this._scheduleIdleMotion();
-            }
-          }
-          const srcInfo = payload.screenshot_meta
-            ? `視覺 ${payload.screenshot_meta.width}×${payload.screenshot_meta.height}`
-            : "";
-          this.showSpeechBubble(finalText, finalEmotion, srcInfo, 14000);
-
-          if (payload.remembered_facts && payload.remembered_facts.length > 0) {
-            const charName = this.persona?.name || "助理";
-            this.showToast(`${charName} 記住了：${payload.remembered_facts[0].content}`, "success", 3600, "brain");
-          }
-          if (!speakingActive) {
-            this._setStatus("idle", "待機中");
-          }
-          if (payload.dance_id) {
-            setTimeout(() => this.playDanceById(payload.dance_id), speakingActive ? 1500 : 300);
-          }
+          donePayload = payload;
         } else if (evType === "error") {
           throw new Error(payload.detail || "AI 串流發生錯誤");
         }
@@ -2408,20 +2363,77 @@ class HanserApp {
           }
         }
       }
-      if (liveWsSessionId !== null && !liveWsFailed) {
-        flushLiveClause(true);
-        this.audio.finishLiveStream(liveWsSessionId);
-      }
-      if (streamSessionId !== null) {
-        this.audio.finishStream(streamSessionId);
+
+      if (donePayload) {
+        if (donePayload.user_message) this.recentMessages.push(donePayload.user_message);
+        if (donePayload.assistant_message) this.recentMessages.push(donePayload.assistant_message);
+        this.renderHistory();
+
+        const finalEmotion = donePayload.emotion || streamEmotion;
+        const finalText = donePayload.assistant_message?.content || streamedText;
+        const srcInfo = donePayload.screenshot_meta
+          ? `視覺 ${donePayload.screenshot_meta.width}×${donePayload.screenshot_meta.height}`
+          : "";
+
+        if (donePayload.remembered_facts && donePayload.remembered_facts.length > 0) {
+          const charName = this.persona?.name || "助理";
+          this.showToast(`${charName} 記住了：${donePayload.remembered_facts[0].content}`, "success", 3600, "brain");
+        }
+
+        const segsToSpeak = collectedSentences.length > 0 ? collectedSentences : (finalText ? [finalText] : []);
+        if (ttsCanSpeak && segsToSpeak.length > 0) {
+          this._setStatus("thinking", "合成語音中...");
+          const timeoutMs = Math.max(30000, Math.min(60000, Number(this.config?.tts?.timeout_seconds || 25) * 1000));
+          const synth = await this.audio.synthesizeAllBuffered(segsToSpeak, timeoutMs);
+          const displayText = synth.timedOut ? `${finalText}（音檔超時）` : finalText;
+
+          this.stage.setEmotion(finalEmotion, {
+            loop: false,
+            resetEmotion: !synth.ok,
+            onComplete: () => {
+              if (!this.audio.isPlaying && !this.isThinking) this._scheduleIdleMotion();
+            },
+          });
+          // Reveal reply bubble & start pre-decoded audio at the exact same instant!
+          this.showSpeechBubble(displayText, finalEmotion, srcInfo, 14000);
+          if (synth.ok) {
+            this.audio.playPreparedItems(synth.items, synth.sessionId);
+          } else {
+            if (!synth.timedOut && synth.reason && synth.reason !== "cancelled") {
+              this.showToast(synth.reason, "error", 4200);
+            }
+            this.stage.setTextSpeaking(true, Math.min(2400, Math.max(900, finalText.length * 90)));
+            this._setStatus("idle", "待機中");
+          }
+          if (donePayload.dance_id) {
+            setTimeout(() => this.playDanceById(donePayload.dance_id), synth.ok ? 1500 : 300);
+          }
+        } else {
+          this.stage.setTextSpeaking(false);
+          if (finalEmotion !== streamEmotion || this.stage.currentMotionId === "thinking") {
+            this.stage.setEmotion(finalEmotion, {
+              loop: false,
+              resetEmotion: true,
+              onComplete: () => {
+                if (!this.audio.isPlaying && !this.isThinking) this._scheduleIdleMotion();
+              },
+            });
+          } else if (this.stage.currentMotionId === "idle") {
+            this.stage.setEmotion("neutral");
+            this._scheduleIdleMotion();
+          } else if (this.stage._activeOneShot) {
+            this.stage._activeOneShot.resetEmotion = true;
+            this.stage._activeOneShot.onComplete = () => this._scheduleIdleMotion();
+          }
+          this.showSpeechBubble(finalText, finalEmotion, srcInfo, 14000);
+          this._setStatus("idle", "待機中");
+          if (donePayload.dance_id) {
+            setTimeout(() => this.playDanceById(donePayload.dance_id), 300);
+          }
+        }
       }
     } catch (err) {
-      if (liveWsSessionId !== null && !liveWsFailed) {
-        this.audio.finishLiveStream(liveWsSessionId);
-      }
-      if (streamSessionId !== null) {
-        this.audio.finishStream(streamSessionId);
-      }
+      this.audio.stopAll();
       this.stage.setEmotion("impatient", {
         loop: false,
         resetEmotion: true,

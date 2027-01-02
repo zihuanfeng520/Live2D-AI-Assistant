@@ -1,10 +1,13 @@
 package com.hanser.assistant.service
 
+import android.content.Intent
+import android.net.Uri
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.hanser.assistant.HanserMobileApp
 import com.hanser.assistant.model.StagedImage
 import com.hanser.assistant.net.AiServiceError
+import java.net.URLEncoder
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -59,7 +62,11 @@ class PhoneControlService(private val app: HanserMobileApp) {
   "thought": "簡短分析目前畫面狀態與下一步原因",
   "speak": "用親切簡短的 1 句話向使用者回報你正在做什麼",
   "emotion": "confident",
-  "action": "tap | double_tap | long_press | swipe | type | open_app | back | home | recents | wait | done | ask_user",
+  "action": "quick_search | open_url | open_app | tap | double_tap | long_press | swipe | type | back | home | recents | wait | done | ask_user",
+  "done_after": false,
+  "site": "",
+  "query": "",
+  "url": "",
   "element_id": null,
   "x": null,
   "y": null,
@@ -73,13 +80,16 @@ class PhoneControlService(private val app: HanserMobileApp) {
 }
 
 重要規則：
-1. 【意圖理解與搜尋關鍵字優化】先理解使用者的真實意圖，將口語贅詞與後續動作詞（如「幫我」「的」「並打開」「並播放」「第一個」）從搜尋字中剝離，並自動修正明顯的拼字／歌名／專有名詞筆誤（例如「hanser的室內系的tracker maker並打開」→ 搜尋詞應為 `hanser 室內系的TrackMaker`，不可把「並打開」打進搜尋框！）。
+1. 【先理解意圖，再靈活組合多種工具】在同一個任務內自由混搭快捷工具與看圖觸控操作：
+   - `quick_search`：提供 `site`（`youtube`/`bilibili`/`google`/`douyin`/`tiktok`/`shopee`/`github` 等）與**已優化的精準 `query`**，秒開搜尋頁（先剝離口語贅詞與「並打開／並播放」等動作詞，並自動修正歌名或拼字筆誤，如「hanser的室內系的tracker maker並打開」→ `query: "hanser 室內系的TrackMaker"`）。
+   - `open_url`：直接透過系統開啟指定 `https://...` 網址。
+   - `open_app`：直接開啟指定 App（如 `YouTube`、`LINE`、`Chrome`）。
+   - **`done_after`**：若整個目標只包含這一個動作（如單純「打開 YouTube」或「回桌面」），可設 `"done_after": true` 一次完成；若還有後續步驟（如「搜尋……並打開／播放」），務必設 `"done_after": false` 以便下一步看圖點擊！
 2. 【完整達成所有後續步驟（跳過廣告）】若使用者要求「搜尋……並打開／播放／點開」，抵達搜尋結果頁不算完成！下一步務必跳過頂部「贊助商廣告 / Sponsored / Ad」卡片，點擊真正目標項目並確認已開啟後再回傳 `"action": "done"`。
 3. 點擊按鈕或輸入框時，優先指定清單中的 `element_id`；若清單找不到則直接給螢幕像素 `(x, y)`。
 4. 嚴禁點擊或讀取任何 `[PasswordField]`（密碼欄）或密碼管理器；遇到密碼、驗證碼、指紋／人臉辨識或登入確認，請回傳 `"action": "ask_user"`。
 5. 涉及刪除、解除安裝、重置系統、付款／轉帳／下單或敏感授權時，請務必標記 `"high_risk": true` 並填寫 `"risk_reason"`。
-6. 若要開啟 App，可直接用 `"action": "open_app", "app": "YouTube"`（或中文 App 名稱）。
-7. 任務全部完成時才回傳 `"action": "done"` 並在 `"speak"` 告知結果。"""
+6. 任務全部完成時才回傳 `"action": "done"` 並在 `"speak"` 告知結果。"""
     }
 
     fun getStatus(): Map<String, Any?> {
@@ -109,17 +119,8 @@ class PhoneControlService(private val app: HanserMobileApp) {
         if (cleanGoal.isEmpty()) throw IllegalArgumentException("請告訴我你希望幫你操作什麼任務。")
         if (running) throw IllegalStateException("目前已有正在執行的手機操控任務，請先停止後再開始。")
 
-        // 0.1s Local Instant Command Router for Android (direct open App / Back / Home without LLM wait)
-        val instantMsg = tryInstantMobileCommand(cleanGoal)
-        if (instantMsg != null) {
-            goalText = cleanGoal
-            stepCount = 1
-            lastMessage = instantMsg
-            app.memoryStore.addMessage("assistant", instantMsg, emotion = "happy")
-            broadcastState("done", instantMsg, "happy")
-            return getStatus()
-        }
-
+        // All commands enter the unified AI Agent loop so the AI understands full intent
+        // and flexibly orchestrates quick_search / open_url / open_app + Vision Accessibility taps.
         stopRequested = false
         stopReason = ""
         running = true
@@ -396,6 +397,13 @@ class PhoneControlService(private val app: HanserMobileApp) {
 
                 val desc = executeAction(svc, actionObj, targetEl, sw, sh, shotW, shotH)
                 historyLines.add("Step $stepCount: $desc")
+                val doneAfter = actionObj.get("done_after")?.takeIf { !it.isJsonNull }?.asBoolean == true
+                if (doneAfter && act in setOf("quick_search", "open_url", "open_app", "back", "home")) {
+                    lastMessage = speak.ifEmpty { "已經幫你完成囉！" }
+                    app.memoryStore.addMessage("assistant", lastMessage, emotion = emotion.ifEmpty { "happy" })
+                    broadcastState("done", lastMessage, emotion.ifEmpty { "happy" })
+                    break
+                }
                 delay(cfg.device_control.action_delay_ms.coerceIn(150, 3000).toLong())
             }
         } catch (_: kotlinx.coroutines.CancellationException) {
@@ -469,6 +477,39 @@ class PhoneControlService(private val app: HanserMobileApp) {
                 val text = obj.get("text")?.asString.orEmpty()
                 svc.performTextInput(text)
                 "type(${text.length} chars)"
+            }
+            "quick_search" -> {
+                val site = obj.get("site")?.asString?.trim()?.lowercase().orEmpty()
+                val query = obj.get("query")?.asString?.ifBlank { obj.get("text")?.asString.orEmpty() }?.trim().orEmpty()
+                val enc = URLEncoder.encode(query, "UTF-8")
+                val url = when {
+                    site.contains("youtu") || site == "yt" -> "https://www.youtube.com/results?search_query=$enc"
+                    site.contains("bili") || site == "b站" -> "https://search.bilibili.com/all?keyword=$enc"
+                    site.contains("douyin") || site.contains("抖音") -> "https://www.douyin.com/search/$enc"
+                    site.contains("tiktok") -> "https://www.tiktok.com/search?q=$enc"
+                    site.contains("shopee") || site.contains("蝦皮") -> "https://shopee.tw/search?keyword=$enc"
+                    site.contains("github") -> "https://github.com/search?q=$enc"
+                    else -> "https://www.google.com/search?q=$enc"
+                }
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                app.startActivity(intent)
+                delay(1600L)
+                "quick_search(site=$site, query=$query)"
+            }
+            "open_url" -> {
+                val rawUrl = obj.get("url")?.asString?.ifBlank { obj.get("text")?.asString.orEmpty() }?.trim().orEmpty()
+                if (rawUrl.startsWith("http://", true) || rawUrl.startsWith("https://", true)) {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(rawUrl)).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    app.startActivity(intent)
+                    delay(1500L)
+                    "open_url($rawUrl)"
+                } else {
+                    "open_url_rejected($rawUrl)"
+                }
             }
             "open_app" -> {
                 val q = obj.get("app")?.asString?.ifBlank { obj.get("text")?.asString.orEmpty() }.orEmpty()

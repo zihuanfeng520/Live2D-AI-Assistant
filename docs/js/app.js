@@ -771,6 +771,55 @@ function bindEvents() {
 
   // Top bar actions
   $("key-badge").addEventListener("click", () => openSettings("ai"));
+  $("btn-api-balance")?.addEventListener("click", async () => {
+    const btn = $("btn-api-balance");
+    if (btn?.classList.contains("loading")) return;
+    btn?.classList.add("loading");
+    setStatus("thinking", "查詢 API 額度中...");
+    try {
+      const cfg = getConfig();
+      const prov = cfg.ai.provider || "gemini";
+      const key = getApiKey(prov) || "";
+      let line = "";
+      if (prov === "deepseek") {
+        if (!key) line = "DeepSeek：尚未設定 API Key";
+        else {
+          const r = await fetch("https://api.deepseek.com/user/balance", { headers: { Authorization: `Bearer ${key}` } });
+          if (r.ok) {
+            const j = await r.json();
+            const infos = j.balance_infos || [];
+            line = infos.length
+              ? "DeepSeek：剩餘 " + infos.map((b) => `${Number(b.total_balance || 0).toFixed(2)} ${b.currency || "CNY"}`).join(" / ")
+              : "DeepSeek：已連線，無餘額明細";
+          } else line = `DeepSeek：查詢失敗 (HTTP ${r.status})`;
+        }
+      } else if (prov === "openrouter" || (prov === "custom" && (cfg.ai.customBaseUrl || "").includes("openrouter.ai"))) {
+        if (!key) line = "OpenRouter：尚未設定 API Key";
+        else {
+          const r = await fetch("https://openrouter.ai/api/v1/credits", { headers: { Authorization: `Bearer ${key}` } });
+          if (r.ok) {
+            const d = (await r.json()).data || {};
+            const rem = Math.max(0, Number(d.total_credits || 0) - Number(d.total_usage || 0));
+            line = `OpenRouter：剩餘 ${rem.toFixed(2)} USD`;
+          } else line = `OpenRouter：查詢失敗 (HTTP ${r.status})`;
+        }
+      } else if (prov === "local_llm") {
+        line = "本機離線 LLM：免費離線運行，無需消耗 API 額度";
+      } else if (prov === "gemini") {
+        line = "Google Gemini：不開放 API Key 查詢餘額，免費額度／計費請至 Google AI Studio 查看";
+      } else if (prov === "openai") {
+        line = "OpenAI：一般 API Key 不開放餘額查詢接口，請至 OpenAI Billing 頁面查看";
+      } else {
+        line = "自訂端點：未提供標準餘額查詢 API，請至服務商控制台查看";
+      }
+      showSpeechBubble(`幫你查好目前的 API 剩餘額度囉：\n• ${line}`, "confident", "API 餘額", 14000);
+    } catch (err) {
+      showSpeechBubble(`查詢時受瀏覽器 CORS 或網路限制（${err?.message || err}），建議使用桌面／手機完整版直接查詢。`, "thinking", "API 餘額", 10000);
+    } finally {
+      btn?.classList.remove("loading");
+      setStatus("idle", "待機中");
+    }
+  });
   $("btn-settings").addEventListener("click", () => openSettings("ai"));
   $("btn-close-settings").addEventListener("click", () => $("settings-modal").classList.remove("open"));
   $("settings-modal").addEventListener("click", (e) => {

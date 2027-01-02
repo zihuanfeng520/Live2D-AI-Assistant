@@ -13,6 +13,9 @@ export class AudioEngine {
     this.volume = 0.9;
     this.isPlaying = false;
     this.isSpeakingTTS = false;
+    this._synthesizingTTS = false;
+    this._synthAbortCtrl = null;
+    this._liveWatchdog = null;
     this.playbackSessionId = 0;
 
     this.smoothedLevel = 0;
@@ -102,8 +105,19 @@ export class AudioEngine {
    * Stops any currently playing voice (TTS or idle voice) immediately and invalidates queued segments.
    */
   stopAll() {
-    const wasActive = this.isPlaying || this.isSpeakingTTS || Boolean(this.currentSource);
+    const wasActive = this.isPlaying || this.isSpeakingTTS || this._synthesizingTTS || Boolean(this.currentSource);
     this.playbackSessionId += 1;
+    if (this._synthAbortCtrl) {
+      try {
+        this._synthAbortCtrl.abort();
+      } catch (_) {}
+      this._synthAbortCtrl = null;
+    }
+    this._synthesizingTTS = false;
+    if (this._liveWatchdog) {
+      clearTimeout(this._liveWatchdog);
+      this._liveWatchdog = null;
+    }
     this._streamQueue = [];
     this._streamFinished = true;
     if (this._streamWaiter) {
@@ -149,18 +163,13 @@ export class AudioEngine {
     }
   }
 
-  /**
-   * Plays an ArrayBuffer of audio (WAV/MP3/etc.) strictly on the single voice channel.
-   */
-  async _playBuffer(arrayBuffer, sessionId, sourceLabel = "") {
+  async _playDecodedBuffer(audioBuffer, sessionId, sourceLabel = "") {
     if (sessionId !== this.playbackSessionId) return false;
     this._ensureContext();
-
-    let audioBuffer;
-    try {
-      audioBuffer = await this.ctx.decodeAudioData(arrayBuffer.slice(0));
-    } catch (err) {
-      throw new Error(`音訊解碼失敗：${err.message || err}`);
+    if (this.ctx && this.ctx.state === "suspended") {
+      try {
+        await this.ctx.resume();
+      } catch (_) {}
     }
     if (sessionId !== this.playbackSessionId) return false;
 
@@ -187,6 +196,160 @@ export class AudioEngine {
         resolve(false);
       }
     });
+  }
+
+  /**
+   * Plays an ArrayBuffer of audio (WAV/MP3/etc.) strictly on the single voice channel.
+   */
+  async _playBuffer(arrayBuffer, sessionId, sourceLabel = "") {
+    if (sessionId !== this.playbackSessionId) return false;
+    this._ensureContext();
+
+    let audioBuffer;
+    try {
+      audioBuffer = await this.ctx.decodeAudioData(arrayBuffer.slice(0));
+    } catch (err) {
+      throw new Error(`音訊解碼失敗：${err.message || err}`);
+    }
+    return this._playDecodedBuffer(audioBuffer, sessionId, sourceLabel);
+  }
+
+  /**
+   * Synthesizes & pre-decodes ALL TTS segments BEFORE displaying text so reply bubble + voice
+   * play together with zero desync. Strictly enforces a hard timeoutMs deadline and ALWAYS
+   * releases isSpeakingTTS/isPlaying on timeout or error so touch/idle audio is never blocked.
+   */
+  async synthesizeAllBuffered(segments, timeoutMs = 35000) {
+    const cleanSegs = (Array.isArray(segments) ? segments : [segments])
+      .map((s) => String(s || "").trim())
+      .filter(Boolean);
+    if (cleanSegs.length === 0) {
+      return { ok: false, timedOut: false, items: [], sessionId: this.playbackSessionId, reason: "" };
+    }
+
+    this.stopAll();
+    const sessionId = this.playbackSessionId;
+    const ctrl = new AbortController();
+    this._synthAbortCtrl = ctrl;
+    this._synthesizingTTS = true;
+    this.isSpeakingTTS = true;
+    this._emitState("合成語音中...");
+
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        ctrl.abort();
+      } catch (_) {}
+    }, Math.max(8000, Number(timeoutMs) || 35000));
+
+    try {
+      this._ensureContext();
+      // Fetch segments with bounded concurrency (2 at a time) to stay fast yet polite to cloud APIs
+      const rawResults = new Array(cleanSegs.length);
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < cleanSegs.length) {
+          const idx = cursor++;
+          if (sessionId !== this.playbackSessionId || ctrl.signal.aborted) return;
+          const resp = await fetch("/api/tts/synthesize", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text: cleanSegs[idx] }),
+            signal: ctrl.signal,
+          });
+          if (!resp.ok) {
+            let detail = `HTTP ${resp.status}`;
+            try {
+              const j = await resp.json();
+              if (j.detail) detail = j.detail;
+            } catch (_) {}
+            const isTo = resp.status === 408 || resp.status === 504 || /timeout|超時|逾時/i.test(detail);
+            const err = new Error(detail);
+            err.isTimeout = isTo;
+            throw err;
+          }
+          const source = resp.headers.get("X-TTS-Source") || "tts";
+          const buf = await resp.arrayBuffer();
+          if (sessionId !== this.playbackSessionId || ctrl.signal.aborted) return;
+          const audioBuffer = await this.ctx.decodeAudioData(buf.slice(0));
+          rawResults[idx] = { audioBuffer, sourceLabel: this._sourceLabel(source) };
+        }
+      };
+      const workers = Array.from({ length: Math.min(2, cleanSegs.length) }, () => worker());
+      await Promise.all(workers);
+
+      if (sessionId !== this.playbackSessionId) {
+        return { ok: false, timedOut: false, items: [], sessionId, reason: "cancelled" };
+      }
+      const items = rawResults.filter(Boolean);
+      if (items.length === 0) {
+        throw new Error("未取得有效語音音檔");
+      }
+      this._synthesizingTTS = false;
+      this._synthAbortCtrl = null;
+      return { ok: true, timedOut: false, items, sessionId, reason: "" };
+    } catch (err) {
+      const isTimeoutErr =
+        timedOut ||
+        Boolean(err && err.isTimeout) ||
+        err?.name === "AbortError" ||
+        /timeout|timed out|超時|逾時/i.test(String(err?.message || ""));
+      if (sessionId === this.playbackSessionId) {
+        this._synthesizingTTS = false;
+        this._synthAbortCtrl = null;
+        this.isPlaying = false;
+        this.isSpeakingTTS = false;
+        this.smoothedLevel = 0;
+        this._emitState("");
+      }
+      return {
+        ok: false,
+        timedOut: isTimeoutErr,
+        items: [],
+        sessionId,
+        reason: isTimeoutErr ? "音檔超時" : (err?.message || "語音合成失敗"),
+      };
+    } finally {
+      clearTimeout(timer);
+      if (this._synthAbortCtrl === ctrl) {
+        this._synthAbortCtrl = null;
+      }
+      this._synthesizingTTS = false;
+    }
+  }
+
+  /**
+   * Plays pre-decoded audio items produced by synthesizeAllBuffered() synchronously from 0ms.
+   */
+  async playPreparedItems(items, sessionId) {
+    if (!Array.isArray(items) || items.length === 0 || sessionId !== this.playbackSessionId) {
+      if (sessionId === this.playbackSessionId) {
+        this.isPlaying = false;
+        this.isSpeakingTTS = false;
+        this.smoothedLevel = 0;
+        this._emitState("");
+      }
+      return;
+    }
+    this.isSpeakingTTS = true;
+    try {
+      for (const item of items) {
+        if (sessionId !== this.playbackSessionId) break;
+        await this._playDecodedBuffer(item.audioBuffer, sessionId, item.sourceLabel || "語音合成");
+      }
+    } catch (err) {
+      if (sessionId === this.playbackSessionId && typeof this.onError === "function") {
+        this.onError(err.message || "語音播放失敗");
+      }
+    } finally {
+      if (sessionId === this.playbackSessionId) {
+        this.isPlaying = false;
+        this.isSpeakingTTS = false;
+        this.smoothedLevel = 0;
+        this._emitState("");
+      }
+    }
   }
 
   /**
@@ -586,7 +749,13 @@ export class AudioEngine {
    * Plays a pre-recorded idle/touch voice WAV from URL (strictly suppressed if AI TTS is active).
    */
   async playIdleVoiceUrl(url, sourceLabel = "待機語音", allowInterrupt = false) {
-    if (this.isSpeakingTTS) return false;
+    // Only suppress idle/touch voice if AI TTS is genuinely playing or actively synthesizing right now
+    const ttsBusy = this.isSpeakingTTS && (this.isPlaying || this._synthesizingTTS);
+    if (ttsBusy) return false;
+    if (this.isSpeakingTTS && !ttsBusy) {
+      // Self-heal any stale isSpeakingTTS lock so built-in interaction audio never dies
+      this.isSpeakingTTS = false;
+    }
     if (this.isPlaying && !allowInterrupt) return false;
     this.stopAll();
     const sessionId = this.playbackSessionId;
@@ -604,6 +773,7 @@ export class AudioEngine {
     } finally {
       if (sessionId === this.playbackSessionId) {
         this.isPlaying = false;
+        this.isSpeakingTTS = false;
         this.smoothedLevel = 0;
         this._emitState("");
       }

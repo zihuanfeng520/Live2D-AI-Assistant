@@ -938,6 +938,37 @@ body.overlay-pet-mode #speech-bubble {
   color: var(--placeholder);
 }
 
+.composer-inline-btn {
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  min-height: 32px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: var(--label-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  padding: 0;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease, transform 0.14s var(--ease-apple);
+}
+
+.composer-inline-btn:active {
+  transform: scale(0.92);
+}
+
+.composer-inline-btn.active {
+  background: var(--accent-tint);
+  color: var(--accent-text);
+}
+
+#btn-api-balance.loading svg {
+  animation: pulse 0.9s infinite;
+}
+
 .voice-cycle-btn {
   width: 34px;
   height: 34px;
@@ -2825,6 +2856,34 @@ input[type="range"] {
   text-align: left;
   font-size: 0.9375rem;
   font-weight: 500;
+}
+
+/* Wide-screen auto-expand on landscape phones / tablets */
+@media (min-width: 600px) {
+  :root:not([data-theme="classic_purple_pink"]) .apple-more-btn {
+    display: none !important;
+  }
+  :root:not([data-theme="classic_purple_pink"]) .toolbar-overflow-wrap,
+  :root:not([data-theme="classic_purple_pink"]) .toolbar-overflow-group {
+    display: contents !important;
+    position: static !important;
+    opacity: 1 !important;
+    transform: none !important;
+    pointer-events: auto !important;
+  }
+  :root:not([data-theme="classic_purple_pink"]) .toolbar-overflow-group .icon-btn {
+    width: 40px;
+    min-width: 40px;
+    height: 40px;
+    min-height: 40px;
+    padding: 0;
+    border-radius: 999px;
+    justify-content: center;
+    gap: 0;
+  }
+  :root:not([data-theme="classic_purple_pink"]) .toolbar-overflow-group .overflow-label {
+    display: none !important;
+  }
 }
 
 /* iOS Large Title Settings Sheet Header */

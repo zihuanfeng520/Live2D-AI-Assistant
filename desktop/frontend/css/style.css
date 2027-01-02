@@ -1081,6 +1081,43 @@ body.desktop-mode .top-bar:hover {
   color: var(--placeholder);
 }
 
+/* Inline Attach-Files button nested cleanly inside the input pill to the left of the voice toggle */
+.composer-inline-btn {
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  min-height: 30px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: var(--label-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  padding: 0;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease, transform 0.14s var(--ease-apple);
+}
+
+.composer-inline-btn:hover {
+  background: var(--fill);
+  color: var(--label);
+}
+
+.composer-inline-btn:active {
+  transform: scale(0.92);
+}
+
+.composer-inline-btn.active {
+  background: var(--accent-tint);
+  color: var(--accent-text);
+}
+
+#btn-api-balance.loading svg {
+  animation: pulse 0.9s infinite;
+}
+
 /* Circular 3-State Voice Mode Toggle nested comfortably inside the right end of the input pill */
 .voice-cycle-btn {
   width: 30px;
@@ -2983,7 +3020,7 @@ input[type="range"] {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  z-index: 80;
+  z-index: 120;
   opacity: 0;
   transform: translateY(-6px) scale(0.96);
   transform-origin: top center;
@@ -3034,6 +3071,34 @@ input[type="range"] {
 :root:not([data-theme="classic_purple_pink"]) .toolbar-overflow-group .icon-btn.active .overflow-kbd {
   background: rgba(255, 255, 255, 0.22);
   color: #ffffff;
+}
+
+/* Wide-viewport auto-expand: when the window is wide enough, expand all top-bar actions inline with no fold menu */
+@media (min-width: 720px) {
+  :root:not([data-theme="classic_purple_pink"]) .apple-more-btn {
+    display: none !important;
+  }
+  :root:not([data-theme="classic_purple_pink"]) .toolbar-overflow-wrap,
+  :root:not([data-theme="classic_purple_pink"]) .toolbar-overflow-group {
+    display: contents !important;
+    position: static !important;
+    opacity: 1 !important;
+    transform: none !important;
+    pointer-events: auto !important;
+  }
+  :root:not([data-theme="classic_purple_pink"]) .toolbar-overflow-group .icon-btn {
+    width: 30px;
+    min-width: 30px;
+    height: 30px;
+    padding: 0;
+    border-radius: 999px;
+    justify-content: center;
+    gap: 0;
+  }
+  :root:not([data-theme="classic_purple_pink"]) .toolbar-overflow-group .overflow-label,
+  :root:not([data-theme="classic_purple_pink"]) .toolbar-overflow-group .overflow-kbd {
+    display: none !important;
+  }
 }
 
 /* Sculpted Spotlight Composer Capsule in Apple Mode */

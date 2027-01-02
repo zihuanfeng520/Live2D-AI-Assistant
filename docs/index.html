@@ -64,8 +64,8 @@
           </div>
         </div>
         <span class="toolbar-sep" aria-hidden="true"></span>
-        <button id="btn-history" class="icon-btn" title="對話紀錄與角色日記" aria-label="對話紀錄">
-          <span data-icon="message-square" data-size="15"></span>
+        <button id="btn-api-balance" class="icon-btn" title="查詢 API 剩餘額度" aria-label="查詢 API 剩餘額度">
+          <span data-icon="dollar-sign" data-size="15"></span>
         </button>
         <button id="btn-settings" class="icon-btn" title="API Key、語音、人設與模型設定" aria-label="設定中心">
           <span data-icon="settings" data-size="15"></span>
@@ -127,11 +127,14 @@
         accept="image/*,.txt,.md,.csv,.json,.xml,.yaml,.yml,.log,.py,.js,.ts,.kt,.java,.c,.cpp,.h,.html,.css,.sql,.docx"
       />
       <div class="chat-input-row">
-        <button id="btn-attach-files" class="dock-btn" title="附加多文檔或圖片（支援多選與 Ctrl+V 剪貼簿貼上）" aria-label="附加多文檔或圖片">
-          <span data-icon="folder" data-size="16"></span>
+        <button id="btn-history" class="dock-btn" title="歷史對話紀錄" aria-label="歷史對話紀錄">
+          <span data-icon="message-history" data-size="17"></span>
         </button>
         <div class="composer-input-shell">
           <textarea id="chat-input" rows="1" placeholder="輸入訊息開始對話…（Enter 傳送 / Ctrl+V 貼上檔案）"></textarea>
+          <button id="btn-attach-files" type="button" class="composer-inline-btn" title="附加多文檔或圖片（支援多選與 Ctrl+V 剪貼簿貼上）" aria-label="附加多文檔或圖片">
+            <span data-icon="folder" data-size="16"></span>
+          </button>
           <button
             id="btn-voice-cycle"
             type="button"

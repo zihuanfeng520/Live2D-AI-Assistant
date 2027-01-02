@@ -9,6 +9,7 @@ import com.hanser.assistant.HanserMobileApp
 import com.hanser.assistant.model.CharacterCard
 import com.hanser.assistant.model.StagedImage
 import com.hanser.assistant.net.AiServiceError
+import com.hanser.assistant.net.BillingService
 import com.hanser.assistant.net.TtsError
 import com.hanser.assistant.net.VALID_EMOTIONS
 import com.hanser.assistant.net.parseAiResponse
@@ -898,6 +899,11 @@ class LocalApiServer(
 
                 get("/api/secrets") {
                     call.respondJson(mapOf("secrets" to app.secretVault.maskedStatus()))
+                }
+
+                get("/api/billing/balance") {
+                    val svc = BillingService(app.secretVault)
+                    call.respondJson(svc.queryActiveBalances(app.configStore.config))
                 }
 
                 post("/api/secrets") {

@@ -266,7 +266,13 @@ def _build_control_system_prompt(shell_enabled: bool) -> str:
   "thought": "簡短分析目前畫面狀態、記憶脈絡、上一步結果與下一步策略",
   "speak": "用親切簡短的 1 句話向使用者回報你正在做什麼（在 guide 模式下告訴使用者要點哪裡）",
   "emotion": "confident",
-  "action": "click | double_click | right_click | drag | mouse_back | mouse_forward | type | hotkey | key | scroll | open_app | open_url{shell_action_list} | wait | done | ask_user",
+  "action": "quick_search | open_site | open_url | open_app | media_control | click | double_click | right_click | drag | mouse_back | mouse_forward | type | hotkey | key | scroll{shell_action_list} | wait | done | ask_user",
+  "done_after": false,
+  "site": "",
+  "query": "",
+  "url": "",
+  "app": "",
+  "command": "",
   "element_id": null,
   "x": null,
   "y": null,
@@ -277,8 +283,6 @@ def _build_control_system_prompt(shell_enabled: bool) -> str:
   "replace": false,
   "press_enter": false,
   "keys": [],
-  "app": "",
-  "url": "",
 {shell_fields}  "delta": -3,
   "seconds": 1.0,
   "high_risk": false,
@@ -286,10 +290,13 @@ def _build_control_system_prompt(shell_enabled: bool) -> str:
 }}
 
 重要規則：
-1. 【意圖理解與搜尋關鍵字優化鐵律】執行前務必先理解使用者的真實意圖：
-   - 剝離口語贅詞與後續動作詞（如「幫我」「的」「並打開」「並播放」「點開第一個」「進去看看」），**絕對不可**把動作詞原封不動打進搜尋框！
-   - 若使用者有明顯拼字、歌名、人名或專有名詞筆誤（例如「hanser的室內系的tracker maker並打開」），請自動理解並正規化為正確精準的搜尋關鍵字（例如 `hanser 室內系的TrackMaker`）。
-   - 要在 YouTube / B站 / Google / 抖音 / 蝦皮等網站搜尋時，優先使用 `"action": "open_url"` 搭配 `"url"`（例如 `https://www.youtube.com/results?search_query=hanser+室內系的TrackMaker`），一步直達乾淨的搜尋結果頁！
+1. 【核心原則：先理解意圖，再靈活組合多種工具】你不是只能單選一種做法，而是在同一個任務中**自由混搭「快捷工具＋背景指令＋看圖 GUI 操控」**：
+   - `quick_search`：提供 `site`（支援 `youtube`/`yt`/`bilibili`/`google`/`baidu`/`douyin`/`tiktok`/`xiaohongshu`/`zhihu`/`dcard`/`bahamut`/`pixiv`/`spotify`/`twitch`/`x`/`reddit`/`wikipedia`/`shopee`/`taobao`/`github`）與**已優化後的精準 `query`**，0.1 秒瞬間開啟搜尋結果頁！
+     * 範例：使用者說「幫我打開yt搜尋hanser的室內系的tracker maker並打開」，你應先理解意圖、去掉口語贅詞「的」與動作詞「並打開」、自動糾正拼字筆誤為 `hanser 室內系的TrackMaker`，第 1 步呼叫 `{{"action": "quick_search", "site": "youtube", "query": "hanser 室內系的TrackMaker", "done_after": false}}` 秒開搜尋頁；第 2 步再看截圖用 `click` 點開真正的影片！
+   - `open_site` / `open_url`：提供常見網站名（如 `youtube`/`bilibili`/`douyin`/`fb`/`ig`/`threads`/`shopee`/`gmail`/`github` 等）或完整 `https://...` 網址，瞬間開啟網頁。
+   - `open_app`：直接啟動常見本機軟體／遊戲（Chrome、Edge、Discord、LINE、Steam、Word、Excel、記事本、計算機等，自動查開始功能表與登錄檔）。
+   - `media_control`：透過 `command`（`volume_up` / `volume_down` / `volume_mute` / `play_pause` / `next_track` / `prev_track`）瞬間控制系統音量與媒體播放。
+   - **`done_after` 捷徑旗標**：如果使用者的整個目標**只包含這一個動作**（例如單純「打開 Chrome」、「打開 YouTube」、「調大音量」、「幫我查台北天氣」而沒要求點開特定結果），可在上述快捷動作中同時設 `"done_after": true` 一次完成；若還有後續步驟（如「搜尋……並打開／播放／點第一個」），務必設 `"done_after": false` 以便下一步繼續看圖操作！
 2. 【完整達成所有後續步驟（務必跳過廣告）】若使用者要求「搜尋……並打開／播放／點開／進入」，**抵達搜尋結果頁絕對不算完成**！下一步務必查看截圖，**跳過頂部「贊助商廣告 / 廣告 / Sponsored / Ad」卡片**，點擊真正符合目標的影片或連結，確認目標已實際開啟／播放後，才回傳 `"action": "done"`！
 3. 【座標精準規則】優先指定 UIA 清單中的 `element_id`（零誤差）。若清單找不到目標而須手動填 `(x, y)`，請**直接填寫這張附圖本身像素座標**（左上角 0,0，右下角為附圖寬高），系統會自動等比例精準換算至真實螢幕像素！
 4. 【進階滑鼠操作能力】你可以完整操作以下滑鼠功能：
@@ -297,12 +304,11 @@ def _build_control_system_prompt(shell_enabled: bool) -> str:
    - `drag`：按住滑鼠不放並平滑移動到 `(x2, y2)` 再鬆開（預設 `"button": "left"`，也支援 `"button": "right"`）。可用於**左鍵長按拖曳框選多個檔案／文字／畫面區域**、拖動檔案、拉動滑桿或拖曳視窗。
    - `mouse_back` / `mouse_forward`：按下滑鼠側鍵「上一頁 (`XBUTTON1`)」或「下一頁 (`XBUTTON2`)」，可在瀏覽器、檔案總管等軟體中快速返回上一頁或前進下一頁（可選擇性附帶 `(x, y)` 指定視窗）。
 5. 【瀏覽器與搜尋防呆】分辨「瀏覽器網址列」與「網頁內搜尋框」；輸入時指定正確的 `element_id` 並善用 `"replace": true`（先全選清除）與 `"press_enter": true`（打完自動送出）。
-6. 【防鬼打牆自我糾錯】若紀錄顯示上一步畫面幾乎沒變、輸入到了錯誤元件、或 LAST 落點偏了，嚴禁重複相同座標或相同輸入！必須立刻換正確 `element_id`、調整座標或改用 `open_url`／快捷鍵／shell。
+6. 【防鬼打牆自我糾錯】若紀錄顯示上一步畫面幾乎沒變、輸入到了錯誤元件、或 LAST 落點偏了，嚴禁重複相同座標或相同輸入！必須立刻換正確 `element_id`、調整座標或改用 `quick_search`／`open_url`／快捷鍵／shell。
 7. 嚴禁點擊或讀取任何 `[PasswordField]`（密碼欄）或已塗黑的密碼管理器視窗；遇到密碼、驗證碼或登入確認請回傳 `"action": "ask_user"`。
 8. 涉及刪除、格式化、登錄檔、解除安裝、關機重啟或付款／轉帳／下單時，務必標記 `"high_risk": true` 並填寫 `"risk_reason"`。
 {shell_rules}9. 任務全部完成時才回傳 `"action": "done"` 並在 `"speak"` 簡潔總結成果。
-10. 開啟常見程式／遊戲請直接用 `"action": "open_app"`；開啟指定網址或搜尋結果頁請直接用 `"action": "open_url"`。
-11. emotion 僅可從 neutral/happy/excited/confident/thinking/curious/proud/eureka/surprised/bow 選擇。
+10. emotion 僅可從 neutral/happy/excited/confident/thinking/curious/proud/eureka/surprised/bow 選擇。
 """
 
 
@@ -569,22 +575,9 @@ class ComputerControlService:
         self._last_goal = clean_goal
         self._last_stop_reason = ""
 
-        # 0.1s Local Instant Command Router (zero LLM call, zero tokens) when not in Guide-only mode
-        if cfg.instant_shortcuts and cfg.control_mode != "guide":
-            instant = await asyncio.to_thread(try_instant_command, clean_goal, False)
-            if instant is not None:
-                msg, tag = instant
-                self._goal = clean_goal
-                self._step_count = 1
-                self._last_message = msg
-                self._history_lines = [f"Step 1: {tag} -> {msg}"]
-                self.st.memory_mgr.add_message("assistant", msg, emotion="happy")
-                self._persist_task_memory("done", msg, promote_long_term=True)
-                await self._broadcast_state("done", msg, emotion="happy")
-                st = self.get_status()
-                st["instant_handled"] = tag
-                return st
-
+        # All commands enter the unified AI Agent loop so the AI understands full user intent
+        # and flexibly orchestrates quick tools (quick_search / open_site / open_app / media_control),
+        # background shell commands, and Vision + UIA GUI steps within the same task!
         self._loop = asyncio.get_running_loop()
         self._stop_requested = False
         self._stop_reason = ""
@@ -1066,6 +1059,19 @@ class ComputerControlService:
                     )
                     self._history_lines.append(f"Step {self._step_count}: {desc}")
                     self._persist_task_memory("running", self._last_message, promote_long_term=False)
+
+                    # Fast single-step completion when AI marks done_after=true on a quick tool
+                    if bool(action_obj.get("done_after")) and act in (
+                        "quick_search", "open_site", "open_url", "open_app", "media_control"
+                    ):
+                        self._hide_guide()
+                        self._resumable = False
+                        done_msg = speak or "已經幫你完成囉！"
+                        self._last_message = done_msg
+                        self.st.memory_mgr.add_message("assistant", done_msg, emotion=emotion or "happy")
+                        self._persist_task_memory("done", done_msg, promote_long_term=True)
+                        await self._broadcast_state("done", done_msg, emotion=emotion or "happy")
+                        break
                 except Exception as exc:
                     self._history_lines.append(f"Step {self._step_count}: 執行失敗 ({exc})")
                     logger.warning("Action execution error at step %d: %s", self._step_count, exc)
@@ -1307,10 +1313,71 @@ class ComputerControlService:
             press_hotkey(keys)
             return f"hotkey({'+'.join(keys)})"
 
+        if act == "quick_search":
+            site_raw = str(action_obj.get("site") or "google").strip().lower()
+            query_text = str(action_obj.get("query") or action_obj.get("text") or "").strip()
+            if not query_text:
+                raise ValueError("quick_search 缺少搜尋關鍵字 query")
+            tpl = INSTANT_SEARCH_TEMPLATES.get(site_raw)
+            if not tpl:
+                # Fuzzy alias match
+                if "youtu" in site_raw or site_raw == "yt":
+                    tpl = INSTANT_SEARCH_TEMPLATES["youtube"]
+                elif "bili" in site_raw or "b站" in site_raw:
+                    tpl = INSTANT_SEARCH_TEMPLATES["bilibili"]
+                elif "douyin" in site_raw or "抖音" in site_raw:
+                    tpl = INSTANT_SEARCH_TEMPLATES["douyin"]
+                elif "shopee" in site_raw or "蝦皮" in site_raw:
+                    tpl = INSTANT_SEARCH_TEMPLATES["shopee"]
+                elif "bahamut" in site_raw or "巴哈" in site_raw:
+                    tpl = INSTANT_SEARCH_TEMPLATES["巴哈"]
+                else:
+                    tpl = INSTANT_SEARCH_TEMPLATES["google"]
+            target_url = tpl.format(q=urllib.parse.quote(query_text))
+            webbrowser.open(target_url)
+            if not bool(action_obj.get("done_after")):
+                time.sleep(1.9)
+            return f"quick_search(site={site_raw}, query=\"{query_text}\", url={target_url[:120]})"
+
+        if act == "open_site":
+            site_raw = str(action_obj.get("site") or action_obj.get("url") or action_obj.get("text") or "").strip()
+            s_low = site_raw.lower()
+            target_url = INSTANT_SITE_MAP.get(s_low)
+            if not target_url:
+                if re.match(r"^https?://", s_low):
+                    target_url = site_raw
+                elif "." in s_low and " " not in s_low:
+                    target_url = f"https://{site_raw}"
+                else:
+                    raise ValueError(f"未知網站名稱：{site_raw}（請改用 open_url 提供完整網址）")
+            webbrowser.open(target_url)
+            if not bool(action_obj.get("done_after")):
+                time.sleep(1.6)
+            return f"open_site({site_raw} -> {target_url})"
+
+        if act == "media_control":
+            cmd = str(action_obj.get("command") or action_obj.get("text") or "").strip().lower()
+            if cmd in ("volume_up", "vol_up", "up"):
+                press_key("volume_up", repeat=4)
+            elif cmd in ("volume_down", "vol_down", "down"):
+                press_key("volume_down", repeat=4)
+            elif cmd in ("volume_mute", "mute", "unmute"):
+                press_key("volume_mute")
+            elif cmd in ("play_pause", "media_play_pause", "play", "pause"):
+                press_key("media_play_pause")
+            elif cmd in ("next_track", "media_next", "next"):
+                press_key("media_next")
+            elif cmd in ("prev_track", "media_prev", "prev", "previous"):
+                press_key("media_prev")
+            else:
+                raise ValueError(f"不支援的媒體控制指令：{cmd}")
+            return f"media_control({cmd})"
+
         if act == "open_app":
             app_name = str(action_obj.get("app") or action_obj.get("text") or "")
             opened = open_application(app_name)
-            time.sleep(0.7)
+            if not bool(action_obj.get("done_after")):
+                time.sleep(0.8)
             return f"open_app({opened})"
 
         if act == "open_url":
@@ -1322,7 +1389,8 @@ class ComputerControlService:
             safe_query = urllib.parse.quote(urllib.parse.unquote(parsed.query), safe="=&+/:@!$'()*,-._~")
             safe_url = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, safe_path, safe_query, parsed.fragment))
             webbrowser.open(safe_url)
-            time.sleep(1.8)
+            if not bool(action_obj.get("done_after")):
+                time.sleep(1.8)
             return f"open_url({safe_url[:140]})"
 
         if act == "wait":

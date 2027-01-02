@@ -88,6 +88,7 @@
 - `PATCH /api/config`：以局部 JSON 更新設定（安全且會自動驗證欄位並同步 `edition`）
 - `POST /api/config/edition`：一鍵套用標準功能版本方案
 - `GET /api/models/inventory`：查詢已掃描到的 PMX / Live2D / VMD / Whisper / 語音資源
+- `GET /api/billing/balance`：即時查詢目前設定的 LLM（DeepSeek / OpenRouter / 矽基流動）與雲端語音（Fish Audio / 矽基流動 / MiniMax）剩餘額度與幣種
 - `GET /api/characters` / `POST /api/characters`：查詢或新增角色人設卡
 
 ### 4. Android 手機版與純網頁版差異速查
@@ -120,7 +121,7 @@
 ### 2. 核心可修改、导入与自定义功能
 - **多格式角色导入**：支持 `.pmx` / `.vrm` / `.glb` / `.gltf` / Live2D Cubism 2.1–5 与多语言零乱码 `.zip`（UTF-8 / GB18030 / Big5 / Shift-JIS / EUC-KR）；可调节视线追踪鼠标、自动眨眼、微动作、嘴型灵敏度、触摸互动、镜头预设。
 - **3D 舞台与背景**：内置 5 款明确 CC-BY 4.0 授权二次元 3D 舞台＋纯色/透明模式；支持导入自定义 `.glb`/`.gltf`/`.x`/`.pmx` 舞台或图片，并自由调整角度、缩放、位移、环境光/角色光与景深。
-- **AI 大模型与视觉**：支持 Gemini 3.8、DeepSeek V4、OpenAI GPT-6.3、OpenRouter Free 及本地 Ollama / LM Studio；支持 F2 隐身看屏、剪贴板 `Ctrl+V` 与多文件附件（图片与 PDF/Office/代码文档）。
+- **AI 大模型与视觉**：支持 Gemini 3.8、DeepSeek V4、OpenAI GPT-6.3、OpenRouter Free 及本地 Ollama / LM Studio；支持顶部 `$` 一键查询各家 API 剩余额度与币种（`GET /api/billing/balance`）、F2 隐身看屏、剪贴板 `Ctrl+V` 与多文件附件（图片与 PDF/Office/代码文档）。
 - **语音克隆与连续对话**：支持 Fish Audio / 硅基流动 CosyVoice 2 / MiniMax / 远端及本地 GPT-SoVITS；语音输入支持 Google STT 与离线 Faster-Whisper（支持国内镜像下载），输入框右侧三段式圆形按钮可循环切换「关闭 → 单次麦克风 → 免按键连续对话（支持随时打断）」。
 - **界面、主题、语言与快捷键**：支持 Apple 现代玻璃（自动/浅/深）与经典夜紫粉、四语即时切换、自定义 `F1`–`F4`/`F11` 快捷键、全屏游戏省电、自动检查更新，以及「桌面文字版 / 云端极速语音版 / 自建节点语音版 / 完整离线本机版 / 自订版」五种方案自动同步。
 - **实验性 AI 电脑/手机操控（默认关闭）**：需用户同意免责声明后启用；Windows 端支持智慧混合/纯背景 UIA/只指不点引导、等比例控机分辨率、反作弊游戏自动禁控锁（含腾讯 ACE / Vanguard / EAC / HoYoKProtect 等）、高风险二次确认与可选静默后台指令模式；Android 端支持无障碍服务跨 App 操控与常驻红色急停悬浮钮。
@@ -155,7 +156,7 @@ All runtime user data and custom assets stay inside the app directory (never pol
 - **TTS Voice Cloning & STT**: Fish Audio (WS live streaming), SiliconFlow CosyVoice 2, MiniMax, remote/local GPT-SoVITS; Google STT and offline Faster-Whisper (with global/China mirror selector); 3-state circular voice toggle (`Off -> Push-to-Talk -> Hands-Free Full-Duplex VAD with Barge-In`).
 - **UI, Themes, i18n, Hotkeys & Edition Profiles**: Apple Liquid Glass (Auto/Light/Dark) + Classic Purple-Pink; 4 UI languages (zh-Hant, zh-Hans, ja, en); customizable global hotkeys (`F1` click-through lock, `F2` stealth vision, `F3` cursor ghost cutout, `F4` minimal mode, `F11` borderless fullscreen); fullscreen game power-saver; non-forced GitHub Releases update checker; 4 standard edition presets + dynamic **Custom Edition (`自訂版`)** card auto-synced with active TTS/STT settings.
 - **Experimental AI Computer / Android Control (Default OFF)**: Requires explicit disclaimer opt-in; Windows offers Smart Hybrid / Background UIA / Visual Guide Mode, native-aspect screenshot resolution scaling, Anti-Cheat Process Auto-Lock (Vanguard, EAC, BattlEye, Tencent ACE, HoYoKProtect, etc.), high-risk confirmation modal, and optional silent background Shell mode; Android offers AccessibilityService control with a persistent floating red Emergency Stop button.
-- **Local Helper API (`http://127.0.0.1:18765`)**: `GET /api/health`, `GET /api/bootstrap`, `PATCH /api/config`, `POST /api/config/edition`, `GET /api/models/inventory`, `GET/POST /api/characters`.
+- **Local Helper API (`http://127.0.0.1:18765`)**: `GET /api/health`, `GET /api/bootstrap`, `GET /api/billing/balance`, `PATCH /api/config`, `POST /api/config/edition`, `GET /api/models/inventory`, `GET/POST /api/characters`.
 
 ---
 
@@ -183,7 +184,7 @@ All runtime user data and custom assets stay inside the app directory (never pol
 ### 2. カスタマイズ・インポート可能な主要機能
 - **キャラクター表示**：`.zip` のドラッグ＆ドロップ導入（UTF-8 / Shift-JIS / GB18030 / Big5 / EUC-KR 文字化け防止自動判定）、視線・頭部のマウス追従 ON/OFF、自動まばたき、リップシンク感度、頭なで・ボディタッチ反応、カメラプリセット保存。
 - **3D ステージ＆背景**：CC-BY 4.0 明記のアニメ調 3D ステージ 5 種＋単色／透過モード。独自 `.glb`/`.gltf`/`.x`/`.pmx` ステージや画像のインポート、角度・倍率・位置・ステージ／キャラ個別ライティング・背景ぼかし調整に対応。
-- **AI モデル＆マルチモーダル**：Gemini 3.8 / DeepSeek V4 / OpenAI GPT-6.3 / OpenRouter Free / ローカル完全オフライン（Ollama・LM Studio）。`F2` ステルス画面認識、`Ctrl+V` 貼り付け、複数ファイル添付（画像・PDF・Office・コード）対応。
+- **AI モデル＆マルチモーダル**：Gemini 3.8 / DeepSeek V4 / OpenAI GPT-6.3 / OpenRouter Free / ローカル完全オフライン（Ollama・LM Studio）。上部 `$` ボタンでの API 残高照会（`GET /api/billing/balance`）、`F2` ステルス画面認識、`Ctrl+V` 貼り付け、複数ファイル添付（画像・PDF・Office・コード）対応。
 - **音声合成・音声認識**：Fish Audio / SiliconFlow CosyVoice 2 / MiniMax / リモート＆ローカル GPT-SoVITS、Google 音声認識＆オフライン Faster-Whisper、3 段階円形音声ボタン（OFF → マイク入力 → ハンズフリー連続会話＋割り込み発話）。
 - **外観・言語・ショートカット・エディション**：Apple Liquid Glass（自動／ライト／ダーク）＆クラシック紫ピンク、4 言語切替（繁體／简体／日本語／English）、グローバルキー自訂（`F1`–`F4`・`F11`）、ゲーム省電力、GitHub Releases 更新確認、4 種の標準プリセット＋設定に応じて動的タグ表示する **カスタム版（自訂版）** カード。
 - **実験的 AI PC／Android 自動操作（初期値 OFF）**：免責同意後に手動有効化。Windows はハイブリッド／背景 UIA／ガイド表示モード、アスペクト比固定解像度、アンチチート自動ロック、高リスク確認ダイアログ、任意のバックグラウンド Shell 実行に対応。Android はユーザー補助サービス＋赤い緊急停止フローティングボタンを搭載。
