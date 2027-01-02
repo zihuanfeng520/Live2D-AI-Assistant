@@ -300,17 +300,27 @@ class PhoneControlService(private val app: HanserMobileApp) {
                 } else null
 
                 val (sw, sh) = svc.getScreenSize()
+                val shotW = shot?.width?.takeIf { it > 0 } ?: sw
+                val shotH = shot?.height?.takeIf { it > 0 } ?: sh
+                val scaleX = shotW.toFloat() / sw.toFloat()
+                val scaleY = shotH.toFloat() / sh.toFloat()
                 val uiSummary = buildString {
-                    appendLine("目前前景 App：$pkg | 螢幕解析度：${sw}x${sh}")
+                    if (shot != null && (shotW != sw || shotH != sh)) {
+                        appendLine("目前前景 App：$pkg | 附圖座標空間：${shotW}x${shotH}（對應真實螢幕 ${sw}x${sh}，系統會自動等比例精準換算；手動填寫 (x,y) 請直接以附圖左上角 0,0 至右下角 ${shotW},${shotH} 為準！）")
+                    } else {
+                        appendLine("目前前景 App：$pkg | 螢幕解析度：${sw}x${sh}")
+                    }
                     if (elements.isEmpty()) {
-                        appendLine("（未擷取到可互動元件，請直接依截圖像素座標 (x, y) 操作）")
+                        appendLine("（未擷取到可互動元件，請直接依附圖像素座標 (x, y) 操作）")
                     } else {
                         appendLine("可互動元件清單（優先使用 element_id）：")
                         for (el in elements) {
                             if (el.isPassword) {
                                 appendLine("  #${el.id} [PasswordField] [已遮罩密碼欄，嚴禁點擊或輸入]")
                             } else {
-                                appendLine("  #${el.id} [${el.className}] \"${el.label}\" @ (${el.x}, ${el.y})")
+                                val dx = kotlin.math.round(el.x * scaleX).toInt()
+                                val dy = kotlin.math.round(el.y * scaleY).toInt()
+                                appendLine("  #${el.id} [${el.className}] \"${el.label}\" @ ($dx, $dy)")
                             }
                         }
                     }
@@ -376,7 +386,7 @@ class PhoneControlService(private val app: HanserMobileApp) {
                 lastMessage = speak.ifEmpty { "第 $stepCount 步：正在執行 $act..." }
                 broadcastState("running", lastMessage, emotion)
 
-                val desc = executeAction(svc, actionObj, targetEl, sw, sh)
+                val desc = executeAction(svc, actionObj, targetEl, sw, sh, shotW, shotH)
                 historyLines.add("Step $stepCount: $desc")
                 delay(cfg.device_control.action_delay_ms.coerceIn(150, 3000).toLong())
             }
@@ -398,14 +408,21 @@ class PhoneControlService(private val app: HanserMobileApp) {
         obj: JsonObject,
         targetEl: MobileUiElement?,
         sw: Int,
-        sh: Int
+        sh: Int,
+        shotW: Int,
+        shotH: Int
     ): String {
         val act = obj.get("action")?.asString?.trim()?.lowercase().orEmpty()
+        fun mapShotToNative(rawX: Float, rawY: Float): Pair<Float, Float> {
+            val nx = if (shotW > 0 && shotW != sw) rawX * (sw.toFloat() / shotW.toFloat()) else rawX
+            val ny = if (shotH > 0 && shotH != sh) rawY * (sh.toFloat() / shotH.toFloat()) else rawY
+            return nx.coerceIn(1f, (sw - 1).toFloat()) to ny.coerceIn(1f, (sh - 1).toFloat())
+        }
         fun resolveXy(): Pair<Float, Float> {
             if (targetEl != null) return targetEl.x.toFloat() to targetEl.y.toFloat()
-            val x = obj.get("x")?.takeIf { !it.isJsonNull }?.asFloat ?: (sw / 2f)
-            val y = obj.get("y")?.takeIf { !it.isJsonNull }?.asFloat ?: (sh / 2f)
-            return x.coerceIn(1f, (sw - 1).toFloat()) to y.coerceIn(1f, (sh - 1).toFloat())
+            val x = obj.get("x")?.takeIf { !it.isJsonNull }?.asFloat ?: (shotW / 2f)
+            val y = obj.get("y")?.takeIf { !it.isJsonNull }?.asFloat ?: (shotH / 2f)
+            return mapShotToNative(x, y)
         }
         return when (act) {
             "tap", "click" -> {
@@ -425,8 +442,13 @@ class PhoneControlService(private val app: HanserMobileApp) {
             }
             "swipe", "scroll", "drag" -> {
                 val (x1, y1) = resolveXy()
-                val x2 = obj.get("x2")?.takeIf { !it.isJsonNull }?.asFloat ?: x1
-                val y2 = obj.get("y2")?.takeIf { !it.isJsonNull }?.asFloat ?: (y1 - sh * 0.35f).coerceAtLeast(40f)
+                val rawX2 = obj.get("x2")?.takeIf { !it.isJsonNull }?.asFloat
+                val rawY2 = obj.get("y2")?.takeIf { !it.isJsonNull }?.asFloat
+                val (x2, y2) = if (rawX2 != null || rawY2 != null) {
+                    mapShotToNative(rawX2 ?: (x1 * shotW / sw.toFloat()), rawY2 ?: ((y1 - sh * 0.35f).coerceAtLeast(40f) * shotH / sh.toFloat()))
+                } else {
+                    x1 to (y1 - sh * 0.35f).coerceAtLeast(40f)
+                }
                 svc.performSwipe(x1, y1, x2, y2, 340L)
                 "swipe(${x1.toInt()},${y1.toInt()}->${x2.toInt()},${y2.toInt()})"
             }

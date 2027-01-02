@@ -113,7 +113,8 @@ class HanserAccessibilityService : AccessibilityService() {
     fun getScreenSize(): Pair<Int, Int> {
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = wm.currentWindowMetrics.bounds
+            // maximumWindowMetrics always matches the full physical display coordinates used by takeScreenshot() & dispatchGesture()
+            val bounds = wm.maximumWindowMetrics.bounds
             bounds.width().coerceAtLeast(1) to bounds.height().coerceAtLeast(1)
         } else {
             val dm = DisplayMetrics()
@@ -400,9 +401,9 @@ class HanserAccessibilityService : AccessibilityService() {
     }
 
     private fun encodeBitmap(src: Bitmap, maxWidth: Int, jpegQuality: Int): StagedImage {
-        val ratio = if (src.width > maxWidth) maxWidth.toFloat() / src.width else 1f
-        val dstW = (src.width * ratio).toInt().coerceAtLeast(1)
-        val dstH = (src.height * ratio).toInt().coerceAtLeast(1)
+        val ratio = if (maxWidth > 0 && src.width > maxWidth) maxWidth.toFloat() / src.width.toFloat() else 1f
+        val dstW = if (ratio < 1f) maxWidth.coerceAtLeast(1) else src.width.coerceAtLeast(1)
+        val dstH = kotlin.math.round(src.height * ratio).toInt().coerceAtLeast(1)
         val scaled = if (ratio < 1f) Bitmap.createScaledBitmap(src, dstW, dstH, true) else src
         val out = ByteArrayOutputStream()
         scaled.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(30, 95), out)
