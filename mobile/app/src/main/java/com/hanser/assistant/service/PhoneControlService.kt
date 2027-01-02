@@ -213,7 +213,8 @@ class PhoneControlService(private val app: HanserMobileApp) {
                 systemPrompt = CONTROL_SYSTEM_PROMPT,
                 history = emptyList(),
                 userText = prompt,
-                image = shot
+                image = shot,
+                taskMode = "control"
             ).text
         } catch (e: AiServiceError) {
             if (shot != null) {
@@ -222,7 +223,8 @@ class PhoneControlService(private val app: HanserMobileApp) {
                     systemPrompt = CONTROL_SYSTEM_PROMPT,
                     history = emptyList(),
                     userText = "$prompt\n\n（注意：目前模型不支援圖片輸入，請純粹依據上方無障礙元件樹與座標決策）",
-                    image = null
+                    image = null,
+                    taskMode = "control"
                 ).text
             } else {
                 throw e

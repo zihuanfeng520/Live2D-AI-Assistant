@@ -522,7 +522,7 @@ export class SettingsUI {
       <div class="provider-box" style="margin-top:10px;">
         <div class="provider-box-head">
           <div class="icon-heading">
-            ${icon("refresh-cw", 14)}<strong>多家 API 混用與自動備援</strong>
+            ${icon("refresh-cw", 14)}<strong>一般對話：多家 API 混用與自動備援順序</strong>
           </div>
           <span class="pill-badge ${enabled ? "accent" : ""}">${enabled ? "自動備援開啟" : "僅用主服務"}</span>
         </div>
@@ -530,11 +530,94 @@ export class SettingsUI {
           ${this._toggleRow(
             "ai.fallback_enabled",
             enabled,
-            "啟用多家 API 自動備援切換",
+            "啟用一般對話自動備援切換",
             "主服務遇到超時、額度不足、503 或暫不支援看圖時，自動依序切換至已勾選的備援服務"
           )}
         </div>
-        <div class="resource-desc" style="margin-bottom:8px;">目前呼叫順序：<strong>${_esc(chainText)}</strong></div>
+        <div class="resource-desc" style="margin-bottom:8px;">目前一般對話順序：<strong>${_esc(chainText)}</strong></div>
+        <div style="display:flex;flex-direction:column;gap:6px;opacity:${enabled ? "1" : "0.55"};">
+          ${activeList.map((id, i) => renderRow(id, i)).join("")}
+          ${inactiveList.map((id) => renderRow(id, -1)).join("")}
+        </div>
+      </div>
+    `;
+  }
+
+  _renderControlAiFailoverBox(c) {
+    const primary = c.ai.control_provider || "deepseek";
+    const enabled = c.ai.control_fallback_enabled !== false;
+    const metaMap = {
+      deepseek: { short: "DeepSeek", secret: "deepseek_api_key" },
+      gemini: { short: "Google Gemini", secret: "gemini_api_key" },
+      openai: { short: "OpenAI", secret: "openai_api_key" },
+      nvidia: { short: "NVIDIA NIM", secret: "nvidia_api_key" },
+      local_llm: { short: "本機 / 區網離線 LLM", secret: "" },
+      custom: { short: "自訂端點", secret: "custom_api_key" },
+    };
+    const allOrder = ["deepseek", "gemini", "openai", "nvidia", "local_llm", "custom"];
+    const activeList = (
+      Array.isArray(c.ai.control_fallback_providers) ? c.ai.control_fallback_providers : ["gemini", "openai", "nvidia"]
+    ).filter((id) => id !== primary && metaMap[id]);
+    const inactiveList = allOrder.filter((id) => id !== primary && !activeList.includes(id));
+
+    const chainText = [
+      `主：${metaMap[primary]?.short || primary}`,
+      ...activeList.map((id, i) => `備援 ${i + 1}：${metaMap[id]?.short || id}`),
+    ].join(" → ");
+
+    const renderRow = (id, idxInActive) => {
+      const m = metaMap[id];
+      const isSelected = idxInActive >= 0;
+      const badge = m.secret ? this._secBadge(m.secret) : `<span class="pill-badge accent">免金鑰</span>`;
+      return `
+        <div class="resource-row" style="padding:8px 10px;">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;flex:1;min-width:0;">
+            <input type="checkbox" data-ctrl-fallback-toggle="${id}" ${isSelected ? "checked" : ""} />
+            <span class="resource-title" style="margin:0;">${_esc(m.short)}</span>
+            ${badge}
+          </label>
+          ${
+            isSelected
+              ? `<div style="display:flex;gap:4px;">
+                  <button type="button" class="btn-secondary mini-btn" data-ctrl-fallback-move="${id}" data-dir="-1" ${idxInActive === 0 ? "disabled" : ""}>上移</button>
+                  <button type="button" class="btn-secondary mini-btn" data-ctrl-fallback-move="${id}" data-dir="1" ${idxInActive === activeList.length - 1 ? "disabled" : ""}>下移</button>
+                </div>`
+              : ""
+          }
+        </div>
+      `;
+    };
+
+    return `
+      <div class="provider-box" style="margin-top:10px;">
+        <div class="provider-box-head">
+          <div class="icon-heading">
+            ${icon("mouse-pointer-click", 14)}<strong>AI 手機操控 (Phone Use) 獨立指定模型順序</strong>
+          </div>
+          <span class="pill-badge accent">與一般對話分開</span>
+        </div>
+        <div class="form-grid" style="margin-bottom:8px;">
+          <div class="field" style="grid-column: 1 / -1;">
+            <label>Phone Use 首選 AI 服務（預設 DeepSeek，原生支援看圖與精準工具規劃）</label>
+            ${this._customSelect("ai.control_provider", primary, [
+              { value: "deepseek", label: "DeepSeek（預設推薦・看圖穩定）" },
+              { value: "gemini", label: "Google Gemini（免費額度・看圖強）" },
+              { value: "openai", label: "OpenAI（GPT-6 看圖精準）" },
+              { value: "nvidia", label: "NVIDIA NIM（純文字／元件樹佳）" },
+              { value: "local_llm", label: "本機 / 區網離線 LLM" },
+              { value: "custom", label: "自訂 OpenAI 相容端點" },
+            ])}
+          </div>
+        </div>
+        <div class="toggle-list" style="margin-bottom:8px;">
+          ${this._toggleRow(
+            "ai.control_fallback_enabled",
+            enabled,
+            "啟用手機操控自動備援切換",
+            "首選控機模型異常、超時或未填金鑰時，自動依序切換至下列備援服務"
+          )}
+        </div>
+        <div class="resource-desc" style="margin-bottom:8px;">目前控機順序：<strong>${_esc(chainText)}</strong></div>
         <div style="display:flex;flex-direction:column;gap:6px;opacity:${enabled ? "1" : "0.55"};">
           ${activeList.map((id, i) => renderRow(id, i)).join("")}
           ${inactiveList.map((id) => renderRow(id, -1)).join("")}
@@ -567,6 +650,7 @@ export class SettingsUI {
         </div>
         ${this._renderAiProviderBox(c)}
         ${this._renderAiFailoverBox(c)}
+        ${this._renderControlAiFailoverBox(c)}
         <div class="toggle-list">
           ${this._toggleRow(
             "system.streaming_chat",
@@ -712,6 +796,48 @@ export class SettingsUI {
         if (idx >= 0 && nxt >= 0 && nxt < cur.length) {
           [cur[idx], cur[nxt]] = [cur[nxt], cur[idx]];
           this.draftConfig.ai.fallback_providers = cur;
+          this._renderAiTab();
+        }
+      });
+    });
+
+    this.bodyEl.querySelector('[data-bind-bool="ai.control_fallback_enabled"]')?.addEventListener("change", () => {
+      this._renderAiTab();
+    });
+    this.bodyEl.querySelectorAll("[data-ctrl-fallback-toggle]").forEach((chk) => {
+      chk.addEventListener("change", () => {
+        const id = chk.dataset.ctrlFallbackToggle;
+        const primary = this.draftConfig.ai.control_provider || "deepseek";
+        const cur = (
+          Array.isArray(this.draftConfig.ai.control_fallback_providers)
+            ? this.draftConfig.ai.control_fallback_providers
+            : []
+        ).filter((x) => x !== primary);
+        if (chk.checked) {
+          if (!cur.includes(id)) cur.push(id);
+        } else {
+          const idx = cur.indexOf(id);
+          if (idx >= 0) cur.splice(idx, 1);
+        }
+        this.draftConfig.ai.control_fallback_providers = cur;
+        this._renderAiTab();
+      });
+    });
+    this.bodyEl.querySelectorAll("[data-ctrl-fallback-move]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.ctrlFallbackMove;
+        const dir = Number(btn.dataset.dir || 0);
+        const primary = this.draftConfig.ai.control_provider || "deepseek";
+        const cur = (
+          Array.isArray(this.draftConfig.ai.control_fallback_providers)
+            ? this.draftConfig.ai.control_fallback_providers
+            : []
+        ).filter((x) => x !== primary);
+        const idx = cur.indexOf(id);
+        const nxt = idx + dir;
+        if (idx >= 0 && nxt >= 0 && nxt < cur.length) {
+          [cur[idx], cur[nxt]] = [cur[nxt], cur[idx]];
+          this.draftConfig.ai.control_fallback_providers = cur;
           this._renderAiTab();
         }
       });
@@ -2663,7 +2789,7 @@ export class SettingsUI {
           lbl.textContent = opt.textContent.trim();
           opts.forEach((o) => o.classList.toggle("selected", o === opt));
           wrap.classList.remove("open");
-          if (bindPath === "ai.provider" && this.activeTab === "ai") {
+          if ((bindPath === "ai.provider" || bindPath === "ai.control_provider") && this.activeTab === "ai") {
             this._renderAiTab();
           } else if ((bindPath === "tts.mode" || bindPath === "stt.engine") && this.activeTab === "voice") {
             this._renderVoiceTab();

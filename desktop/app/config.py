@@ -36,6 +36,10 @@ class AIConfig(BaseModel):
     custom_base_url: str = "http://127.0.0.1:11434/v1"
     fallback_enabled: bool = False
     fallback_providers: List[str] = Field(default_factory=lambda: ["deepseek"])
+    # Independent AI provider & failover priority for Computer / Phone Control tasks
+    control_provider: Literal["gemini", "nvidia", "deepseek", "openai", "local_llm", "custom"] = "deepseek"
+    control_fallback_enabled: bool = True
+    control_fallback_providers: List[str] = Field(default_factory=lambda: ["gemini", "openai", "nvidia"])
     temperature: float = Field(default=0.85, ge=0.0, le=2.0)
     max_tokens: int = Field(default=512, ge=64, le=4096)
     timeout_seconds: float = Field(default=45.0, ge=5.0, le=180.0)

@@ -205,18 +205,38 @@ class AIService:
             return True
         return bool((self.vault.get(kn) or "").strip())
 
-    def _build_attempt_queue(self, cfg: AppConfig) -> List[Tuple[str, Optional[str]]]:
-        """Builds ordered (provider, optional_model_override) failover attempts."""
+    def _build_attempt_queue(self, cfg: AppConfig, task_mode: str = "chat") -> List[Tuple[str, Optional[str]]]:
+        """Builds ordered (provider, optional_model_override) failover attempts for 'chat' or 'control'."""
         valid_provs = ("gemini", "nvidia", "deepseek", "openai", "local_llm", "custom")
         ordered_provs: List[str] = []
-        primary = (cfg.ai.provider or "gemini").strip().lower()
-        if primary in valid_provs:
-            ordered_provs.append(primary)
-        if getattr(cfg.ai, "fallback_enabled", False):
-            for fp in getattr(cfg.ai, "fallback_providers", None) or []:
-                cand = str(fp or "").strip().lower()
-                if cand in valid_provs and cand not in ordered_provs and self._provider_has_credentials(cand):
-                    ordered_provs.append(cand)
+
+        if task_mode == "control":
+            primary = (getattr(cfg.ai, "control_provider", None) or "deepseek").strip().lower()
+            fb_on = bool(getattr(cfg.ai, "control_fallback_enabled", True))
+            fb_list = getattr(cfg.ai, "control_fallback_providers", None) or []
+            if primary in valid_provs and self._provider_has_credentials(primary):
+                ordered_provs.append(primary)
+            if fb_on:
+                for fp in fb_list:
+                    cand = str(fp or "").strip().lower()
+                    if cand in valid_provs and cand not in ordered_provs and self._provider_has_credentials(cand):
+                        ordered_provs.append(cand)
+            # Safety net: if user hasn't configured control_provider key yet, fall back to active chat provider
+            chat_primary = (cfg.ai.provider or "gemini").strip().lower()
+            if not ordered_provs:
+                if chat_primary in valid_provs and self._provider_has_credentials(chat_primary):
+                    ordered_provs.append(chat_primary)
+                elif primary in valid_provs:
+                    ordered_provs.append(primary)
+        else:
+            primary = (cfg.ai.provider or "gemini").strip().lower()
+            if primary in valid_provs:
+                ordered_provs.append(primary)
+            if getattr(cfg.ai, "fallback_enabled", False):
+                for fp in getattr(cfg.ai, "fallback_providers", None) or []:
+                    cand = str(fp or "").strip().lower()
+                    if cand in valid_provs and cand not in ordered_provs and self._provider_has_credentials(cand):
+                        ordered_provs.append(cand)
 
         queue: List[Tuple[str, Optional[str]]] = []
         for prov in ordered_provs:
@@ -232,7 +252,7 @@ class AIService:
                     queue.append(("nvidia", nm))
             else:
                 queue.append((prov, None))
-        return queue or [(primary, None)]
+        return queue or [(cfg.ai.provider or "gemini", None)]
 
     async def chat(
         self,
@@ -244,9 +264,10 @@ class AIService:
         recent_images: Optional[List[Tuple[str, ScreenshotPayload]]] = None,
         extra_images: Optional[List[ScreenshotPayload]] = None,
         extra_pdfs: Optional[List[Tuple[str, str]]] = None,
+        task_mode: str = "chat",
     ) -> AIReply:
         has_media = bool(screenshot is not None or (extra_images and len(extra_images) > 0) or (extra_pdfs and len(extra_pdfs) > 0))
-        queue = self._build_attempt_queue(cfg)
+        queue = self._build_attempt_queue(cfg, task_mode=task_mode)
         errors: List[str] = []
         used_provider = cfg.ai.provider
         used_model = ""
@@ -442,6 +463,7 @@ class AIService:
         screenshot: Optional[ScreenshotPayload],
         recent_images: Optional[List[Tuple[str, ScreenshotPayload]]],
         extra_images: Optional[List[ScreenshotPayload]] = None,
+        omit_detail: bool = False,
     ):
         hist_imgs = list(recent_images or [])
         cur_imgs: List[ScreenshotPayload] = []
@@ -450,48 +472,30 @@ class AIService:
         if extra_images:
             cur_imgs.extend(extra_images)
 
+        def _img_obj(img: ScreenshotPayload, detail_mode: str = "auto") -> dict:
+            iu: dict = {"url": f"data:image/jpeg;base64,{img.base64_str}"}
+            if not omit_detail:
+                iu["detail"] = detail_mode
+            return {"type": "image_url", "image_url": iu}
+
         if not hist_imgs and not cur_imgs:
             return user_text
         if not hist_imgs:
             blocks: List[dict] = [{"type": "text", "text": user_text}]
             for img in cur_imgs:
                 detail_mode = "high" if img.width >= 1600 else "auto"
-                blocks.append(
-                    {
-                        "type": "image_url",
-                        "image_url": {
-                            "url": f"data:image/jpeg;base64,{img.base64_str}",
-                            "detail": detail_mode,
-                        },
-                    }
-                )
+                blocks.append(_img_obj(img, detail_mode))
             return blocks
         blocks = []
         for idx, (label, img) in enumerate(hist_imgs, start=1):
             blocks.append({"type": "text", "text": f"[稍早看過的歷史畫面 {idx}（{label}）]"})
-            blocks.append(
-                {
-                    "type": "image_url",
-                    "image_url": {
-                        "url": f"data:image/jpeg;base64,{img.base64_str}",
-                        "detail": "auto",
-                    },
-                }
-            )
+            blocks.append(_img_obj(img, "auto"))
         if cur_imgs:
             blocks.append(
                 {"type": "text", "text": "[以下為本次最新附帶的畫面／圖片，請結合前述歷史畫面對比或回應使用者]"}
             )
             for img in cur_imgs:
-                blocks.append(
-                    {
-                        "type": "image_url",
-                        "image_url": {
-                            "url": f"data:image/jpeg;base64,{img.base64_str}",
-                            "detail": "auto",
-                        },
-                    }
-                )
+                blocks.append(_img_obj(img, "auto"))
             blocks.append({"type": "text", "text": user_text})
         else:
             blocks.append(
@@ -829,7 +833,9 @@ class AIService:
         messages.append(
             {
                 "role": "user",
-                "content": self._build_openai_user_content(user_text, screenshot, recent_images, extra_images),
+                "content": self._build_openai_user_content(
+                    user_text, screenshot, recent_images, extra_images, omit_detail=(provider == "nvidia")
+                ),
             }
         )
 
@@ -1091,7 +1097,9 @@ class AIService:
         messages.append(
             {
                 "role": "user",
-                "content": self._build_openai_user_content(user_text, screenshot, recent_images, extra_images),
+                "content": self._build_openai_user_content(
+                    user_text, screenshot, recent_images, extra_images, omit_detail=(provider == "nvidia")
+                ),
             }
         )
 

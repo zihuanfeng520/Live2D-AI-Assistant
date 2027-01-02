@@ -695,6 +695,7 @@ class ComputerControlService:
                 history=[],
                 user_text=user_prompt,
                 screenshot=screenshot,
+                task_mode="control",
             )
             return reply.text
         except AIServiceError as exc:
@@ -706,6 +707,7 @@ class ComputerControlService:
                     history=[],
                     user_text=user_prompt + "\n\n（注意：目前模型不支援圖片輸入，請純粹依據上方 UIA 元件樹與座標決策）",
                     screenshot=None,
+                    task_mode="control",
                 )
                 return reply.text
             raise

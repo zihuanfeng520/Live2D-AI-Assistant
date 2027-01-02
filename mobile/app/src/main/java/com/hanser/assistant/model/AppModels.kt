@@ -28,6 +28,9 @@ data class AIConfig(
     var custom_base_url: String = "http://127.0.0.1:11434/v1",
     var fallback_enabled: Boolean = false,
     var fallback_providers: MutableList<String> = mutableListOf("deepseek"),
+    var control_provider: String = "deepseek",
+    var control_fallback_enabled: Boolean = true,
+    var control_fallback_providers: MutableList<String> = mutableListOf("gemini", "openai", "nvidia"),
     var temperature: Double = 0.85,
     var max_tokens: Int = 512,
     var timeout_seconds: Double = 45.0

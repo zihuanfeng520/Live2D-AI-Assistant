@@ -119,8 +119,9 @@ class AiService(private val vault: SecretVault) {
         history: List<ChatMessage>,
         userText: String,
         image: StagedImage? = null,
-        recentImages: List<Pair<String, StagedImage>> = emptyList()
-    ): AiReply = chat(cfg, systemPrompt, history, userText, listOfNotNull(image), recentImages)
+        recentImages: List<Pair<String, StagedImage>> = emptyList(),
+        taskMode: String = "chat"
+    ): AiReply = chat(cfg, systemPrompt, history, userText, listOfNotNull(image), recentImages, taskMode)
 
     suspend fun chat(
         cfg: AppConfig,
@@ -128,10 +129,11 @@ class AiService(private val vault: SecretVault) {
         history: List<ChatMessage>,
         userText: String,
         images: List<StagedImage>,
-        recentImages: List<Pair<String, StagedImage>> = emptyList()
+        recentImages: List<Pair<String, StagedImage>> = emptyList(),
+        taskMode: String = "chat"
     ): AiReply = withContext(Dispatchers.IO) {
         val sb = StringBuilder()
-        chatStream(cfg, systemPrompt, history, userText, images, recentImages).collect { sb.append(it) }
+        chatStream(cfg, systemPrompt, history, userText, images, recentImages, taskMode).collect { sb.append(it) }
         val parsed = parseAiResponse(sb.toString())
         val finalText = parsed.text.ifBlank { "嗯？我剛剛好像走神了一下下，可以再說一次嗎？" }
         AiReply(
@@ -139,7 +141,7 @@ class AiService(private val vault: SecretVault) {
             emotion = parsed.emotion,
             rememberedFacts = parsed.rememberedFacts,
             danceId = parsed.danceId,
-            provider = cfg.ai.provider,
+            provider = if (taskMode == "control") cfg.ai.control_provider else cfg.ai.provider,
             model = cfg.activeProviderSummary()["model"].orEmpty()
         )
     }
@@ -150,8 +152,9 @@ class AiService(private val vault: SecretVault) {
         history: List<ChatMessage>,
         userText: String,
         image: StagedImage? = null,
-        recentImages: List<Pair<String, StagedImage>> = emptyList()
-    ): Flow<String> = chatStream(cfg, systemPrompt, history, userText, listOfNotNull(image), recentImages)
+        recentImages: List<Pair<String, StagedImage>> = emptyList(),
+        taskMode: String = "chat"
+    ): Flow<String> = chatStream(cfg, systemPrompt, history, userText, listOfNotNull(image), recentImages, taskMode)
 
     private fun isVisionUnsupportedError(errMsg: String): Boolean {
         val low = errMsg.lowercase()
@@ -174,17 +177,36 @@ class AiService(private val vault: SecretVault) {
         }
     }
 
-    private fun buildAttemptQueue(cfg: AppConfig): List<Pair<String, String?>> {
+    private fun buildAttemptQueue(cfg: AppConfig, taskMode: String = "chat"): List<Pair<String, String?>> {
         val validProvs = setOf("gemini", "nvidia", "deepseek", "openai", "local_llm", "custom")
         val orderedProvs = mutableListOf<String>()
-        val primary = cfg.ai.provider.trim().lowercase().ifBlank { "gemini" }
-        if (primary in validProvs) orderedProvs.add(primary)
-        if (cfg.ai.fallback_enabled) {
-            val fallbacks = cfg.ai.fallback_providers ?: emptyList()
-            for (fp in fallbacks) {
-                val cand = fp.trim().lowercase()
-                if (cand in validProvs && cand !in orderedProvs && providerHasCredentials(cand)) {
-                    orderedProvs.add(cand)
+        if (taskMode == "control") {
+            val primary = (cfg.ai.control_provider ?: "deepseek").trim().lowercase().ifBlank { "deepseek" }
+            if (primary in validProvs && providerHasCredentials(primary)) orderedProvs.add(primary)
+            if (cfg.ai.control_fallback_enabled) {
+                val fallbacks = cfg.ai.control_fallback_providers ?: emptyList()
+                for (fp in fallbacks) {
+                    val cand = fp.trim().lowercase()
+                    if (cand in validProvs && cand !in orderedProvs && providerHasCredentials(cand)) {
+                        orderedProvs.add(cand)
+                    }
+                }
+            }
+            val chatPrimary = cfg.ai.provider.trim().lowercase().ifBlank { "gemini" }
+            if (orderedProvs.isEmpty()) {
+                if (chatPrimary in validProvs && providerHasCredentials(chatPrimary)) orderedProvs.add(chatPrimary)
+                else if (primary in validProvs) orderedProvs.add(primary)
+            }
+        } else {
+            val primary = cfg.ai.provider.trim().lowercase().ifBlank { "gemini" }
+            if (primary in validProvs) orderedProvs.add(primary)
+            if (cfg.ai.fallback_enabled) {
+                val fallbacks = cfg.ai.fallback_providers ?: emptyList()
+                for (fp in fallbacks) {
+                    val cand = fp.trim().lowercase()
+                    if (cand in validProvs && cand !in orderedProvs && providerHasCredentials(cand)) {
+                        orderedProvs.add(cand)
+                    }
                 }
             }
         }
@@ -204,7 +226,7 @@ class AiService(private val vault: SecretVault) {
                 queue.add(prov to null)
             }
         }
-        return if (queue.isNotEmpty()) queue else listOf(primary to null)
+        return if (queue.isNotEmpty()) queue else listOf(cfg.ai.provider.ifBlank { "gemini" } to null)
     }
 
     fun chatStream(
@@ -213,9 +235,10 @@ class AiService(private val vault: SecretVault) {
         history: List<ChatMessage>,
         userText: String,
         images: List<StagedImage>,
-        recentImages: List<Pair<String, StagedImage>> = emptyList()
+        recentImages: List<Pair<String, StagedImage>> = emptyList(),
+        taskMode: String = "chat"
     ): Flow<String> = flow {
-        val queue = buildAttemptQueue(cfg)
+        val queue = buildAttemptQueue(cfg, taskMode)
         val errors = mutableListOf<String>()
         var visionUnsupportedOnly = true
 
