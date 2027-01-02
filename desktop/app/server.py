@@ -1686,6 +1686,32 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
                 raise HTTPException(status_code=502, detail=f"無法從 Live2D 官方伺服器取得 Cubism Core：{exc}")
         return FileResponse(str(cache_file), media_type="application/javascript; charset=utf-8")
 
+    @app.get("/api/live2d/core2.js")
+    async def serve_live2d_core2():
+        cache_dir = get_data_dir() / "cache"
+        cache_file = cache_dir / "live2d.min.js"
+        if not cache_file.is_file() or cache_file.stat().st_size < 40000:
+            last_err = None
+            for url in (
+                "https://cdn.jsdelivr.net/gh/dylanNew/live2d/webgl/Live2D/lib/live2d.min.js",
+                "https://fastly.jsdelivr.net/gh/dylanNew/live2d/webgl/Live2D/lib/live2d.min.js",
+            ):
+                try:
+                    async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+                        resp = await client.get(url)
+                        resp.raise_for_status()
+                        cache_dir.mkdir(parents=True, exist_ok=True)
+                        tmp = cache_file.with_suffix(".js.tmp")
+                        tmp.write_bytes(resp.content)
+                        tmp.replace(cache_file)
+                        last_err = None
+                        break
+                except Exception as exc:
+                    last_err = exc
+            if last_err is not None:
+                raise HTTPException(status_code=502, detail=f"無法取得 Live2D Cubism 2.1 Core：{last_err}")
+        return FileResponse(str(cache_file), media_type="application/javascript; charset=utf-8")
+
     # -----------------------------------------------------------------------
     # Strict Allowlisted Asset Serving (pmx / live2d / action / idle_voices / voice)
     # -----------------------------------------------------------------------
@@ -1696,8 +1722,10 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
         if target is None:
             raise HTTPException(status_code=404, detail="找不到指定的角色素材或存取被拒絕。")
         mime, _ = mimetypes.guess_type(str(target))
-        if target.suffix.lower() in (".pmx", ".vmd", ".vrm", ".glb", ".bin", ".moc3"):
+        if target.suffix.lower() in (".pmx", ".vmd", ".vrm", ".glb", ".bin", ".moc3", ".moc"):
             mime = "application/octet-stream"
+        elif target.suffix.lower() == ".mtn":
+            mime = "text/plain; charset=utf-8"
         elif target.suffix.lower() == ".gltf":
             mime = "model/gltf+json"
         elif target.suffix.lower() == ".json":

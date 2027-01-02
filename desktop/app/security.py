@@ -225,7 +225,7 @@ class SecretVault:
 ALLOWED_ASSET_ROOTS = ("pmx", "live2d", "action", "idle_voices", "voice", "dance", "characters", "scenes")
 ALLOWED_ASSET_EXTENSIONS = {
     ".pmx", ".vrm", ".glb", ".gltf", ".bin", ".webp",
-    ".moc3", ".json",
+    ".moc3", ".moc", ".mtn", ".json",
     ".vmd", ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".spa", ".sph",
     ".wav", ".mp3", ".ogg", ".m4a", ".flac",
 }

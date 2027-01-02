@@ -728,6 +728,7 @@ function applyStageConfig() {
   stage.autoBlink = Boolean(c.autoBlink);
   stage.lookAtCursor = Boolean(c.lookAtCursor);
   stage.microMotionEnabled = Boolean(c.microMotion);
+  stage.live2d?.setSoundMuted(c.voiceMode === "mute");
 }
 
 function bindEvents() {

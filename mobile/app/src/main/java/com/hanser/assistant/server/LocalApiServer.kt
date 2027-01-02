@@ -1319,6 +1319,47 @@ class LocalApiServer(
                     call.respondBytes(cacheFile.readBytes(), ContentType.Application.JavaScript)
                 }
 
+                get("/api/live2d/core2.js") {
+                    val cacheDir = java.io.File(appContext.filesDir, "live2d_cache").apply { mkdirs() }
+                    val cacheFile = java.io.File(cacheDir, "live2d.min.js")
+                    if (!cacheFile.isFile || cacheFile.length() < 40_000L) {
+                        var lastErr: String? = null
+                        val client = okhttp3.OkHttpClient.Builder()
+                            .connectTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
+                            .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+                            .followRedirects(true)
+                            .build()
+                        for (u in listOf(
+                            "https://cdn.jsdelivr.net/gh/dylanNew/live2d/webgl/Live2D/lib/live2d.min.js",
+                            "https://fastly.jsdelivr.net/gh/dylanNew/live2d/webgl/Live2D/lib/live2d.min.js"
+                        )) {
+                            try {
+                                val req = okhttp3.Request.Builder().url(u).get().build()
+                                client.newCall(req).execute().use { resp ->
+                                    if (!resp.isSuccessful) {
+                                        lastErr = "HTTP ${resp.code}"
+                                        return@use
+                                    }
+                                    val data = resp.body?.bytes() ?: ByteArray(0)
+                                    val tmp = java.io.File(cacheDir, "live2d.min.js.tmp")
+                                    tmp.writeBytes(data)
+                                    if (cacheFile.exists()) cacheFile.delete()
+                                    tmp.renameTo(cacheFile)
+                                    lastErr = null
+                                }
+                                if (lastErr == null) break
+                            } catch (e: Exception) {
+                                lastErr = e.message
+                            }
+                        }
+                        if (lastErr != null) {
+                            call.respondJson(mapOf("detail" to "無法載入 Live2D Cubism 2.1 Core：$lastErr"), HttpStatusCode.BadGateway)
+                            return@get
+                        }
+                    }
+                    call.respondBytes(cacheFile.readBytes(), ContentType.Application.JavaScript)
+                }
+
                 // -----------------------------------------------------------
                 // Asset Serving (/assets/{category}/{rel...}) & Frontend Static Files
                 // -----------------------------------------------------------

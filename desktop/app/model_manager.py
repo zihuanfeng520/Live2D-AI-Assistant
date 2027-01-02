@@ -124,8 +124,25 @@ def _encode_asset_url(category: str, rel_posix: str) -> str:
 
 
 def _find_live2d_model3(folder: Path) -> Optional[Path]:
+    # 1. Cubism 3/4/5 (*.model3.json)
     cands = sorted(folder.rglob("*.model3.json"), key=lambda p: (len(p.parts), p.name.lower()))
-    return cands[0] if cands else None
+    if cands:
+        return cands[0]
+    # 2. Legacy Cubism 2.1 (*.model.json or model.json referencing a .moc file)
+    if any(folder.rglob("*.moc")):
+        import json as _json
+        json_cands = sorted(
+            [p for p in folder.rglob("*.json") if p.name.lower() == "model.json" or p.name.lower().endswith(".model.json")],
+            key=lambda p: (len(p.parts), p.name.lower()),
+        )
+        for p in json_cands:
+            try:
+                obj = _json.loads(p.read_text(encoding="utf-8", errors="ignore"))
+                if isinstance(obj, dict) and str(obj.get("model", "")).lower().endswith(".moc"):
+                    return p
+            except Exception:
+                continue
+    return None
 
 
 class ModelManager:

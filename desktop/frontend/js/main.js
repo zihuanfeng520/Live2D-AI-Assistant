@@ -243,6 +243,7 @@ class HanserApp {
     }
 
     this.audio.setVolume(cfg.tts.muted ? 0 : cfg.tts.volume);
+    if (this.stage?.live2d) this.stage.live2d.setSoundMuted(Boolean(cfg.tts.muted));
     if (cfg.tts.muted && this.audio.isPlaying) {
       this.audio.stopAll();
     }

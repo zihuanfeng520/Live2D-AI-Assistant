@@ -136,6 +136,7 @@ export class WebMMDStage {
     this.scene.add(this.starter.root);
     this.live2d = new Live2DStageController(document.getElementById("live2d-canvas"), {
       coreUrl: "https://cubism.live2d.com/sdk-web/cubismcore/live2dcubismcore.min.js",
+      core2Url: "https://cdn.jsdelivr.net/gh/dylanNew/live2d/webgl/Live2D/lib/live2d.min.js",
       motionsBaseUrl: "./live2d_motions",
     });
     this.vrmGlb = new VrmGlbStageExtension(this.scene, {
@@ -492,7 +493,13 @@ export class WebMMDStage {
       }
     }
 
-    const live2dEntries = entries.filter((e) => e.name.toLowerCase().endsWith(".model3.json"));
+    const hasMoc2 = entries.some((e) => e.name.toLowerCase().endsWith(".moc"));
+    const live2dEntries = entries.filter((e) => {
+      const l = e.name.toLowerCase();
+      if (l.endsWith(".model3.json")) return true;
+      if (hasMoc2 && (l === "model.json" || l.endsWith(".model.json"))) return true;
+      return false;
+    });
     const pmxEntries = entries.filter((e) => {
       const l = e.name.toLowerCase();
       return l.endsWith(".pmx") || l.endsWith(".pmd");
@@ -539,7 +546,7 @@ export class WebMMDStage {
       this.live2d.lipSyncGain = this.lipSyncGain;
       await this.live2d.loadModelFromUrl(fileMap.get(mainKey), { virtualResolver });
       this.mode = "live2d";
-      const cleanName = mainL2d.name.replace(/\.model3\.json$/i, "");
+      const cleanName = mainL2d.name.replace(/\.model3?\.json$/i, "").replace(/^model$/i, "Live2D");
       this.activeModelName = `${cleanName} (Live2D)`;
       return {
         type: "model",

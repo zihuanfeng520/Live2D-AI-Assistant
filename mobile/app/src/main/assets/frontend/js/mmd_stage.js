@@ -670,8 +670,12 @@ export class MMDStage {
 
     const cleanUrlPath = String(pmxUrl).split("?")[0].toLowerCase();
 
-    // Live2D Cubism 3 / 4 / 5 Character support (.model3.json)
-    if (cleanUrlPath.endsWith(".model3.json")) {
+    // Live2D Cubism 2.1 / 3 / 4 / 5 Character support (.model3.json / .model.json / model.json)
+    if (
+      cleanUrlPath.endsWith(".model3.json") ||
+      cleanUrlPath.endsWith(".model.json") ||
+      cleanUrlPath.endsWith("/model.json")
+    ) {
       this.vrmGlb.disposeCharacter();
       this.isVrmGlbMode = false;
       if (this.mesh) {

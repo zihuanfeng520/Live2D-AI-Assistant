@@ -1,22 +1,39 @@
 /**
- * Native WebGL Live2D Cubism 3 / 4 / 5 Renderer & Animation Engine.
- * Powered at runtime by Live2D Cubism Core for Web (v5.1+, backwards-compatible with Cubism 3/4/5).
+ * Native WebGL Live2D Cubism 2.1 / 3 / 4 / 5 Renderer & Animation Engine.
+ * - Cubism 3/4/5: Powered at runtime by Live2D Cubism Core 5.1+ (`live2dcubismcore.min.js`)
+ * - Cubism 2.1:   Powered at runtime by Live2D Cubism 2.1 SDK (`live2d.min.js`, loaded on demand)
  *
- * Features:
+ * Complete Feature Set:
  *  - Pixel-accurate alpha clipping masks & inverted masks (offscreen Mask FBO)
  *  - Premultiplied alpha, Normal / Additive / Multiplicative blend modes, Multiply & Screen colors
- *  - Full Cubism Physics 3 (physics3.json) 2D pendulum solver
- *  - Full Cubism Motion 3 (motion3.json) Bezier/Linear/Stepped evaluator with smooth crossfading
- *  - Full Cubism Expression 3 (exp3.json) Overwrite / Add / Multiply blending
- *  - Universal CC0-1.0 motion pack (5 idle variations + 21 AI emotions) + model-native motions/expressions
+ *  - Cubism Physics 3 (physics3.json) & Cubism 2.1 Physics (physics.json / PhysicsHair)
+ *  - Cubism Pose 3 (pose3.json) & Cubism 2.1 Pose (pose.json) mutually-exclusive part-group fading
+ *  - Cubism Motion 3 (motion3.json) & Cubism 2.1 Motion (.mtn) + 26 CC0-1.0 universal motions
+ *  - Motion embedded Sound playback (auto-routed to AnalyserNode for live Lip Sync!)
+ *  - UserData support (userdata3.json ArtMesh tags + motion3.json UserData timeline events)
+ *  - Exact HitAreas mesh polygon hit-testing (point-in-triangle + AABB) with Tap<Area> reactions
+ *  - Cubism Expression 3 (exp3.json) & Cubism 2.1 Expression (exp.json) smooth blending
  *  - Mouse eye & head tracking (live-toggleable via Settings `look_at_cursor`)
- *  - Real-time TTS audio lip sync (`LipSync` group + ParamMouthOpenY + vowel shaping)
+ *  - Real-time TTS audio lip sync (`LipSync` group + ParamMouthOpenY / PARAM_MOUTH_OPEN_Y)
  *  - Natural auto-blink, breathing, F3 circular feathered ghost cutout, pan/zoom & camera presets
  */
 
 const OFFICIAL_CUBISM_CORE_URL = "https://cubism.live2d.com/sdk-web/cubismcore/live2dcubismcore.min.js";
+const OFFICIAL_CUBISM2_CORE_URL = "https://cdn.jsdelivr.net/gh/dylanNew/live2d/webgl/Live2D/lib/live2d.min.js";
 
 let _cubismCorePromise = null;
+let _cubism2CorePromise = null;
+
+function _injectScript(src) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = src;
+    s.async = true;
+    s.onload = () => resolve();
+    s.onerror = () => reject(new Error(`無法載入腳本：${src}`));
+    document.head.appendChild(s);
+  });
+}
 
 export function ensureCubismCore(preferredUrl = "/api/live2d/core.js") {
   if (typeof window !== "undefined" && window.Live2DCubismCore) {
@@ -24,24 +41,15 @@ export function ensureCubismCore(preferredUrl = "/api/live2d/core.js") {
   }
   if (_cubismCorePromise) return _cubismCorePromise;
 
-  const loadScript = (src) =>
-    new Promise((resolve, reject) => {
-      const s = document.createElement("script");
-      s.src = src;
-      s.async = true;
-      s.onload = () => resolve();
-      s.onerror = () => reject(new Error(`無法載入 Live2D Core：${src}`));
-      document.head.appendChild(s);
-    });
-
   _cubismCorePromise = (async () => {
-    const urls = preferredUrl && preferredUrl !== OFFICIAL_CUBISM_CORE_URL
-      ? [preferredUrl, OFFICIAL_CUBISM_CORE_URL]
-      : [OFFICIAL_CUBISM_CORE_URL];
+    const urls =
+      preferredUrl && preferredUrl !== OFFICIAL_CUBISM_CORE_URL
+        ? [preferredUrl, OFFICIAL_CUBISM_CORE_URL]
+        : [OFFICIAL_CUBISM_CORE_URL];
     let lastErr = null;
     for (const u of urls) {
       try {
-        await loadScript(u);
+        await _injectScript(u);
         if (window.Live2DCubismCore) {
           return await _waitCoreReady(window.Live2DCubismCore);
         }
@@ -50,10 +58,40 @@ export function ensureCubismCore(preferredUrl = "/api/live2d/core.js") {
       }
     }
     _cubismCorePromise = null;
-    throw lastErr || new Error("Live2D Cubism Core 載入失敗，請確認網路連線或本機快取。");
+    throw lastErr || new Error("Live2D Cubism 5 Core 載入失敗，請確認網路連線或本機快取。");
   })();
 
   return _cubismCorePromise;
+}
+
+export function ensureCubism2Core(preferredUrl = "/api/live2d/core2.js") {
+  if (typeof window !== "undefined" && window.Live2D && window.Live2DModelWebGL) {
+    return Promise.resolve(window.Live2D);
+  }
+  if (_cubism2CorePromise) return _cubism2CorePromise;
+
+  _cubism2CorePromise = (async () => {
+    const urls =
+      preferredUrl && preferredUrl !== OFFICIAL_CUBISM2_CORE_URL
+        ? [preferredUrl, OFFICIAL_CUBISM2_CORE_URL]
+        : [OFFICIAL_CUBISM2_CORE_URL];
+    let lastErr = null;
+    for (const u of urls) {
+      try {
+        await _injectScript(u);
+        if (window.Live2D && window.Live2DModelWebGL) {
+          window.Live2D.init();
+          return window.Live2D;
+        }
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    _cubism2CorePromise = null;
+    throw lastErr || new Error("Live2D Cubism 2.1 Core 載入失敗，請確認網路連線或本機快取。");
+  })();
+
+  return _cubism2CorePromise;
 }
 
 function _waitCoreReady(core) {
@@ -77,7 +115,7 @@ function _waitCoreReady(core) {
   });
 }
 
-// Parameter ID aliases (Cubism 3/4/5 <-> Legacy Cubism 2 names)
+// Parameter ID aliases (Cubism 3/4/5 <-> Cubism 2.1 standard names)
 const PARAM_ALIASES = {
   ParamAngleX: ["PARAM_ANGLE_X"],
   ParamAngleY: ["PARAM_ANGLE_Y"],
@@ -99,16 +137,23 @@ const PARAM_ALIASES = {
   ParamBodyAngleY: ["PARAM_BODY_ANGLE_Y"],
   ParamBodyAngleZ: ["PARAM_BODY_ANGLE_Z"],
   ParamBreath: ["PARAM_BREATH"],
+  ParamArmLSwing: ["PARAM_ARM_L"],
+  ParamArmRSwing: ["PARAM_ARM_R"],
 };
+
+const STD_TO_CUBISM2 = {};
+for (const [stdId, aliases] of Object.entries(PARAM_ALIASES)) {
+  STD_TO_CUBISM2[stdId] = aliases[0];
+}
 
 // Map AI emotion tags to model-native expression keywords (Chinese / Japanese / English)
 const EMOTION_EXPR_KEYWORDS = {
-  happy: ["smile", "happy", "微笑", "开心", "開心", "笑", "喜"],
+  happy: ["smile", "happy", "微笑", "开心", "開心", "笑", "喜", "f05", "f01"],
   excited: ["smile", "happy", "微笑", "开心", "開心", "元气"],
-  shy: ["shy", "blush", "害羞", "脸红", "臉紅", "照れ"],
-  sad: ["sad", "gloom", "cry", "悲伤", "悲傷", "难过", "難過", "阴沉", "陰沉", "哭"],
-  impatient: ["angry", "mad", "生气", "生氣", "怒", "不耐烦"],
-  surprised: ["surprised", "shock", "惊讶", "驚訝", "惊", "びっくり"],
+  shy: ["shy", "blush", "害羞", "脸红", "臉紅", "照れ", "f04"],
+  sad: ["sad", "gloom", "cry", "悲伤", "悲傷", "难过", "難過", "阴沉", "陰沉", "哭", "f03"],
+  impatient: ["angry", "mad", "生气", "生氣", "怒", "不耐烦", "f02"],
+  surprised: ["surprised", "shock", "惊讶", "驚訝", "惊", "びっくり", "f06"],
   sleepy: ["sleepy", "tired", "困倦", "犯困", "犯睏", "眠"],
   confident: ["smile", "smug", "微笑", "自信"],
   proud: ["smile", "微笑"],
@@ -120,6 +165,176 @@ const EMOTION_EXPR_KEYWORDS = {
   hand_raise: ["smile", "微笑"],
   present: ["smile", "微笑"],
 };
+
+// ---------------------------------------------------------------------------
+// 2D Point-in-Triangle Mesh Hit Testing (exact ArtMesh HitArea check)
+// ---------------------------------------------------------------------------
+function _pointInTri(px, py, ax, ay, bx, by, cx, cy) {
+  const v0x = cx - ax, v0y = cy - ay;
+  const v1x = bx - ax, v1y = by - ay;
+  const v2x = px - ax, v2y = py - ay;
+  const dot00 = v0x * v0x + v0y * v0y;
+  const dot01 = v0x * v1x + v0y * v1y;
+  const dot02 = v0x * v2x + v0y * v2y;
+  const dot11 = v1x * v1x + v1y * v1y;
+  const dot12 = v1x * v2x + v1y * v2y;
+  const denom = dot00 * dot11 - dot01 * dot01;
+  if (Math.abs(denom) < 1e-10) return false;
+  const inv = 1.0 / denom;
+  const u = (dot11 * dot02 - dot01 * dot12) * inv;
+  const v = (dot00 * dot12 - dot01 * dot02) * inv;
+  return u >= 0 && v >= 0 && u + v <= 1;
+}
+
+function hitTestMesh2D(px, py, verts, indices = null) {
+  if (!verts || verts.length < 6) return false;
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (let i = 0; i < verts.length; i += 2) {
+    const x = verts[i], y = verts[i + 1];
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  if (px < minX || px > maxX || py < minY || py > maxY) return false;
+  if (!indices || indices.length < 3) return true; // AABB fallback
+  for (let i = 0; i + 2 < indices.length; i += 3) {
+    const ia = indices[i] * 2;
+    const ib = indices[i + 1] * 2;
+    const ic = indices[i + 2] * 2;
+    if (
+      ia + 1 < verts.length &&
+      ib + 1 < verts.length &&
+      ic + 1 < verts.length &&
+      _pointInTri(px, py, verts[ia], verts[ia + 1], verts[ib], verts[ib + 1], verts[ic], verts[ic + 1])
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function classifyHitAreaZone(areaName) {
+  const low = String(areaName || "").toLowerCase();
+  if (/(head|face|hair|ear|eye|brow|cheek|頭|头|顔|臉|脸|髪|发)/.test(low)) return "head";
+  return "body";
+}
+
+// ---------------------------------------------------------------------------
+// Cubism Pose Controller (Supports BOTH Cubism 3/4/5 pose3.json AND Cubism 2.1 pose.json)
+// ---------------------------------------------------------------------------
+class CubismPoseController {
+  constructor(json, isCubism2 = false) {
+    this.groups = [];
+    this.fadeInTime = 0.5;
+    this._initialized = false;
+    if (!json) return;
+
+    if (!isCubism2) {
+      // Cubism 3/4/5 pose3.json
+      const fi = Number(json.FadeInTime);
+      this.fadeInTime = Number.isFinite(fi) && fi > 0 ? fi : 0.5;
+      for (const grp of json.Groups || []) {
+        if (!Array.isArray(grp) || !grp.length) continue;
+        const items = grp
+          .filter((it) => it && it.Id)
+          .map((it) => ({
+            id: String(it.Id),
+            links: Array.isArray(it.Link) ? it.Link.map(String) : [],
+          }));
+        if (items.length) this.groups.push(items);
+      }
+    } else {
+      // Cubism 2.1 pose.json
+      const fi = Number(json.fade_in);
+      this.fadeInTime = Number.isFinite(fi) && fi > 0 ? fi / 1000.0 : 0.5;
+      for (const grp of json.parts_visible || []) {
+        if (!Array.isArray(grp) || !grp.length) continue;
+        const items = grp
+          .filter((it) => it && it.id)
+          .map((it) => ({
+            id: String(it.id),
+            links: Array.isArray(it.link) ? it.link.map(String) : [],
+          }));
+        if (items.length) this.groups.push(items);
+      }
+    }
+  }
+
+  /** Resets each mutually-exclusive part group so only the active part (or part 0) is visible. */
+  reset(getOpacity, setOpacity) {
+    for (const grp of this.groups) {
+      let visibleIdx = grp.findIndex((item) => getOpacity(item.id) > 0.001);
+      if (visibleIdx < 0) visibleIdx = 0;
+      for (let i = 0; i < grp.length; i++) {
+        const op = i === visibleIdx ? 1.0 : 0.0;
+        setOpacity(grp[i].id, op);
+        for (const linkId of grp[i].links) {
+          setOpacity(linkId, op);
+        }
+      }
+    }
+    this._initialized = true;
+  }
+
+  /**
+   * Official Cubism Pose cross-fade update: prevents background bleed-through while smoothly
+   * hiding inactive siblings whenever a motion activates a different part in the group.
+   */
+  update(dt, getOpacity, setOpacity, getMotionTarget = null) {
+    if (!this.groups.length) return;
+    if (!this._initialized) {
+      this.reset(getOpacity, setOpacity);
+      return;
+    }
+    const phi = 0.5;
+    const backOpacityThreshold = 0.15;
+    const step = dt / Math.max(0.05, this.fadeInTime);
+
+    for (const grp of this.groups) {
+      // Determine which part in this group is selected (preferring motion-targeted part > 0.001)
+      let visibleIdx = -1;
+      if (typeof getMotionTarget === "function") {
+        visibleIdx = grp.findIndex((it) => {
+          const mv = getMotionTarget(it.id);
+          return mv !== null && mv > 0.001;
+        });
+      }
+      if (visibleIdx < 0) {
+        visibleIdx = grp.findIndex((it) => getOpacity(it.id) > 0.001);
+      }
+      if (visibleIdx < 0) visibleIdx = 0;
+
+      let visOp = Math.min(1.0, getOpacity(grp[visibleIdx].id) + step);
+      if (visOp < 0.001) visOp = Math.min(1.0, step);
+
+      for (let i = 0; i < grp.length; i++) {
+        let nextOp;
+        if (i === visibleIdx) {
+          nextOp = visOp;
+        } else {
+          const curOp = getOpacity(grp[i].id);
+          let a1;
+          if (visOp < phi) {
+            a1 = (visOp * (phi - 1.0)) / phi + 1.0;
+          } else {
+            a1 = ((1.0 - visOp) * phi) / (1.0 - phi);
+          }
+          const backOp = (1.0 - a1) * (1.0 - visOp);
+          if (backOp > backOpacityThreshold && 1.0 - visOp > 1e-4) {
+            a1 = 1.0 - backOpacityThreshold / (1.0 - visOp);
+          }
+          nextOp = Math.max(0.0, Math.min(curOp, a1));
+          if (nextOp < 0.001) nextOp = 0.0;
+        }
+        setOpacity(grp[i].id, nextOp);
+        for (const linkId of grp[i].links) {
+          setOpacity(linkId, nextOp);
+        }
+      }
+    }
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Cubism Motion 3 Evaluator (Linear / Cubic Bezier / Stepped / InverseStepped)
@@ -136,7 +351,6 @@ function evalMotion3Curve(segments, time) {
   while (i < n) {
     const segType = segments[i];
     if (segType === 0) {
-      // Linear: [0, t1, v1]
       const t1 = segments[i + 1];
       const v1 = segments[i + 2];
       if (time <= t1) {
@@ -147,10 +361,7 @@ function evalMotion3Curve(segments, time) {
       v0 = v1;
       i += 3;
     } else if (segType === 1) {
-      // Cubic Bezier: [1, c1t, c1v, c2t, c2v, t1, v1]
-      const c1t = segments[i + 1];
       const c1v = segments[i + 2];
-      const c2t = segments[i + 3];
       const c2v = segments[i + 4];
       const t1 = segments[i + 5];
       const v1 = segments[i + 6];
@@ -169,7 +380,6 @@ function evalMotion3Curve(segments, time) {
       v0 = v1;
       i += 7;
     } else if (segType === 2) {
-      // Stepped: [2, t1, v1]
       const t1 = segments[i + 1];
       const v1 = segments[i + 2];
       if (time < t1) return v0;
@@ -177,7 +387,6 @@ function evalMotion3Curve(segments, time) {
       v0 = v1;
       i += 3;
     } else if (segType === 3) {
-      // Inverse Stepped: [3, t1, v1]
       const t1 = segments[i + 1];
       const v1 = segments[i + 2];
       if (time < t1) return v1;
@@ -221,8 +430,6 @@ class CubismPhysics3 {
         lastY: Number(v.Position?.Y ?? 0),
         vx: 0,
         vy: 0,
-        fx: 0,
-        fy: 0,
         mobility: Number(v.Mobility ?? 1.0),
         delay: Math.max(0.05, Number(v.Delay ?? 1.0)),
         acceleration: Number(v.Acceleration ?? 1.0),
@@ -266,15 +473,13 @@ class CubismPhysics3 {
   }
 
   _normalize(val, pMin, pMax, pDef, nMin, nMax, nDef, reflect) {
-    let v = Math.max(pMin, Math.min(pMax, val));
+    const v = Math.max(pMin, Math.min(pMax, val));
     const maxW = Math.max(1e-5, Math.abs(pMax - pDef));
     const minW = Math.max(1e-5, Math.abs(pMin - pDef));
-    let out = nDef;
-    if (v >= pDef) {
-      out = nDef + ((v - pDef) / maxW) * (nMax - nDef);
-    } else {
-      out = nDef + ((v - pDef) / minW) * (nDef - nMin);
-    }
+    const out =
+      v >= pDef
+        ? nDef + ((v - pDef) / maxW) * (nMax - nDef)
+        : nDef + ((v - pDef) / minW) * (nDef - nMin);
     return reflect ? -out : out;
   }
 
@@ -291,9 +496,7 @@ class CubismPhysics3 {
     while (this._acc >= step) {
       this._acc -= step;
       for (const rig of this.rigs) {
-        let totalX = 0;
-        let totalY = 0;
-        let totalAngle = 0;
+        let totalX = 0, totalY = 0, totalAngle = 0;
         for (const inp of rig.inputs) {
           if (inp.paramIndex < 0) continue;
           const idx = inp.paramIndex;
@@ -311,13 +514,11 @@ class CubismPhysics3 {
         const cosA = Math.cos(rad);
         const sinA = Math.sin(rad);
         const verts = rig.vertices;
-
-        // Anchor vertex 0
         verts[0].x = totalX;
         verts[0].y = totalY;
 
         const gx = this.gravity.x;
-        const gy = -this.gravity.y; // Cubism physics Y points downward
+        const gy = -this.gravity.y;
         const wx = this.wind.x;
         const wy = -this.wind.y;
 
@@ -333,9 +534,8 @@ class CubismPhysics3 {
           const targetX = cur.x + cur.vx * delayDt + forceX * delayDt * delayDt * 0.5;
           const targetY = cur.y + cur.vy * delayDt + forceY * delayDt * delayDt * 0.5;
 
-          let dx = targetX - prev.x;
-          let dy = targetY - prev.y;
-          // Apply rotated rest direction pull for angle-driven sway
+          const dx = targetX - prev.x;
+          const dy = targetY - prev.y;
           const rx = cosA * dx - sinA * dy;
           const ry = sinA * dx + cosA * dy;
           const dist = Math.hypot(rx, ry) || 1e-5;
@@ -356,16 +556,9 @@ class CubismPhysics3 {
           const prev = verts[vi - 1];
           const cur = verts[vi];
           let rawOut = 0;
-          if (out.type === "X") {
-            rawOut = (cur.x - prev.x) * out.scale;
-          } else if (out.type === "Y") {
-            rawOut = (cur.y - prev.y) * out.scale;
-          } else {
-            // Angle relative to vertical down (0, +1)
-            const dx = cur.x - prev.x;
-            const dy = cur.y - prev.y;
-            rawOut = Math.atan2(dx, dy) * out.scale;
-          }
+          if (out.type === "X") rawOut = (cur.x - prev.x) * out.scale;
+          else if (out.type === "Y") rawOut = (cur.y - prev.y) * out.scale;
+          else rawOut = Math.atan2(cur.x - prev.x, cur.y - prev.y) * out.scale;
           if (out.reflect) rawOut = -rawOut;
           const idx = out.paramIndex;
           const w = Math.max(0, Math.min(1, out.weight / 100.0));
@@ -378,12 +571,91 @@ class CubismPhysics3 {
 }
 
 // ---------------------------------------------------------------------------
+// Motion Embedded Sound Player (with Web Audio AnalyserNode for auto Lip Sync)
+// ---------------------------------------------------------------------------
+class MotionSoundPlayer {
+  constructor() {
+    this._audio = null;
+    this._ctx = null;
+    this._analyser = null;
+    this._freqData = null;
+    this.isPlaying = false;
+    this.muted = false;
+  }
+
+  play(url) {
+    this.stop();
+    if (!url || this.muted) return;
+    try {
+      const audio = new Audio();
+      audio.crossOrigin = "anonymous";
+      audio.src = url;
+      this._audio = audio;
+
+      // Connect to Web Audio AnalyserNode so motion sounds automatically drive Live2D Lip Sync!
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (AudioCtx) {
+          if (!this._ctx) this._ctx = new AudioCtx();
+          if (this._ctx.state === "suspended") this._ctx.resume().catch(() => {});
+          const src = this._ctx.createMediaElementSource(audio);
+          const analyser = this._ctx.createAnalyser();
+          analyser.fftSize = 256;
+          src.connect(analyser);
+          analyser.connect(this._ctx.destination);
+          this._analyser = analyser;
+          this._freqData = new Uint8Array(analyser.frequencyBinCount);
+        }
+      } catch {
+        this._analyser = null;
+      }
+
+      audio.addEventListener("ended", () => {
+        if (this._audio === audio) this.isPlaying = false;
+      });
+      audio.addEventListener("error", () => {
+        if (this._audio === audio) this.isPlaying = false;
+      });
+      this.isPlaying = true;
+      audio.play().catch(() => {
+        if (this._audio === audio) this.isPlaying = false;
+      });
+    } catch {
+      this.isPlaying = false;
+    }
+  }
+
+  getMouthLevel(gain = 2.6) {
+    if (!this.isPlaying || this.muted || !this._analyser || !this._freqData) return 0;
+    this._analyser.getByteTimeDomainData(this._freqData);
+    let sumSq = 0;
+    for (let i = 0; i < this._freqData.length; i++) {
+      const v = (this._freqData[i] - 128) / 128;
+      sumSq += v * v;
+    }
+    const rms = Math.sqrt(sumSq / this._freqData.length);
+    return Math.min(1.0, rms * gain * 1.8);
+  }
+
+  stop() {
+    if (this._audio) {
+      try {
+        this._audio.pause();
+        this._audio.src = "";
+      } catch {}
+      this._audio = null;
+    }
+    this.isPlaying = false;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // WebGL Shaders for Live2D Cubism 3/4/5 + Mask + Ghost Cutout
 // ---------------------------------------------------------------------------
 const L2D_VERT = `
 attribute vec2 aPos;
 attribute vec2 aUv;
-uniform vec4 uTransform; // (scaleX, scaleY, offsetX, offsetY)
+uniform vec4 uTransform;
 varying vec2 vUv;
 void main() {
   vUv = aUv;
@@ -462,8 +734,7 @@ void main() {
     float innerR = max(0.0, uRadius - uFeather * 0.5);
     float outerR = uRadius + uFeather * 0.5;
     float mask = smoothstep(innerR, outerR, dist);
-    float factor = mix(1.0, mask, uGhostStrength);
-    col *= factor;
+    col *= mix(1.0, mask, uGhostStrength);
   }
   gl_FragColor = col;
 }
@@ -498,16 +769,6 @@ function createProgram(gl, vsSrc, fsSrc) {
   return prog;
 }
 
-function normalizePathKey(p) {
-  return String(p || "")
-    .normalize("NFC")
-    .replace(/\\/g, "/")
-    .replace(/^\.?\//, "")
-    .replace(/\/+/g, "/")
-    .trim()
-    .toLowerCase();
-}
-
 function encodeUrlSegments(path) {
   return String(path)
     .split("/")
@@ -519,6 +780,7 @@ export class Live2DStageController {
   constructor(canvas, options = {}) {
     this.canvas = canvas;
     this.coreUrl = options.coreUrl ?? "/api/live2d/core.js";
+    this.core2Url = options.core2Url ?? "/api/live2d/core2.js";
     this.motionsBaseUrl = options.motionsBaseUrl ?? "/live2d_motions";
 
     this.gl = null;
@@ -533,32 +795,53 @@ export class Live2DStageController {
     this._maskSize = 1024;
 
     this.active = false;
+    this.cubismVersion = 0; // 2 or 3 (3 covers 3/4/5)
+
+    // Cubism 3/4/5 state
     this.core = null;
     this.moc = null;
     this.model = null;
     this.physics = null;
-    this.textures = [];
     this.paramMap = new Map();
     this.partMap = new Map();
+    this.drawableMap = new Map();
     this.eyeBlinkParams = [];
     this.lipSyncParams = [];
+
+    // Cubism 2.1 state
+    this.model2 = null;
+    this.motionMgr2 = null;
+    this.physics2 = [];
+    this.model2CanvasW = 1000;
+    this.model2CanvasH = 1000;
+
+    // Shared Pose, HitAreas, UserData, Sound, Textures
+    this.pose = null;
+    this.hitAreas = []; // [{ id, name, zone }]
+    this.lastHitAreaName = null;
+    this.artMeshUserData = new Map(); // drawableId -> string value
+    this.firedUserDataEvents = [];
+    this.onUserData = null; // optional callback(value, motionId, time)
+    this.soundPlayer = new MotionSoundPlayer();
+    this.textures = [];
     this.modelBounds = { minX: -0.5, maxX: 0.5, minY: -0.8, maxY: 0.8, cx: 0, cy: 0, w: 1, h: 1.6 };
 
     // Expressions & Motions
-    this.expressions = new Map(); // lowerName -> exp3 json
+    this.expressions = new Map(); // lowerName -> exp json
     this.activeExpression = null;
     this.activeExprWeight = 0;
     this.prevExpression = null;
     this.prevExprWeight = 0;
 
-    this.nativeMotions = new Map(); // groupLower -> [motion3 json, ...]
+    this.nativeMotions = new Map(); // groupLower -> [{ data, mtn, soundUrl, fadeIn, fadeOut }]
     this.universalManifest = null;
     this.universalMotions = new Map(); // id -> motion3 json
-    this.activeMotion = null; // { id, data, time, loop, fadeIn, fadeOut, weight, fadeOutStart }
+    this.activeMotion = null;
     this.prevMotion = null;
     this.currentIdleIdx = 0;
     this.currentEmotion = "neutral";
     this._idleSwitchTimer = 18.0;
+    this._lastMotionPartTargets = new Map();
 
     // Framing (pan/zoom + presets)
     this.zoom = 1.0;
@@ -592,9 +875,13 @@ export class Live2DStageController {
     this._dragStartY = 0;
     this._dragOriginPanX = 0;
     this._dragOriginPanY = 0;
-    this._lastClickZone = null;
 
     this._bindCanvasControls();
+  }
+
+  setSoundMuted(muted) {
+    this.soundPlayer.muted = Boolean(muted);
+    if (this.soundPlayer.muted) this.soundPlayer.stop();
   }
 
   _bindCanvasControls() {
@@ -790,7 +1077,7 @@ export class Live2DStageController {
     }
   }
 
-  _loadTextureFromUrl(url) {
+  _loadTextureFromUrl(url, flipY = true) {
     return new Promise((resolve, reject) => {
       const img = new Image();
       img.crossOrigin = "anonymous";
@@ -798,7 +1085,7 @@ export class Live2DStageController {
         const gl = this.gl;
         const tex = gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D, tex);
-        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, flipY);
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -821,21 +1108,50 @@ export class Live2DStageController {
   }
 
   _resolveRelativeUrl(baseDirUrl, relPath, virtualResolver = null) {
-    const cleanRel = String(relPath || "").normalize("NFC").replace(/\\/g, "/").replace(/^\.?\//, "");
+    const raw = String(relPath || "").normalize("NFC").replace(/\\/g, "/").trim();
+    if (!raw) return null;
+    if (/^(https?:|blob:|data:|\/)/i.test(raw)) return raw;
+    const cleanRel = raw.replace(/^\.?\//, "");
     if (virtualResolver) {
       const resolved = virtualResolver(cleanRel);
       if (resolved) return resolved;
     }
-    if (/^(https?:|blob:|data:|\/)/i.test(cleanRel)) return cleanRel;
     const prefix = baseDirUrl.endsWith("/") ? baseDirUrl : `${baseDirUrl}/`;
     return prefix + encodeUrlSegments(cleanRel);
   }
 
-  async loadModelFromUrl(model3Url, options = {}) {
+  /**
+   * Auto-detects & loads either:
+   *  - Live2D Cubism 3 / 4 / 5 (`*.model3.json` + `.moc3`)
+   *  - Legacy Live2D Cubism 2.1 (`*.model.json` / `model.json` + `.moc` + `.mtn`)
+   */
+  async loadModelFromUrl(manifestUrl, options = {}) {
     const onProgress = options.onProgress;
     const virtualResolver = options.virtualResolver || null;
-    if (typeof onProgress === "function") onProgress(10);
+    if (typeof onProgress === "function") onProgress(8);
 
+    const resp = await fetch(manifestUrl, { cache: "no-cache" });
+    if (!resp.ok) throw new Error(`無法讀取 Live2D 設定檔 (HTTP ${resp.status})`);
+    const manifest = await resp.json();
+
+    const cleanUrl = String(manifestUrl).split("?")[0];
+    const lastSlash = cleanUrl.lastIndexOf("/");
+    const baseDirUrl = lastSlash >= 0 ? cleanUrl.slice(0, lastSlash + 1) : "/";
+
+    if (manifest.FileReferences && manifest.FileReferences.Moc) {
+      return this._loadCubism345(manifest, baseDirUrl, { onProgress, virtualResolver });
+    }
+    if (typeof manifest.model === "string" && manifest.model.toLowerCase().endsWith(".moc")) {
+      return this._loadCubism21(manifest, baseDirUrl, { onProgress, virtualResolver });
+    }
+    throw new Error("不支援的 Live2D 設定檔格式（找不到 FileReferences.Moc 或 Cubism 2.1 model .moc 欄位）");
+  }
+
+  // -------------------------------------------------------------------------
+  // Loader A: Live2D Cubism 3 / 4 / 5 (.model3.json + .moc3)
+  // -------------------------------------------------------------------------
+  async _loadCubism345(model3, baseDirUrl, { onProgress, virtualResolver }) {
+    const refs = model3.FileReferences || {};
     const [core] = await Promise.all([
       ensureCubismCore(this.coreUrl),
       this._loadUniversalMotions(),
@@ -845,17 +1161,6 @@ export class Live2DStageController {
     this.resize();
     if (typeof onProgress === "function") onProgress(25);
 
-    const model3Resp = await fetch(model3Url, { cache: "no-cache" });
-    if (!model3Resp.ok) throw new Error(`無法讀取 model3.json (HTTP ${model3Resp.status})`);
-    const model3 = await model3Resp.json();
-    const refs = model3.FileReferences || {};
-    if (!refs.Moc) throw new Error("model3.json 缺少 FileReferences.Moc");
-
-    const cleanUrl = String(model3Url).split("?")[0];
-    const lastSlash = cleanUrl.lastIndexOf("/");
-    const baseDirUrl = lastSlash >= 0 ? cleanUrl.slice(0, lastSlash + 1) : "/";
-
-    // 1. Fetch & instantiate MOC3
     const mocUrl = this._resolveRelativeUrl(baseDirUrl, refs.Moc, virtualResolver);
     const mocResp = await fetch(mocUrl);
     if (!mocResp.ok) throw new Error(`無法讀取 MOC3 檔案 (HTTP ${mocResp.status})`);
@@ -872,12 +1177,12 @@ export class Live2DStageController {
     }
     this.moc = moc;
     this.model = model;
+    this.cubismVersion = 3;
 
-    // Build parameter & part lookup maps (including Cubism 2 aliases)
+    // Parameter, Part & Drawable lookup maps
     this.paramMap.clear();
     for (let i = 0; i < model.parameters.count; i++) {
-      const id = model.parameters.ids[i];
-      this.paramMap.set(id, i);
+      this.paramMap.set(model.parameters.ids[i], i);
     }
     for (const [stdId, aliases] of Object.entries(PARAM_ALIASES)) {
       if (!this.paramMap.has(stdId)) {
@@ -893,8 +1198,24 @@ export class Live2DStageController {
     for (let i = 0; i < model.parts.count; i++) {
       this.partMap.set(model.parts.ids[i], i);
     }
+    this.drawableMap.clear();
+    for (let i = 0; i < model.drawables.count; i++) {
+      this.drawableMap.set(model.drawables.ids[i], i);
+    }
 
-    // Parse EyeBlink & LipSync groups from model3.json
+    // Parse HitAreas from model3.json
+    this.hitAreas = [];
+    for (const ha of model3.HitAreas || []) {
+      if (ha?.Id) {
+        this.hitAreas.push({
+          id: String(ha.Id),
+          name: String(ha.Name || ha.Id),
+          zone: classifyHitAreaZone(ha.Name || ha.Id),
+        });
+      }
+    }
+
+    // Parse EyeBlink & LipSync groups
     this.eyeBlinkParams = [];
     this.lipSyncParams = [];
     for (const g of model3.Groups || []) {
@@ -926,35 +1247,63 @@ export class Live2DStageController {
       }
     }
 
-    // 2. Load Textures
+    // Load Textures (Cubism 3/4/5 uses flipY = true)
     const texUrls = (refs.Textures || []).map((t) => this._resolveRelativeUrl(baseDirUrl, t, virtualResolver));
-    this.textures = await Promise.all(texUrls.map((u) => this._loadTextureFromUrl(u)));
-    if (typeof onProgress === "function") onProgress(76);
+    this.textures = await Promise.all(texUrls.map((u) => this._loadTextureFromUrl(u, true)));
+    if (typeof onProgress === "function") onProgress(72);
 
-    // 3. Load Physics3 (optional)
+    // Load Physics3 (optional)
     this.physics = null;
     if (refs.Physics) {
       try {
-        const pUrl = this._resolveRelativeUrl(baseDirUrl, refs.Physics, virtualResolver);
-        const pResp = await fetch(pUrl);
-        if (pResp.ok) {
-          const pJson = await pResp.json();
-          this.physics = new CubismPhysics3(pJson, this.paramMap);
-        }
+        const pResp = await fetch(this._resolveRelativeUrl(baseDirUrl, refs.Physics, virtualResolver));
+        if (pResp.ok) this.physics = new CubismPhysics3(await pResp.json(), this.paramMap);
       } catch (err) {
         console.warn("[Live2D] Physics3 load skipped:", err);
       }
     }
 
-    // 4. Load Expressions (optional)
+    // Load Pose3 (optional — mutually-exclusive part groups!)
+    this.pose = null;
+    if (refs.Pose) {
+      try {
+        const poseResp = await fetch(this._resolveRelativeUrl(baseDirUrl, refs.Pose, virtualResolver));
+        if (poseResp.ok) {
+          this.pose = new CubismPoseController(await poseResp.json(), false);
+          this.pose.reset(
+            (id) => this._getPartOpacity3(id),
+            (id, v) => this._setPartOpacity3(id, v)
+          );
+        }
+      } catch (err) {
+        console.warn("[Live2D] Pose3 load skipped:", err);
+      }
+    }
+
+    // Load UserData3 (optional — ArtMesh custom metadata tags)
+    this.artMeshUserData.clear();
+    if (refs.UserData) {
+      try {
+        const udResp = await fetch(this._resolveRelativeUrl(baseDirUrl, refs.UserData, virtualResolver));
+        if (udResp.ok) {
+          const udJson = await udResp.json();
+          for (const item of udJson.UserData || []) {
+            if (item?.Id) this.artMeshUserData.set(String(item.Id), String(item.Value ?? ""));
+          }
+        }
+      } catch (err) {
+        console.warn("[Live2D] UserData3 load skipped:", err);
+      }
+    }
+
+    // Load Expressions (optional)
     this.expressions.clear();
     if (Array.isArray(refs.Expressions)) {
       await Promise.all(
         refs.Expressions.map(async (exp) => {
           if (!exp?.File) return;
           try {
-            const eUrl = this._resolveRelativeUrl(baseDirUrl, exp.File, virtualResolver);
-            const r = await fetch(eUrl);
+            const r = await fetch(this._resolveRelativeUrl(baseDirUrl, exp.File, virtualResolver));
             if (!r.ok) return;
             const ej = await r.json();
             const key = String(exp.Name || exp.File).normalize("NFC").toLowerCase();
@@ -964,7 +1313,7 @@ export class Live2DStageController {
       );
     }
 
-    // 5. Load Native Motions (optional)
+    // Load Native Motions + Embedded Sound URLs (optional)
     this.nativeMotions.clear();
     if (refs.Motions && typeof refs.Motions === "object") {
       const jobs = [];
@@ -975,11 +1324,19 @@ export class Live2DStageController {
         this.nativeMotions.set(gKey, list);
         for (const item of arr) {
           if (!item?.File) continue;
+          const soundUrl = item.Sound ? this._resolveRelativeUrl(baseDirUrl, item.Sound, virtualResolver) : null;
           jobs.push(
             fetch(this._resolveRelativeUrl(baseDirUrl, item.File, virtualResolver))
               .then((r) => (r.ok ? r.json() : null))
               .then((mj) => {
-                if (mj) list.push(mj);
+                if (mj) {
+                  list.push({
+                    data: mj,
+                    soundUrl,
+                    fadeIn: item.FadeInTime !== undefined ? Number(item.FadeInTime) : undefined,
+                    fadeOut: item.FadeOutTime !== undefined ? Number(item.FadeOutTime) : undefined,
+                  });
+                }
               })
               .catch(() => {})
           );
@@ -988,22 +1345,196 @@ export class Live2DStageController {
       await Promise.all(jobs);
     }
 
-    // Measure actual drawable bounds in default pose for automatic framing
     model.update();
     this._computeModelBounds();
     this.setCameraPreset("full", false);
 
-    // Start initial idle motion (prefer model native Idle if present, else universal CC0 idle_gentle)
     this.active = true;
     this.canvas.style.display = "block";
     this.playIdleMotion(0);
     if (typeof onProgress === "function") onProgress(100);
     return {
+      cubismVersion: 5,
       params: model.parameters.count,
       drawables: model.drawables.count,
       expressions: this.expressions.size,
-      nativeMotionGroups: Array.from(this.nativeMotions.keys()),
+      hasPose: Boolean(this.pose),
+      hitAreas: this.hitAreas.length,
+      artMeshUserData: this.artMeshUserData.size,
     };
+  }
+
+  // -------------------------------------------------------------------------
+  // Loader B: Legacy Live2D Cubism 2.1 (model.json + .moc + .mtn)
+  // -------------------------------------------------------------------------
+  async _loadCubism21(model2Json, baseDirUrl, { onProgress, virtualResolver }) {
+    await Promise.all([
+      ensureCubism2Core(this.core2Url),
+      this._loadUniversalMotions(),
+    ]);
+    const gl = this._initGL();
+    this.resize();
+    window.Live2D.setGL(gl);
+    if (typeof onProgress === "function") onProgress(25);
+
+    const mocUrl = this._resolveRelativeUrl(baseDirUrl, model2Json.model, virtualResolver);
+    const mocResp = await fetch(mocUrl);
+    if (!mocResp.ok) throw new Error(`無法讀取 Cubism 2.1 .moc 檔案 (HTTP ${mocResp.status})`);
+    const mocBuf = await mocResp.arrayBuffer();
+    if (typeof onProgress === "function") onProgress(48);
+
+    this.disposeModel();
+    const model2 = window.Live2DModelWebGL.loadModel(mocBuf);
+    if (!model2) throw new Error("Cubism 2.1 .moc 模型載入失敗");
+    this.model2 = model2;
+    this.cubismVersion = 2;
+    this.model2CanvasW = Math.max(100, model2.getCanvasWidth() || 1000);
+    this.model2CanvasH = Math.max(100, model2.getCanvasHeight() || 1000);
+    this.motionMgr2 = new window.MotionQueueManager();
+
+    // Load Textures (Cubism 2.1 uses flipY = false!)
+    const texUrls = (model2Json.textures || []).map((t) => this._resolveRelativeUrl(baseDirUrl, t, virtualResolver));
+    this.textures = await Promise.all(texUrls.map((u) => this._loadTextureFromUrl(u, false)));
+    for (let i = 0; i < this.textures.length; i++) {
+      model2.setTexture(i, this.textures[i]);
+    }
+    if (typeof onProgress === "function") onProgress(70);
+
+    // HitAreas from Cubism 2.1 model.json
+    this.hitAreas = [];
+    for (const ha of model2Json.hit_areas || []) {
+      if (ha?.id) {
+        this.hitAreas.push({
+          id: String(ha.id),
+          name: String(ha.name || ha.id),
+          zone: classifyHitAreaZone(ha.name || ha.id),
+        });
+      }
+    }
+
+    // Load Pose (pose.json)
+    this.pose = null;
+    if (model2Json.pose) {
+      try {
+        const pr = await fetch(this._resolveRelativeUrl(baseDirUrl, model2Json.pose, virtualResolver));
+        if (pr.ok) {
+          this.pose = new CubismPoseController(await pr.json(), true);
+          this.pose.reset(
+            (id) => model2.getPartsOpacity(id),
+            (id, v) => model2.setPartsOpacity(id, v)
+          );
+        }
+      } catch {}
+    }
+
+    // Load Physics (physics.json -> PhysicsHair)
+    this.physics2 = [];
+    if (model2Json.physics && window.PhysicsHair) {
+      try {
+        const phr = await fetch(this._resolveRelativeUrl(baseDirUrl, model2Json.physics, virtualResolver));
+        if (phr.ok) {
+          const phJson = await phr.json();
+          for (const h of phJson.physics_hair || []) {
+            const ph = new window.PhysicsHair();
+            const setup = h.setup || {};
+            ph.setup(Number(setup.length || 0.3), Number(setup.regist || 0.5), Number(setup.mass || 0.1));
+            for (const s of h.src || []) {
+              const srcType =
+                s.ptype === "x" ? window.PhysicsHair.Src.SRC_TO_X
+                : s.ptype === "y" ? window.PhysicsHair.Src.SRC_TO_Y
+                : window.PhysicsHair.Src.SRC_TO_G_ANGLE;
+              ph.addSrcParam(srcType, s.id, Number(s.scale || 0.01), Number(s.weight || 1));
+            }
+            for (const t of h.targets || []) {
+              const tgtType =
+                t.ptype === "angle_v"
+                  ? window.PhysicsHair.Target.TARGET_FROM_ANGLE_V
+                  : window.PhysicsHair.Target.TARGET_FROM_ANGLE;
+              ph.addTargetParam(tgtType, t.id, Number(t.scale || 0.01), Number(t.weight || 1));
+            }
+            this.physics2.push(ph);
+          }
+        }
+      } catch {}
+    }
+
+    // Load Expressions (expressions/*.exp.json)
+    this.expressions.clear();
+    for (const exp of model2Json.expressions || []) {
+      if (!exp?.file) continue;
+      try {
+        const r = await fetch(this._resolveRelativeUrl(baseDirUrl, exp.file, virtualResolver));
+        if (!r.ok) continue;
+        const ej = await r.json();
+        const key = String(exp.name || exp.file).normalize("NFC").toLowerCase();
+        this.expressions.set(key, ej);
+      } catch {}
+    }
+
+    // Load Native .mtn Motions + Embedded Sound URLs
+    this.nativeMotions.clear();
+    if (model2Json.motions && typeof model2Json.motions === "object") {
+      const jobs = [];
+      for (const [grp, arr] of Object.entries(model2Json.motions)) {
+        if (!Array.isArray(arr)) continue;
+        const gKey = String(grp).toLowerCase();
+        const list = [];
+        this.nativeMotions.set(gKey, list);
+        for (const item of arr) {
+          if (!item?.file) continue;
+          const soundUrl = item.sound ? this._resolveRelativeUrl(baseDirUrl, item.sound, virtualResolver) : null;
+          jobs.push(
+            fetch(this._resolveRelativeUrl(baseDirUrl, item.file, virtualResolver))
+              .then((r) => (r.ok ? r.arrayBuffer() : null))
+              .then((buf) => {
+                if (!buf) return;
+                const mtn = window.Live2DMotion.loadMotion(buf);
+                if (item.fade_in !== undefined) mtn.setFadeIn(Number(item.fade_in));
+                if (item.fade_out !== undefined) mtn.setFadeOut(Number(item.fade_out));
+                list.push({ mtn, soundUrl });
+              })
+              .catch(() => {})
+          );
+        }
+      }
+      await Promise.all(jobs);
+    }
+
+    model2.saveParam();
+    this.modelBounds = {
+      minX: 0, maxX: this.model2CanvasW,
+      minY: 0, maxY: this.model2CanvasH,
+      cx: this.model2CanvasW * 0.5,
+      cy: this.model2CanvasH * 0.5,
+      w: this.model2CanvasW,
+      h: this.model2CanvasH,
+    };
+    this.setCameraPreset("full", false);
+
+    this.active = true;
+    this.canvas.style.display = "block";
+    this.playIdleMotion(0);
+    if (typeof onProgress === "function") onProgress(100);
+    return {
+      cubismVersion: 2,
+      canvasW: this.model2CanvasW,
+      canvasH: this.model2CanvasH,
+      expressions: this.expressions.size,
+      hasPose: Boolean(this.pose),
+      hitAreas: this.hitAreas.length,
+    };
+  }
+
+  _getPartOpacity3(partId) {
+    const idx = this.partMap.get(partId);
+    return idx !== undefined ? this.model.parts.opacities[idx] : 0;
+  }
+
+  _setPartOpacity3(partId, val) {
+    const idx = this.partMap.get(partId);
+    if (idx !== undefined) {
+      this.model.parts.opacities[idx] = Math.max(0, Math.min(1, val));
+    }
   }
 
   _computeModelBounds() {
@@ -1014,8 +1545,7 @@ export class Live2DStageController {
       if (!Utils.hasIsVisibleBit(d.dynamicFlags[i]) || d.opacities[i] <= 0.01) continue;
       const verts = d.vertexPositions[i];
       for (let j = 0; j < verts.length; j += 2) {
-        const x = verts[j];
-        const y = verts[j + 1];
+        const x = verts[j], y = verts[j + 1];
         if (x < minX) minX = x;
         if (x > maxX) maxX = x;
         if (y < minY) minY = y;
@@ -1026,10 +1556,7 @@ export class Live2DStageController {
       minX = -0.5; maxX = 0.5; minY = -0.8; maxY = 0.8;
     }
     this.modelBounds = {
-      minX,
-      maxX,
-      minY,
-      maxY,
+      minX, maxX, minY, maxY,
       cx: (minX + maxX) * 0.5,
       cy: (minY + maxY) * 0.5,
       w: Math.max(0.2, maxX - minX),
@@ -1067,33 +1594,56 @@ export class Live2DStageController {
     const idleList = [];
     const nativeIdles = this.nativeMotions.get("idle") || [];
     for (let i = 0; i < nativeIdles.length; i++) {
-      idleList.push({ id: `native_idle_${i}`, data: nativeIdles[i] });
+      idleList.push({ id: `native_idle_${i}`, entry: nativeIdles[i] });
     }
     for (const item of this.universalManifest?.idle || []) {
       const data = this.universalMotions.get(item.id);
-      if (data) idleList.push({ id: item.id, data });
+      if (data) idleList.push({ id: item.id, entry: { data, soundUrl: null } });
     }
     if (!idleList.length) return;
-    const pick = index !== null
-      ? ((index % idleList.length) + idleList.length) % idleList.length
-      : (this.currentIdleIdx + 1) % idleList.length;
+    const pick =
+      index !== null
+        ? ((index % idleList.length) + idleList.length) % idleList.length
+        : (this.currentIdleIdx + 1) % idleList.length;
     this.currentIdleIdx = pick;
-    this._startMotion(idleList[pick].id, idleList[pick].data, true);
+    this._startMotionEntry(idleList[pick].id, idleList[pick].entry, true);
   }
 
-  _startMotion(id, data, loop = false) {
+  _startMotionEntry(id, entry, loop = false) {
+    if (!entry) return;
+    // Play motion-embedded Sound if defined (and not muted)
+    if (entry.soundUrl) {
+      this.soundPlayer.play(entry.soundUrl);
+    } else if (!loop) {
+      this.soundPlayer.stop();
+    }
+
+    // Cubism 2.1 native .mtn playback
+    if (this.cubismVersion === 2 && entry.mtn && this.motionMgr2) {
+      entry.mtn.setLoop(Boolean(loop));
+      this.motionMgr2.startMotion(entry.mtn, false);
+      this.activeMotion = null;
+      return;
+    }
+
+    const data = entry.data;
     if (!data) return;
+    if (this.cubismVersion === 2 && this.motionMgr2) {
+      this.motionMgr2.stopAllMotions();
+    }
     this.prevMotion = this.activeMotion ? { ...this.activeMotion } : null;
     const meta = data.Meta || {};
     this.activeMotion = {
       id,
       data,
       time: 0,
+      prevTime: -0.001,
       duration: Math.max(0.5, Number(meta.Duration || 3.0)),
       loop: Boolean(loop),
-      fadeIn: Math.max(0.15, Number(meta.FadeInTime || 0.45)),
-      fadeOut: Math.max(0.15, Number(meta.FadeOutTime || 0.5)),
+      fadeIn: Math.max(0.15, Number(entry.fadeIn ?? meta.FadeInTime ?? 0.45)),
+      fadeOut: Math.max(0.15, Number(entry.fadeOut ?? meta.FadeOutTime ?? 0.5)),
       weight: 0.001,
+      userData: Array.isArray(data.UserData) ? data.UserData : [],
     };
   }
 
@@ -1113,7 +1663,6 @@ export class Live2DStageController {
   setEmotion(emotion = "neutral") {
     this.currentEmotion = emotion || "neutral";
 
-    // 1. Expression blending
     const expr = this._findMatchingExpression(this.currentEmotion);
     if (expr !== this.activeExpression) {
       this.prevExpression = this.activeExpression;
@@ -1122,21 +1671,19 @@ export class Live2DStageController {
       this.activeExprWeight = 0;
     }
 
-    // 2. Motion playback
     if (this.currentEmotion === "neutral") {
       this.playIdleMotion(0);
       return;
     }
-    // Check if universal CC0 motion exists for this emotion
-    const uni = this.universalMotions.get(this.currentEmotion);
-    if (uni) {
-      this._startMotion(this.currentEmotion, uni, false);
-      return;
-    }
-    // Check model native motion groups (e.g. Nod / Shake / Talk)
     const native = this.nativeMotions.get(this.currentEmotion.toLowerCase());
     if (native && native.length) {
-      this._startMotion(this.currentEmotion, native[0], false);
+      const pick = native[Math.floor(Math.random() * native.length)];
+      this._startMotionEntry(this.currentEmotion, pick, false);
+      return;
+    }
+    const uni = this.universalMotions.get(this.currentEmotion);
+    if (uni) {
+      this._startMotionEntry(this.currentEmotion, { data: uni, soundUrl: null }, false);
     }
   }
 
@@ -1145,31 +1692,98 @@ export class Live2DStageController {
       this.playIdleMotion(null);
       return;
     }
+    const native = this.nativeMotions.get(String(motionId).toLowerCase());
+    if (native && native.length) {
+      const pick = native[Math.floor(Math.random() * native.length)];
+      this._startMotionEntry(motionId, pick, loop);
+      return;
+    }
     if (this.universalMotions.has(motionId)) {
-      this._startMotion(motionId, this.universalMotions.get(motionId), loop);
+      this._startMotionEntry(motionId, { data: this.universalMotions.get(motionId), soundUrl: null }, loop);
       return;
     }
     this.setEmotion(motionId);
   }
 
+  /**
+   * Exact HitAreas mesh polygon hit-testing (Cubism 3/4/5 & Cubism 2.1), with automatic
+   * Tap<AreaName> native motion triggering and proportional fallback when HitAreas is absent.
+   */
   hitTestTouchZone(clientX, clientY) {
     if (!this.active || !this.canvas || this._dragMoved) return null;
     const rect = this.canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return null;
     const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
     const ndcY = 1 - ((clientY - rect.top) / rect.height) * 2;
-    const tf = this._computeTransform(this.canvas.width, this.canvas.height);
-    const mx = (ndcX - tf.offsetX) / tf.scaleX;
-    const my = (ndcY - tf.offsetY) / tf.scaleY;
-    const b = this.modelBounds;
-    if (mx < b.minX - b.w * 0.1 || mx > b.maxX + b.w * 0.1 || my < b.minY - b.h * 0.05 || my > b.maxY + b.h * 0.05) {
-      return null;
+    this.lastHitAreaName = null;
+
+    if (this.cubismVersion === 3 && this.model) {
+      const tf = this._computeTransform(this.canvas.width, this.canvas.height);
+      const mx = (ndcX - tf.offsetX) / tf.scaleX;
+      const my = (ndcY - tf.offsetY) / tf.scaleY;
+
+      // 1. Exact HitAreas mesh check
+      if (this.hitAreas.length) {
+        const d = this.model.drawables;
+        for (const area of this.hitAreas) {
+          const dIdx = this.drawableMap.get(area.id);
+          if (dIdx === undefined) continue;
+          if (hitTestMesh2D(mx, my, d.vertexPositions[dIdx], d.indices[dIdx])) {
+            this.lastHitAreaName = area.name;
+            this._triggerTapMotionForArea(area.name);
+            return area.zone;
+          }
+        }
+      }
+
+      // 2. Fallback to visible model bounding box proportion
+      const b = this.modelBounds;
+      if (mx < b.minX - b.w * 0.1 || mx > b.maxX + b.w * 0.1 || my < b.minY - b.h * 0.05 || my > b.maxY + b.h * 0.05) {
+        return null;
+      }
+      const normY = (my - b.minY) / Math.max(0.01, b.h);
+      return normY > 0.66 ? "head" : "body";
     }
-    const normY = (my - b.minY) / Math.max(0.01, b.h);
-    return normY > 0.66 ? "head" : "body";
+
+    if (this.cubismVersion === 2 && this.model2) {
+      const tf2 = this._computeTransform2(this.canvas.width, this.canvas.height);
+      const mx = (ndcX - tf2.tx) / tf2.sx;
+      const my = (ndcY - tf2.ty) / tf2.sy;
+
+      if (this.hitAreas.length) {
+        for (const area of this.hitAreas) {
+          const dIdx = this.model2.getDrawDataIndex(area.id);
+          if (dIdx < 0) continue;
+          const pts = this.model2.getTransformedPoints(dIdx);
+          const idxs = this.model2.getIndexArray(dIdx);
+          if (hitTestMesh2D(mx, my, pts, idxs)) {
+            this.lastHitAreaName = area.name;
+            this._triggerTapMotionForArea(area.name);
+            return area.zone;
+          }
+        }
+      }
+      if (mx < 0 || mx > this.model2CanvasW || my < 0 || my > this.model2CanvasH) return null;
+      return my < this.model2CanvasH * 0.36 ? "head" : "body";
+    }
+
+    return null;
   }
 
-  _setParam(idOrIndex, val, weight = 1.0) {
+  _triggerTapMotionForArea(areaName) {
+    const low = String(areaName || "").toLowerCase();
+    const candidates = [`tap${low}`, `tap_${low}`, `tap ${low}`, `flick_${low}`, low, "tap"];
+    for (const key of candidates) {
+      const list = this.nativeMotions.get(key);
+      if (list && list.length) {
+        const pick = list[Math.floor(Math.random() * list.length)];
+        this._startMotionEntry(key, pick, false);
+        return;
+      }
+    }
+  }
+
+  _setParam3(idOrIndex, val, weight = 1.0) {
     const idx = typeof idOrIndex === "number" ? idOrIndex : this.paramMap.get(idOrIndex);
     if (idx === undefined || idx < 0) return;
     const p = this.model.parameters;
@@ -1177,23 +1791,45 @@ export class Live2DStageController {
     p.values[idx] = p.values[idx] * (1 - weight) + clamped * weight;
   }
 
-  _addParam(idOrIndex, deltaVal) {
+  _addParam3(idOrIndex, deltaVal) {
     const idx = typeof idOrIndex === "number" ? idOrIndex : this.paramMap.get(idOrIndex);
     if (idx === undefined || idx < 0) return;
     const p = this.model.parameters;
     p.values[idx] = Math.max(p.minimumValues[idx], Math.min(p.maximumValues[idx], p.values[idx] + deltaVal));
   }
 
-  _applyMotionCurves(motionState, weight) {
+  _dispatchUserDataEvents(motionState) {
+    if (!motionState || !motionState.userData || !motionState.userData.length) return;
+    const prevT = motionState.prevTime;
+    const curT = motionState.time;
+    for (const ev of motionState.userData) {
+      const et = Number(ev.Time ?? 0);
+      if (et > prevT && et <= curT) {
+        const val = String(ev.Value ?? "");
+        this.firedUserDataEvents.push({ motionId: motionState.id, time: et, value: val });
+        if (this.firedUserDataEvents.length > 50) this.firedUserDataEvents.shift();
+        if (typeof this.onUserData === "function") {
+          try { this.onUserData(val, motionState.id, et); } catch {}
+        }
+        if (this.canvas) {
+          this.canvas.dispatchEvent(
+            new CustomEvent("live2d-userdata", { detail: { value: val, motionId: motionState.id, time: et } })
+          );
+        }
+      }
+    }
+  }
+
+  _applyMotionCurves3(motionState, weight) {
     if (!motionState || !motionState.data || weight <= 0.001) return;
     const curves = motionState.data.Curves || [];
     for (const c of curves) {
       const val = evalMotion3Curve(c.Segments, motionState.time);
       if (c.Target === "Parameter") {
-        // Don't let idle motion override active lip-sync mouth open
         if (c.Id === "ParamMouthOpenY" || c.Id === "PARAM_MOUTH_OPEN_Y") continue;
-        this._setParam(c.Id, val, weight);
+        this._setParam3(c.Id, val, weight);
       } else if (c.Target === "PartOpacity") {
+        this._lastMotionPartTargets.set(c.Id, val);
         const pidx = this.partMap.get(c.Id);
         if (pidx !== undefined) {
           this.model.parts.opacities[pidx] =
@@ -1203,7 +1839,23 @@ export class Live2DStageController {
     }
   }
 
-  _applyExpression(expr, weight) {
+  _applyMotionCurves2(motionState, weight) {
+    if (!motionState || !motionState.data || weight <= 0.001 || !this.model2) return;
+    const curves = motionState.data.Curves || [];
+    for (const c of curves) {
+      const val = evalMotion3Curve(c.Segments, motionState.time);
+      if (c.Target === "Parameter") {
+        if (c.Id === "ParamMouthOpenY" || c.Id === "PARAM_MOUTH_OPEN_Y") continue;
+        const c2Id = STD_TO_CUBISM2[c.Id] || c.Id;
+        this.model2.setParamFloat(c2Id, val, weight);
+      } else if (c.Target === "PartOpacity") {
+        this._lastMotionPartTargets.set(c.Id, val);
+        this.model2.setPartsOpacity(c.Id, Math.max(0, Math.min(1, val)));
+      }
+    }
+  }
+
+  _applyExpression3(expr, weight) {
     if (!expr || weight <= 0.001) return;
     const p = this.model.parameters;
     for (const item of expr.Parameters || []) {
@@ -1211,22 +1863,29 @@ export class Live2DStageController {
       if (idx === undefined) continue;
       const blend = String(item.Blend || "Add");
       const val = Number(item.Value ?? 0);
-      if (blend === "Overwrite") {
-        p.values[idx] = p.values[idx] * (1 - weight) + val * weight;
-      } else if (blend === "Multiply") {
-        const factor = 1 + (val - 1) * weight;
-        p.values[idx] *= factor;
-      } else {
-        p.values[idx] += val * weight;
-      }
+      if (blend === "Overwrite") p.values[idx] = p.values[idx] * (1 - weight) + val * weight;
+      else if (blend === "Multiply") p.values[idx] *= 1 + (val - 1) * weight;
+      else p.values[idx] += val * weight;
       p.values[idx] = Math.max(p.minimumValues[idx], Math.min(p.maximumValues[idx], p.values[idx]));
+    }
+  }
+
+  _applyExpression2(expr, weight) {
+    if (!expr || weight <= 0.001 || !this.model2) return;
+    for (const item of expr.params || []) {
+      const id = item.id;
+      if (!id) continue;
+      const val = Number(item.val ?? 0);
+      const calc = String(item.calc || "add").toLowerCase();
+      if (calc === "set") this.model2.setParamFloat(id, val, weight);
+      else if (calc === "mult") this.model2.multParamFloat(id, val, weight);
+      else this.model2.addToParamFloat(id, val, weight);
     }
   }
 
   _computeTransform(viewW, viewH) {
     const aspect = Math.max(0.2, viewW / Math.max(1, viewH));
     const b = this.modelBounds;
-    // Fit comfortably inside viewport with gentle margin for head & feet
     const fitH = 1.84 / Math.max(0.2, b.h);
     const fitW = (1.84 * aspect) / Math.max(0.2, b.w);
     const baseScale = Math.min(fitH, fitW * 1.35) * this.zoom;
@@ -1237,17 +1896,23 @@ export class Live2DStageController {
     return { scaleX, scaleY, offsetX, offsetY };
   }
 
-  /**
-   * Advances Live2D motions, expressions, eye/head mouse tracking, lip sync, auto-blink,
-   * Cubism Physics 3, and renders a crisp WebGL frame (including optional F3 ghost cutout).
-   */
-  updateAndRender(delta, state = {}) {
-    if (!this.active || !this.model || !this.gl) return;
-    this.resize();
-    const dt = Math.min(Math.max(delta, 0.001), 0.05);
-    const p = this.model.parameters;
+  _computeTransform2(viewW, viewH) {
+    // Cubism 2.1 canvas coords: x in [0..W] right, y in [0..H] DOWN -> NDC x [-1..1], y [+1..-1]
+    const aspect = Math.max(0.2, viewW / Math.max(1, viewH));
+    const w = this.model2CanvasW;
+    const h = this.model2CanvasH;
+    const fitH = 1.86 / h;
+    const fitW = (1.86 * aspect) / w;
+    const s = Math.min(fitH, fitW * 1.35) * this.zoom;
+    const sx = s / aspect;
+    const sy = -s; // flip Y from down to up
+    const tx = -(w * 0.5) * sx + this.panX;
+    const ty = -(h * 0.5) * sy + this.panY;
+    return { sx, sy, tx, ty };
+  }
 
-    // Smooth camera preset transition
+  _advanceGazeAndMouth(dt, state) {
+    // Camera preset smooth lerp
     if (this._camLerpActive) {
       const k = Math.min(1, dt * 7.5);
       this.zoom += (this._targetZoom - this.zoom) * k;
@@ -1265,20 +1930,17 @@ export class Live2DStageController {
       }
     }
 
-    // 1. Reset parameters to defaults before layering motion + expression + gaze + lip sync
-    for (let i = 0; i < p.count; i++) {
-      p.values[i] = p.defaultValues[i];
-    }
-
-    // 2. Advance & blend motions (with smooth crossfade)
+    // Advance active/prev motion3 timeline + UserData events
     if (this.activeMotion) {
+      this.activeMotion.prevTime = this.activeMotion.time;
       this.activeMotion.time += dt;
       this.activeMotion.weight = Math.min(1, this.activeMotion.weight + dt / this.activeMotion.fadeIn);
+      this._dispatchUserDataEvents(this.activeMotion);
       if (this.activeMotion.loop) {
         if (this.activeMotion.time >= this.activeMotion.duration) {
           this.activeMotion.time %= this.activeMotion.duration;
+          this.activeMotion.prevTime = -0.001;
         }
-        // Gentle periodic switch between idle variations when micro-motion is on
         if (this.microMotionEnabled) {
           this._idleSwitchTimer -= dt;
           if (this._idleSwitchTimer <= 0) {
@@ -1287,7 +1949,6 @@ export class Live2DStageController {
           }
         }
       } else if (this.activeMotion.time >= this.activeMotion.duration) {
-        // One-shot emotion finished -> smoothly return to idle
         this.playIdleMotion(this.currentIdleIdx);
       }
     }
@@ -1297,41 +1958,11 @@ export class Live2DStageController {
         this.prevMotion.time %= this.prevMotion.duration;
       }
       this.prevMotion.weight = Math.max(0, this.prevMotion.weight - dt / Math.max(0.2, this.prevMotion.fadeOut));
-      if (this.prevMotion.weight <= 0.001) {
-        this.prevMotion = null;
-      }
-    }
-    if (this.prevMotion) this._applyMotionCurves(this.prevMotion, this.prevMotion.weight);
-    if (this.activeMotion) this._applyMotionCurves(this.activeMotion, this.activeMotion.weight);
-
-    // 3. Natural fallback breathing when no motion drives ParamBreath
-    this._breathTime += dt;
-    if (this.microMotionEnabled && this.paramMap.has("ParamBreath")) {
-      const bIdx = this.paramMap.get("ParamBreath");
-      if (Math.abs(p.values[bIdx] - p.defaultValues[bIdx]) < 0.001) {
-        p.values[bIdx] = (Math.sin(this._breathTime * 1.9) + 1) * 0.5;
-      }
+      if (this.prevMotion.weight <= 0.001) this.prevMotion = null;
     }
 
-    // 4. Blend Expressions
-    if (this.activeExpression) {
-      const fadeIn = Math.max(0.2, Number(this.activeExpression.FadeInTime || 0.45));
-      this.activeExprWeight = Math.min(1, this.activeExprWeight + dt / fadeIn);
-      this._applyExpression(this.activeExpression, this.activeExprWeight);
-    }
-    if (this.prevExpression) {
-      const fadeOut = Math.max(0.2, Number(this.prevExpression.FadeOutTime || 0.45));
-      this.prevExprWeight = Math.max(0, this.prevExprWeight - dt / fadeOut);
-      if (this.prevExprWeight <= 0.001) {
-        this.prevExpression = null;
-      } else {
-        this._applyExpression(this.prevExpression, this.prevExprWeight);
-      }
-    }
-
-    // 5. Mouse Eye & Head Tracking (respects Settings `look_at_cursor` toggle!)
-    let targetGazeX = 0;
-    let targetGazeY = 0;
+    // Mouse Eye & Head Tracking (live-controlled by Settings `look_at_cursor`)
+    let targetGazeX = 0, targetGazeY = 0;
     const rect = this.canvas.getBoundingClientRect();
     const cursorRecent = Boolean(state.cursorRecent);
     const hasCursor =
@@ -1343,20 +1974,21 @@ export class Live2DStageController {
       state.cursorCssX > -1000;
 
     if (hasCursor) {
-      // Eye center sits around upper third of visible character
-      const tf = this._computeTransform(this.canvas.width, this.canvas.height);
-      const eyeModelY = this.modelBounds.minY + this.modelBounds.h * 0.78;
-      const eyeNdcX = this.modelBounds.cx * tf.scaleX + tf.offsetX;
-      const eyeNdcY = eyeModelY * tf.scaleY + tf.offsetY;
-      const eyeCssX = rect.left + ((eyeNdcX + 1) * 0.5) * rect.width;
-      const eyeCssY = rect.top + ((1 - eyeNdcY) * 0.5) * rect.height;
-
+      let eyeCssX = rect.left + rect.width * 0.5;
+      let eyeCssY = rect.top + rect.height * 0.3;
+      if (this.cubismVersion === 3) {
+        const tf = this._computeTransform(this.canvas.width, this.canvas.height);
+        const eyeModelY = this.modelBounds.minY + this.modelBounds.h * 0.78;
+        const eyeNdcX = this.modelBounds.cx * tf.scaleX + tf.offsetX;
+        const eyeNdcY = eyeModelY * tf.scaleY + tf.offsetY;
+        eyeCssX = rect.left + ((eyeNdcX + 1) * 0.5) * rect.width;
+        eyeCssY = rect.top + ((1 - eyeNdcY) * 0.5) * rect.height;
+      }
       const spanX = Math.max(180, rect.width * 0.55);
       const spanY = Math.max(180, rect.height * 0.55);
       targetGazeX = Math.max(-1, Math.min(1, (state.cursorCssX - eyeCssX) / spanX));
       targetGazeY = Math.max(-1, Math.min(1, (eyeCssY - state.cursorCssY) / spanY));
     } else if (this.lookAtCursor && this.microMotionEnabled) {
-      // Subtle autonomous gaze drift only when eye tracking is enabled & cursor idle
       this._idleGazeTimer -= dt;
       if (this._idleGazeTimer <= 0) {
         this._idleGazeTimer = 3.2 + Math.random() * 3.8;
@@ -1371,59 +2003,21 @@ export class Live2DStageController {
     this._gazeX += (targetGazeX - this._gazeX) * gazeSmooth;
     this._gazeY += (targetGazeY - this._gazeY) * gazeSmooth;
 
-    if (Math.abs(this._gazeX) > 0.0005 || Math.abs(this._gazeY) > 0.0005) {
-      this._addParam("ParamEyeBallX", this._gazeX * 0.95);
-      this._addParam("ParamEyeBallY", this._gazeY * 0.85);
-      this._addParam("ParamEyeBallLX", this._gazeX * 0.95);
-      this._addParam("ParamEyeBallLY", this._gazeY * 0.85);
-      this._addParam("ParamEyeBallRX", this._gazeX * 0.95);
-      this._addParam("ParamEyeBallRY", this._gazeY * 0.85);
-      this._addParam("ParamAngleX", this._gazeX * 22.0);
-      this._addParam("ParamAngleY", this._gazeY * 16.0);
-      this._addParam("ParamAngleZ", this._gazeX * this._gazeY * -8.0);
-      this._addParam("ParamBodyAngleX", this._gazeX * 6.0);
-    }
-
-    // 6. Real-Time TTS Lip Sync (ParamMouthOpenY + LipSync group + subtle vowel shaping)
-    const rawMouth = Math.max(0, Math.min(1, Number(state.mouthOpen || 0)));
+    // Combined Lip Sync: TTS AudioEngine + Motion Embedded Sound!
+    const soundMouth = this.soundPlayer.getMouthLevel(this.lipSyncGain);
+    const rawMouth = Math.max(0, Math.min(1, Math.max(Number(state.mouthOpen || 0), soundMouth)));
     const mouthRate = rawMouth > this._mouthSmooth ? 24.0 : 12.0;
     this._mouthSmooth += (rawMouth - this._mouthSmooth) * Math.min(1, dt * mouthRate);
     const mouthVal = this._mouthSmooth > 0.01 ? this._mouthSmooth : 0;
 
-    if (mouthVal > 0 || state.isSpeaking) {
-      this._speakTime += dt * (5.2 + mouthVal * 4.5);
-      for (const idx of this.lipSyncParams) {
-        const range = p.maximumValues[idx] - p.minimumValues[idx];
-        p.values[idx] = Math.max(p.minimumValues[idx], Math.min(p.maximumValues[idx], mouthVal * (range || 1)));
-      }
-      if (this.paramMap.has("ParamJawOpen")) {
-        this._setParam("ParamJawOpen", mouthVal * 0.85, 0.85);
-      }
-      if (this.paramMap.has("ParamA") && this.paramMap.has("ParamO")) {
-        const vowelWave = (Math.sin(this._speakTime) + 1) * 0.5;
-        this._setParam("ParamA", mouthVal * (0.35 + 0.55 * vowelWave), 0.75);
-        this._setParam("ParamO", mouthVal * (0.35 + 0.55 * (1 - vowelWave)), 0.75);
-      }
-      // Subtle expressive speaking head rhythm
-      if (this.microMotionEnabled && state.isSpeaking) {
-        this._addParam("ParamAngleY", Math.sin(this._speakTime * 0.65) * 2.8 * Math.min(1, mouthVal + 0.2));
-        this._addParam("ParamAngleZ", Math.sin(this._speakTime * 0.35) * 2.2 * Math.min(1, mouthVal + 0.2));
-      }
-    }
-
-    // 7. Natural Auto-Blink (multiplicative so smiling/sleepy closed eyes never pop open)
-    if (this.autoBlink && this.eyeBlinkParams.length) {
+    // Auto-blink multiplier (1.0 = open, 0.0 = closed)
+    let blinkMult = 1.0;
+    if (this.autoBlink) {
       this._blinkTimer -= dt;
-      if (this._blinkTimer <= 0 && this._blinkPhase <= 0) {
-        this._blinkPhase = 0.001;
-      }
+      if (this._blinkTimer <= 0 && this._blinkPhase <= 0) this._blinkPhase = 0.001;
       if (this._blinkPhase > 0) {
         this._blinkPhase += dt * 6.5;
-        const closeFactor = Math.sin(Math.min(1, this._blinkPhase) * Math.PI);
-        const openMult = Math.max(0, 1 - closeFactor);
-        for (const idx of this.eyeBlinkParams) {
-          p.values[idx] *= openMult;
-        }
+        blinkMult = Math.max(0, 1 - Math.sin(Math.min(1, this._blinkPhase) * Math.PI));
         if (this._blinkPhase >= 1) {
           this._blinkPhase = 0;
           this._blinkTimer = 2.6 + Math.random() * 3.6;
@@ -1431,17 +2025,165 @@ export class Live2DStageController {
       }
     }
 
-    // 8. Cubism Physics 3 Pendulum Simulation
-    if (this.physics) {
-      this.physics.evaluate(this.model, dt);
-    }
-
-    // 9. Update Cubism Core geometry & render WebGL
-    this.model.update();
-    this._renderGL(state);
+    this._breathTime += dt;
+    return { mouthVal, blinkMult, isSpeaking: Boolean(state.isSpeaking || this.soundPlayer.isPlaying) };
   }
 
-  _renderGL(state = {}) {
+  updateAndRender(delta, state = {}) {
+    if (!this.active || !this.gl) return;
+    this.resize();
+    const dt = Math.min(Math.max(delta, 0.001), 0.05);
+    const { mouthVal, blinkMult, isSpeaking } = this._advanceGazeAndMouth(dt, state);
+
+    if (this.cubismVersion === 3 && this.model) {
+      this._updateCubism345(dt, mouthVal, blinkMult, isSpeaking);
+      this._renderGL345(state);
+    } else if (this.cubismVersion === 2 && this.model2) {
+      this._updateCubism21(dt, mouthVal, blinkMult, isSpeaking);
+      this._renderGL21(state);
+    }
+  }
+
+  _updateCubism345(dt, mouthVal, blinkMult, isSpeaking) {
+    const p = this.model.parameters;
+    for (let i = 0; i < p.count; i++) p.values[i] = p.defaultValues[i];
+
+    this._lastMotionPartTargets.clear();
+    if (this.prevMotion) this._applyMotionCurves3(this.prevMotion, this.prevMotion.weight);
+    if (this.activeMotion) this._applyMotionCurves3(this.activeMotion, this.activeMotion.weight);
+
+    if (this.microMotionEnabled && this.paramMap.has("ParamBreath")) {
+      const bIdx = this.paramMap.get("ParamBreath");
+      if (Math.abs(p.values[bIdx] - p.defaultValues[bIdx]) < 0.001) {
+        p.values[bIdx] = (Math.sin(this._breathTime * 1.9) + 1) * 0.5;
+      }
+    }
+
+    if (this.activeExpression) {
+      const fadeIn = Math.max(0.2, Number(this.activeExpression.FadeInTime || 0.45));
+      this.activeExprWeight = Math.min(1, this.activeExprWeight + dt / fadeIn);
+      this._applyExpression3(this.activeExpression, this.activeExprWeight);
+    }
+    if (this.prevExpression) {
+      const fadeOut = Math.max(0.2, Number(this.prevExpression.FadeOutTime || 0.45));
+      this.prevExprWeight = Math.max(0, this.prevExprWeight - dt / fadeOut);
+      if (this.prevExprWeight <= 0.001) this.prevExpression = null;
+      else this._applyExpression3(this.prevExpression, this.prevExprWeight);
+    }
+
+    if (Math.abs(this._gazeX) > 0.0005 || Math.abs(this._gazeY) > 0.0005) {
+      this._addParam3("ParamEyeBallX", this._gazeX * 0.95);
+      this._addParam3("ParamEyeBallY", this._gazeY * 0.85);
+      this._addParam3("ParamEyeBallLX", this._gazeX * 0.95);
+      this._addParam3("ParamEyeBallLY", this._gazeY * 0.85);
+      this._addParam3("ParamEyeBallRX", this._gazeX * 0.95);
+      this._addParam3("ParamEyeBallRY", this._gazeY * 0.85);
+      this._addParam3("ParamAngleX", this._gazeX * 22.0);
+      this._addParam3("ParamAngleY", this._gazeY * 16.0);
+      this._addParam3("ParamAngleZ", this._gazeX * this._gazeY * -8.0);
+      this._addParam3("ParamBodyAngleX", this._gazeX * 6.0);
+    }
+
+    if (mouthVal > 0 || isSpeaking) {
+      this._speakTime += dt * (5.2 + mouthVal * 4.5);
+      for (const idx of this.lipSyncParams) {
+        const range = p.maximumValues[idx] - p.minimumValues[idx];
+        p.values[idx] = Math.max(p.minimumValues[idx], Math.min(p.maximumValues[idx], mouthVal * (range || 1)));
+      }
+      if (this.paramMap.has("ParamJawOpen")) this._setParam3("ParamJawOpen", mouthVal * 0.85, 0.85);
+      if (this.paramMap.has("ParamA") && this.paramMap.has("ParamO")) {
+        const vowelWave = (Math.sin(this._speakTime) + 1) * 0.5;
+        this._setParam3("ParamA", mouthVal * (0.35 + 0.55 * vowelWave), 0.75);
+        this._setParam3("ParamO", mouthVal * (0.35 + 0.55 * (1 - vowelWave)), 0.75);
+      }
+      if (this.microMotionEnabled && isSpeaking) {
+        this._addParam3("ParamAngleY", Math.sin(this._speakTime * 0.65) * 2.8 * Math.min(1, mouthVal + 0.2));
+        this._addParam3("ParamAngleZ", Math.sin(this._speakTime * 0.35) * 2.2 * Math.min(1, mouthVal + 0.2));
+      }
+    }
+
+    if (this.autoBlink && this.eyeBlinkParams.length && blinkMult < 0.999) {
+      for (const idx of this.eyeBlinkParams) p.values[idx] *= blinkMult;
+    }
+
+    if (this.physics) this.physics.evaluate(this.model, dt);
+
+    // Pose 3 mutually-exclusive part-group fading
+    if (this.pose) {
+      this.pose.update(
+        dt,
+        (id) => this._getPartOpacity3(id),
+        (id, v) => this._setPartOpacity3(id, v),
+        (id) => (this._lastMotionPartTargets.has(id) ? this._lastMotionPartTargets.get(id) : null)
+      );
+    }
+
+    this.model.update();
+  }
+
+  _updateCubism21(dt, mouthVal, blinkMult, isSpeaking) {
+    const m = this.model2;
+    m.loadParam();
+    this._lastMotionPartTargets.clear();
+
+    if (this.motionMgr2 && !this.motionMgr2.isFinished()) {
+      this.motionMgr2.updateParam(m);
+    } else if (this.activeMotion || this.prevMotion) {
+      if (this.prevMotion) this._applyMotionCurves2(this.prevMotion, this.prevMotion.weight);
+      if (this.activeMotion) this._applyMotionCurves2(this.activeMotion, this.activeMotion.weight);
+    }
+    m.saveParam();
+
+    if (this.microMotionEnabled) {
+      m.setParamFloat("PARAM_BREATH", (Math.sin(this._breathTime * 1.9) + 1) * 0.5, 0.5);
+    }
+
+    if (this.activeExpression) {
+      const fadeIn = Math.max(0.2, Number(this.activeExpression.fade_in || 450) / 1000.0);
+      this.activeExprWeight = Math.min(1, this.activeExprWeight + dt / fadeIn);
+      this._applyExpression2(this.activeExpression, this.activeExprWeight);
+    }
+    if (this.prevExpression) {
+      const fadeOut = Math.max(0.2, Number(this.prevExpression.fade_out || 450) / 1000.0);
+      this.prevExprWeight = Math.max(0, this.prevExprWeight - dt / fadeOut);
+      if (this.prevExprWeight <= 0.001) this.prevExpression = null;
+      else this._applyExpression2(this.prevExpression, this.prevExprWeight);
+    }
+
+    if (Math.abs(this._gazeX) > 0.0005 || Math.abs(this._gazeY) > 0.0005) {
+      m.addToParamFloat("PARAM_EYE_BALL_X", this._gazeX * 0.95);
+      m.addToParamFloat("PARAM_EYE_BALL_Y", this._gazeY * 0.85);
+      m.addToParamFloat("PARAM_ANGLE_X", this._gazeX * 22.0);
+      m.addToParamFloat("PARAM_ANGLE_Y", this._gazeY * 16.0);
+      m.addToParamFloat("PARAM_ANGLE_Z", this._gazeX * this._gazeY * -8.0);
+      m.addToParamFloat("PARAM_BODY_ANGLE_X", this._gazeX * 6.0);
+    }
+
+    if (mouthVal > 0 || isSpeaking) {
+      m.setParamFloat("PARAM_MOUTH_OPEN_Y", mouthVal, 1.0);
+    }
+
+    if (this.autoBlink && blinkMult < 0.999) {
+      m.multParamFloat("PARAM_EYE_L_OPEN", blinkMult, 1.0);
+      m.multParamFloat("PARAM_EYE_R_OPEN", blinkMult, 1.0);
+    }
+
+    const nowMs = Date.now();
+    for (const ph of this.physics2) ph.update(m, nowMs);
+
+    if (this.pose) {
+      this.pose.update(
+        dt,
+        (id) => m.getPartsOpacity(id),
+        (id, v) => m.setPartsOpacity(id, v),
+        (id) => (this._lastMotionPartTargets.has(id) ? this._lastMotionPartTargets.get(id) : null)
+      );
+    }
+
+    m.update();
+  }
+
+  _renderGL345(state = {}) {
     const gl = this.gl;
     const w = this.canvas.width;
     const h = this.canvas.height;
@@ -1469,11 +2211,8 @@ export class Live2DStageController {
     const Utils = this.core.Utils;
     const count = d.count;
 
-    // Sort drawables by renderOrder ascending
     const sorted = new Int32Array(count);
-    for (let i = 0; i < count; i++) {
-      sorted[d.renderOrders[i]] = i;
-    }
+    for (let i = 0; i < count; i++) sorted[d.renderOrders[i]] = i;
 
     let lastMaskKey = "";
     const maskProg = this._programs.mask;
@@ -1484,8 +2223,7 @@ export class Live2DStageController {
       if (!Utils.hasIsVisibleBit(d.dynamicFlags[i])) continue;
       const opacity = d.opacities[i];
       if (opacity <= 0.001) continue;
-      const texIdx = d.textureIndices[i];
-      const tex = this.textures[texIdx];
+      const tex = this.textures[d.textureIndices[i]];
       if (!tex) continue;
 
       const maskCount = d.maskCounts[i];
@@ -1493,12 +2231,9 @@ export class Live2DStageController {
       if (useMask) {
         const maskList = d.masks[i];
         let key = "";
-        for (let m = 0; m < maskCount; m++) {
-          key += (m ? "," : "") + maskList[m];
-        }
+        for (let m = 0; m < maskCount; m++) key += (m ? "," : "") + maskList[m];
         if (key !== lastMaskKey) {
           lastMaskKey = key;
-          // Render mask drawables into offscreen Mask FBO
           gl.bindFramebuffer(gl.FRAMEBUFFER, this._maskFbo);
           gl.viewport(0, 0, this._maskSize, this._maskSize);
           gl.clearColor(0, 0, 0, 0);
@@ -1519,13 +2254,11 @@ export class Live2DStageController {
             gl.drawElements(gl.TRIANGLES, d.indexCounts[mi], gl.UNSIGNED_SHORT, 0);
           }
 
-          // Restore main / scene render target
           gl.bindFramebuffer(gl.FRAMEBUFFER, useGhostPass ? this._sceneFbo : null);
           gl.viewport(0, 0, w, h);
         }
       }
 
-      // Set blend mode from constantFlags
       const cflag = d.constantFlags[i];
       if (Utils.hasBlendAdditiveBit(cflag)) {
         gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ZERO, gl.ONE);
@@ -1542,7 +2275,6 @@ export class Live2DStageController {
       gl.uniform1f(drawProg.uUseMask, useMask ? 1.0 : 0.0);
       gl.uniform1f(drawProg.uInvertMask, Utils.hasIsInvertedMaskBit(cflag) ? 1.0 : 0.0);
 
-      // Cubism 4.2 / 5 Multiply & Screen Colors
       const mc = d.multiplyColors;
       const sc = d.screenColors;
       if (mc && mc.length >= (i + 1) * 4) {
@@ -1570,30 +2302,68 @@ export class Live2DStageController {
       gl.drawElements(gl.TRIANGLES, d.indexCounts[i], gl.UNSIGNED_SHORT, 0);
     }
 
-    // Optional F3 Ghost Cutout fullscreen composite pass
+    if (useGhostPass) this._renderGhostComposite(w, h, state);
+  }
+
+  _renderGL21(state = {}) {
+    const gl = this.gl;
+    const w = this.canvas.width;
+    const h = this.canvas.height;
+    if (w <= 0 || h <= 0) return;
+
+    const ghostStrength = Number(state.ghostStrength || 0);
+    const useGhostPass = ghostStrength > 0.001;
+    const tf2 = this._computeTransform2(w, h);
+    const mat4 = new Float32Array([
+      tf2.sx, 0, 0, 0,
+      0, tf2.sy, 0, 0,
+      0, 0, 1, 0,
+      tf2.tx, tf2.ty, 0, 1,
+    ]);
+
     if (useGhostPass) {
-      const gp = this._programs.ghost;
+      this._ensureSceneFbo(w, h);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this._sceneFbo);
+    } else {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.viewport(0, 0, w, h);
-      gl.clearColor(0, 0, 0, 0);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-
-      gl.useProgram(gp.prog);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, this._sceneTex);
-      gl.uniform1i(gp.uSceneTex, 0);
-      gl.uniform2f(gp.uResolution, w, h);
-      gl.uniform2f(gp.uCursor, Number(state.localCursorX || -9999), Number(state.localCursorY || -9999));
-      gl.uniform1f(gp.uGhostStrength, ghostStrength);
-      gl.uniform1f(gp.uRadius, Number(state.ghostRadiusPx || 95));
-      gl.uniform1f(gp.uFeather, Number(state.ghostFeatherPx || 48));
-
-      gl.bindBuffer(gl.ARRAY_BUFFER, this._buffers.quad);
-      gl.enableVertexAttribArray(gp.aPos);
-      gl.vertexAttribPointer(gp.aPos, 2, gl.FLOAT, false, 0, 0);
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }
+    gl.viewport(0, 0, w, h);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.disable(gl.DEPTH_TEST);
+    gl.enable(gl.BLEND);
+    gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+
+    window.Live2D.setGL(gl);
+    this.model2.setMatrix(mat4);
+    this.model2.draw();
+
+    if (useGhostPass) this._renderGhostComposite(w, h, state);
+  }
+
+  _renderGhostComposite(w, h, state) {
+    const gl = this.gl;
+    const gp = this._programs.ghost;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, w, h);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+
+    gl.useProgram(gp.prog);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this._sceneTex);
+    gl.uniform1i(gp.uSceneTex, 0);
+    gl.uniform2f(gp.uResolution, w, h);
+    gl.uniform2f(gp.uCursor, Number(state.localCursorX || -9999), Number(state.localCursorY || -9999));
+    gl.uniform1f(gp.uGhostStrength, Number(state.ghostStrength || 0));
+    gl.uniform1f(gp.uRadius, Number(state.ghostRadiusPx || 95));
+    gl.uniform1f(gp.uFeather, Number(state.ghostFeatherPx || 48));
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._buffers.quad);
+    gl.enableVertexAttribArray(gp.aPos);
+    gl.vertexAttribPointer(gp.aPos, 2, gl.FLOAT, false, 0, 0);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 
   _bindDrawableGeometry(gl, progInfo, d, idx) {
@@ -1613,6 +2383,7 @@ export class Live2DStageController {
 
   deactivate() {
     this.active = false;
+    this.soundPlayer.stop();
     if (this.canvas) {
       this.canvas.style.display = "none";
       if (this.gl) {
@@ -1624,6 +2395,7 @@ export class Live2DStageController {
   }
 
   disposeModel() {
+    this.soundPlayer.stop();
     if (this.gl) {
       for (const tex of this.textures) {
         if (tex) this.gl.deleteTexture(tex);
@@ -1638,7 +2410,16 @@ export class Live2DStageController {
       try { this.moc.release(); } catch {}
       this.moc = null;
     }
+    this.model2 = null;
+    this.motionMgr2 = null;
     this.physics = null;
+    this.physics2 = [];
+    this.pose = null;
+    this.hitAreas = [];
+    this.lastHitAreaName = null;
+    this.artMeshUserData.clear();
+    this.firedUserDataEvents = [];
+    this.cubismVersion = 0;
     this.activeMotion = null;
     this.prevMotion = null;
     this.activeExpression = null;

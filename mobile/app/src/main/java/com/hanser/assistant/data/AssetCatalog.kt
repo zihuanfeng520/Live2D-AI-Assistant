@@ -49,7 +49,7 @@ class AssetCatalog(private val context: Context) {
     private val audioExts = setOf(".mp3", ".wav", ".ogg", ".m4a", ".flac")
     private val allowedAssetExts = setOf(
         ".pmx", ".vrm", ".glb", ".gltf", ".bin", ".webp",
-        ".moc3", ".json",
+        ".moc3", ".moc", ".mtn", ".json",
         ".vmd", ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".spa", ".sph",
         ".wav", ".mp3", ".ogg", ".m4a", ".flac"
     )
@@ -71,11 +71,26 @@ class AssetCatalog(private val context: Context) {
         return "/assets/$category/$encoded"
     }
 
-    private fun findLive2dModel3(folder: File): File? =
-        folder.walkTopDown()
+    private fun findLive2dModel3(folder: File): File? {
+        val v3 = folder.walkTopDown()
             .filter { it.isFile && it.name.lowercase().endsWith(".model3.json") }
             .sortedWith(compareBy({ it.relativeTo(folder).path.count { c -> c == File.separatorChar } }, { it.name.lowercase() }))
             .firstOrNull()
+        if (v3 != null) return v3
+        val hasMoc = folder.walkTopDown().any { it.isFile && it.extension.equals("moc", true) }
+        if (hasMoc) {
+            val cands = folder.walkTopDown()
+                .filter { it.isFile && (it.name.equals("model.json", true) || it.name.lowercase().endsWith(".model.json")) }
+                .sortedWith(compareBy({ it.relativeTo(folder).path.count { c -> c == File.separatorChar } }, { it.name.lowercase() }))
+            for (f in cands) {
+                try {
+                    val txt = f.readText(Charsets.UTF_8)
+                    if (txt.contains(".moc", ignoreCase = true)) return f
+                } catch (_: Exception) {}
+            }
+        }
+        return null
+    }
 
     /** Resolves an asset path under /assets/{category}/{relPath} from user files first, then APK assets. */
     fun openAssetStream(category: String, relPath: String): Pair<InputStream, Long>? {
@@ -558,16 +573,19 @@ class AssetCatalog(private val context: Context) {
         val safeName = sanitizeId(fileName.substringBeforeLast('.'))
         val allEntries = extractZipEntriesI18n(zipBytes)
 
-        val hasLive2d = allEntries.any { it.first.lowercase().endsWith(".model3.json") }
+        val hasLive2d = allEntries.any {
+            val l = it.first.lowercase()
+            l.endsWith(".model3.json") || l.endsWith(".moc")
+        }
         val has3d = allEntries.any {
             val l = it.first.lowercase()
             l.endsWith(".pmx") || l.endsWith(".vrm") || l.endsWith(".glb") || l.endsWith(".gltf")
         }
-        require(hasLive2d || has3d) { "壓縮檔內找不到任何 .pmx / .vrm / .glb / .gltf 或 Live2D (.model3.json) 模型檔案。" }
+        require(hasLive2d || has3d) { "壓縮檔內找不到任何 .pmx / .vrm / .glb / .gltf 或 Live2D (.model3.json / .moc) 模型檔案。" }
 
         val isLive2d = hasLive2d && !has3d
         val allowed = if (isLive2d) {
-            setOf(".moc3", ".json", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".txt")
+            setOf(".moc3", ".moc", ".mtn", ".json", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".txt", ".wav", ".mp3", ".ogg")
         } else {
             setOf(".pmx", ".vrm", ".glb", ".gltf", ".bin", ".webp", ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".spa", ".sph", ".txt")
         }

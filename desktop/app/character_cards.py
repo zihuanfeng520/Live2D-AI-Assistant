@@ -215,11 +215,12 @@ class CharacterCardManager:
                     or any(folder.glob("*.glb"))
                     or any(folder.glob("*.gltf"))
                     or any(folder.rglob("*.model3.json"))
+                    or any(folder.rglob("*.moc"))
                 ):
                     ids.append(folder.name)
         if live2d_root.is_dir():
             for folder in sorted(live2d_root.iterdir()):
-                if folder.is_dir() and any(folder.rglob("*.model3.json")):
+                if folder.is_dir() and (any(folder.rglob("*.model3.json")) or any(folder.rglob("*.moc"))):
                     mid = folder.name if folder.name not in ids else f"l2d_{folder.name}"
                     ids.append(mid)
         return ids
@@ -477,7 +478,8 @@ class CharacterCardManager:
             ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".spa", ".sph", ".txt",
         }
         allowed_live2d_exts = {
-            ".moc3", ".json", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".txt",
+            ".moc3", ".moc", ".mtn", ".json", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".txt",
+            ".wav", ".mp3", ".ogg",
         }
         import io
 
@@ -491,10 +493,13 @@ class CharacterCardManager:
                     continue
                 decoded_members.append((m, dname))
 
-            has_live2d = any(dname.lower().endswith(".model3.json") for _, dname in decoded_members)
+            has_live2d = any(
+                dname.lower().endswith(".model3.json") or dname.lower().endswith(".moc")
+                for _, dname in decoded_members
+            )
             has_3d = any(Path(dname).suffix.lower() in (".pmx", ".vrm", ".glb", ".gltf") for _, dname in decoded_members)
             if not has_live2d and not has_3d:
-                raise ValueError("壓縮檔內找不到任何 .pmx / .vrm / .glb / .gltf 或 Live2D (.model3.json) 模型檔案。")
+                raise ValueError("壓縮檔內找不到任何 .pmx / .vrm / .glb / .gltf 或 Live2D (.model3.json / .moc) 模型檔案。")
 
             is_live2d = has_live2d and not has_3d
             target_root_name = "live2d" if is_live2d else "pmx"
