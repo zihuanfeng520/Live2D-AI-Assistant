@@ -1046,6 +1046,12 @@ export class Live2DStageController {
     this._dragOriginPanX = 0;
     this._dragOriginPanY = 0;
 
+    // Touch reaction spring & emotion lifecycle
+    this._touchReact = null;
+    this._pendingEmotionReset = false;
+    this._onEmotionComplete = null;
+    this._textSpeakPhase = 0;
+
     this._bindCanvasControls();
   }
 
@@ -1069,7 +1075,7 @@ export class Live2DStageController {
       if (!this._dragging || !this.active) return;
       const dx = e.clientX - this._dragStartX;
       const dy = e.clientY - this._dragStartY;
-      if (Math.hypot(dx, dy) > 4) this._dragMoved = true;
+      if (Math.hypot(dx, dy) > 10) this._dragMoved = true;
       if (!this._dragMoved) return;
       const rect = this.canvas.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
@@ -1082,6 +1088,9 @@ export class Live2DStageController {
     });
     window.addEventListener("pointerup", () => {
       this._dragging = false;
+      setTimeout(() => {
+        this._dragMoved = false;
+      }, 0);
     });
     this.canvas.addEventListener(
       "wheel",
@@ -1831,8 +1840,19 @@ export class Live2DStageController {
     return null;
   }
 
-  setEmotion(emotion = "neutral") {
+  triggerTouchReaction(zone = "head") {
+    this._touchReact = {
+      zone: zone === "head" ? "head" : "body",
+      time: 0,
+      duration: zone === "head" ? 1.15 : 0.95,
+    };
+  }
+
+  setEmotion(emotion = "neutral", options = {}) {
     this.currentEmotion = emotion || "neutral";
+    this._pendingEmotionReset = Boolean(options?.resetEmotion);
+    this._onEmotionComplete = typeof options?.onComplete === "function" ? options.onComplete : null;
+    const loop = Boolean(options?.loop);
 
     const expr = this._findMatchingExpression(this.currentEmotion);
     if (expr !== this.activeExpression) {
@@ -1843,18 +1863,20 @@ export class Live2DStageController {
     }
 
     if (this.currentEmotion === "neutral") {
+      this._pendingEmotionReset = false;
+      this._onEmotionComplete = null;
       this.playIdleMotion(0);
       return;
     }
     const native = this.nativeMotions.get(this.currentEmotion.toLowerCase());
     if (native && native.length) {
       const pick = native[Math.floor(Math.random() * native.length)];
-      this._startMotionEntry(this.currentEmotion, pick, false);
+      this._startMotionEntry(this.currentEmotion, pick, loop);
       return;
     }
     const uni = this.universalMotions.get(this.currentEmotion);
     if (uni) {
-      this._startMotionEntry(this.currentEmotion, { data: uni, soundUrl: null }, false);
+      this._startMotionEntry(this.currentEmotion, { data: uni, soundUrl: null }, loop);
     }
   }
 
@@ -1880,8 +1902,9 @@ export class Live2DStageController {
    * Exact HitAreas mesh polygon hit-testing (Cubism 3/4/5 & Cubism 2.1), with automatic
    * Tap<AreaName> native motion triggering and proportional fallback when HitAreas is absent.
    */
-  hitTestTouchZone(clientX, clientY) {
-    if (!this.active || !this.canvas || this._dragMoved) return null;
+  hitTestTouchZone(clientX, clientY, opts = {}) {
+    if (!this.active || !this.canvas) return null;
+    if (!opts?.ignoreDragCheck && this._dragMoved) return null;
     const rect = this.canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return null;
     const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
@@ -1902,18 +1925,21 @@ export class Live2DStageController {
           if (hitTestMesh2D(mx, my, d.vertexPositions[dIdx], d.indices[dIdx])) {
             this.lastHitAreaName = area.name;
             this._triggerTapMotionForArea(area.name);
+            this.triggerTouchReaction(area.zone);
             return area.zone;
           }
         }
       }
 
-      // 2. Fallback to visible model bounding box proportion
+      // 2. Fallback to visible model bounding box proportion (generous silhouette margin)
       const b = this.modelBounds;
-      if (mx < b.minX - b.w * 0.1 || mx > b.maxX + b.w * 0.1 || my < b.minY - b.h * 0.05 || my > b.maxY + b.h * 0.05) {
+      if (mx < b.minX - b.w * 0.22 || mx > b.maxX + b.w * 0.22 || my < b.minY - b.h * 0.08 || my > b.maxY + b.h * 0.08) {
         return null;
       }
       const normY = (my - b.minY) / Math.max(0.01, b.h);
-      return normY > 0.66 ? "head" : "body";
+      const zone = normY > 0.64 ? "head" : "body";
+      this.triggerTouchReaction(zone);
+      return zone;
     }
 
     if (this.cubismVersion === 2 && this.model2) {
@@ -1930,12 +1956,15 @@ export class Live2DStageController {
           if (hitTestMesh2D(mx, my, pts, idxs)) {
             this.lastHitAreaName = area.name;
             this._triggerTapMotionForArea(area.name);
+            this.triggerTouchReaction(area.zone);
             return area.zone;
           }
         }
       }
       if (mx < 0 || mx > this.model2CanvasW || my < 0 || my > this.model2CanvasH) return null;
-      return my < this.model2CanvasH * 0.36 ? "head" : "body";
+      const zone = my < this.model2CanvasH * 0.36 ? "head" : "body";
+      this.triggerTouchReaction(zone);
+      return zone;
     }
 
     return null;
@@ -2120,7 +2149,21 @@ export class Live2DStageController {
           }
         }
       } else if (this.activeMotion.time >= this.activeMotion.duration) {
+        const doneCb = this._onEmotionComplete;
+        const shouldReset = this._pendingEmotionReset;
+        this._onEmotionComplete = null;
+        this._pendingEmotionReset = false;
+        if (shouldReset && this.activeExpression) {
+          this.prevExpression = this.activeExpression;
+          this.prevExprWeight = this.activeExprWeight;
+          this.activeExpression = null;
+          this.activeExprWeight = 0;
+          this.currentEmotion = "neutral";
+        }
         this.playIdleMotion(this.currentIdleIdx);
+        if (typeof doneCb === "function") {
+          try { doneCb(); } catch {}
+        }
       }
     }
     if (this.prevMotion) {
@@ -2174,12 +2217,36 @@ export class Live2DStageController {
     this._gazeX += (targetGazeX - this._gazeX) * gazeSmooth;
     this._gazeY += (targetGazeY - this._gazeY) * gazeSmooth;
 
-    // Combined Lip Sync: TTS AudioEngine + Motion Embedded Sound!
+    // Combined Lip Sync: TTS AudioEngine + Motion Embedded Sound + Streaming Text Fallback!
     const soundMouth = this.soundPlayer.getMouthLevel(this.lipSyncGain);
-    const rawMouth = Math.max(0, Math.min(1, Math.max(Number(state.mouthOpen || 0), soundMouth)));
-    const mouthRate = rawMouth > this._mouthSmooth ? 24.0 : 12.0;
-    this._mouthSmooth += (rawMouth - this._mouthSmooth) * Math.min(1, dt * mouthRate);
+    const rawAudio = Math.max(0, Math.min(1, Math.max(Number(state.mouthOpen || 0), soundMouth)));
+    const isAudioSpeaking = Boolean(state.isSpeaking || this.soundPlayer.isPlaying);
+    const isTextSpeaking = Boolean(state.textSpeaking);
+    let targetMouth = rawAudio > 0.01 ? Math.min(1, Math.pow(rawAudio, 0.72) * 1.08) : 0;
+
+    // Gentle syllable cadence when audio is actively playing a quiet syllable or streaming text without audio
+    if (targetMouth < 0.06 && (isAudioSpeaking || isTextSpeaking)) {
+      this._textSpeakPhase += dt * 11.5;
+      const wave =
+        0.5 +
+        0.35 * Math.sin(this._textSpeakPhase) +
+        0.22 * Math.sin(this._textSpeakPhase * 1.73 + 0.8);
+      targetMouth = Math.max(targetMouth, Math.max(0.08, Math.min(0.76, wave * (isAudioSpeaking ? 0.55 : 0.72))));
+    } else if (!isAudioSpeaking && !isTextSpeaking) {
+      this._textSpeakPhase = 0;
+    }
+
+    const mouthRate = targetMouth > this._mouthSmooth ? 26.0 : 14.0;
+    this._mouthSmooth += (targetMouth - this._mouthSmooth) * Math.min(1, dt * mouthRate);
     const mouthVal = this._mouthSmooth > 0.01 ? this._mouthSmooth : 0;
+
+    // Advance procedural touch reaction impulse (head-pat / body-poke)
+    if (this._touchReact) {
+      this._touchReact.time += dt;
+      if (this._touchReact.time >= this._touchReact.duration) {
+        this._touchReact = null;
+      }
+    }
 
     // Auto-blink multiplier (1.0 = open, 0.0 = closed)
     let blinkMult = 1.0;
@@ -2197,7 +2264,7 @@ export class Live2DStageController {
     }
 
     this._breathTime += dt;
-    return { mouthVal, blinkMult, isSpeaking: Boolean(state.isSpeaking || this.soundPlayer.isPlaying) };
+    return { mouthVal, blinkMult, isSpeaking: Boolean(isAudioSpeaking || isTextSpeaking) };
   }
 
   updateAndRender(delta, state = {}) {
@@ -2255,17 +2322,43 @@ export class Live2DStageController {
       this._addParam3("ParamBodyAngleX", this._gazeX * 6.0);
     }
 
+    // Procedural immediate touch reaction bounce (unmistakable head-pat & body-poke feedback)
+    if (this._touchReact) {
+      const tr = this._touchReact;
+      const u = Math.min(1, tr.time / Math.max(0.1, tr.duration));
+      const env = Math.sin(u * Math.PI) * Math.exp(-u * 1.4);
+      if (tr.zone === "head") {
+        // Happy squishy nod + tilt + smiling eyes + rosy cheek
+        const nod = Math.sin(u * Math.PI * 2.5) * Math.exp(-u * 1.6);
+        this._addParam3("ParamAngleY", -12.0 * env + 5.0 * nod);
+        this._addParam3("ParamAngleZ", 10.5 * Math.sin(u * Math.PI * 2.0) * Math.exp(-u * 1.2));
+        this._addParam3("ParamBodyAngleY", -4.0 * env);
+        this._setParam3("ParamEyeLSmile", Math.min(1, env * 1.45), 0.85);
+        this._setParam3("ParamEyeRSmile", Math.min(1, env * 1.45), 0.85);
+        this._setParam3("ParamCheek", Math.min(1, env * 1.3), 0.8);
+      } else {
+        // Playful startled bounce + sway + brief blush
+        const jolt = Math.sin(u * Math.PI * 3.0) * Math.exp(-u * 1.8);
+        this._addParam3("ParamBodyAngleZ", 9.0 * jolt);
+        this._addParam3("ParamAngleZ", -11.0 * jolt);
+        this._addParam3("ParamAngleY", 9.0 * Math.sin(u * Math.PI) * Math.exp(-u * 1.3));
+        this._setParam3("ParamCheek", Math.min(1, env * 1.15), 0.75);
+      }
+    }
+
     if (mouthVal > 0 || isSpeaking) {
-      this._speakTime += dt * (5.2 + mouthVal * 4.5);
+      this._speakTime += dt * (5.6 + mouthVal * 5.0);
       for (const idx of this.lipSyncParams) {
         const range = p.maximumValues[idx] - p.minimumValues[idx];
-        p.values[idx] = Math.max(p.minimumValues[idx], Math.min(p.maximumValues[idx], mouthVal * (range || 1)));
+        const minV = p.minimumValues[idx];
+        const target = minV + mouthVal * (range || 1);
+        p.values[idx] = Math.max(minV, Math.min(p.maximumValues[idx], target));
       }
-      if (this.paramMap.has("ParamJawOpen")) this._setParam3("ParamJawOpen", mouthVal * 0.85, 0.85);
+      if (this.paramMap.has("ParamJawOpen")) this._setParam3("ParamJawOpen", mouthVal * 0.9, 0.85);
       if (this.paramMap.has("ParamA") && this.paramMap.has("ParamO")) {
         const vowelWave = (Math.sin(this._speakTime) + 1) * 0.5;
-        this._setParam3("ParamA", mouthVal * (0.35 + 0.55 * vowelWave), 0.75);
-        this._setParam3("ParamO", mouthVal * (0.35 + 0.55 * (1 - vowelWave)), 0.75);
+        this._setParam3("ParamA", mouthVal * (0.4 + 0.55 * vowelWave), 0.8);
+        this._setParam3("ParamO", mouthVal * (0.3 + 0.5 * (1 - vowelWave)), 0.75);
       }
       if (this.microMotionEnabled && isSpeaking) {
         this._addParam3("ParamAngleY", Math.sin(this._speakTime * 0.65) * 2.8 * Math.min(1, mouthVal + 0.2));

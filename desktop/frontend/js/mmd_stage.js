@@ -228,6 +228,7 @@ export class MMDStage {
     this._idleGazePitch = 0;
     this._camAnim = null; // Smooth camera preset transition state
     this._renderPaused = false;
+    this._textSpeakingUntil = 0;
     this._maxFps = 0; // 0 = uncapped native vsync; >0 = low-power game mode FPS cap
     this._lastFrameMs = 0;
     this._gamePaused = false;
@@ -398,13 +399,17 @@ export class MMDStage {
     }
   }
 
+  setTextSpeaking(active, holdMs = 850) {
+    this._textSpeakingUntil = active ? performance.now() + Math.max(200, holdMs) : 0;
+  }
+
   /**
    * Raycasts a CSS pointer coordinate against the 3D character mesh and classifies whether
    * the user clicked the character's head ('head'), body ('body'), or empty space (null).
    */
-  hitTestCharacter(clientX, clientY) {
+  hitTestCharacter(clientX, clientY, opts = {}) {
     if (this.isLive2DMode && this.live2d?.active) {
-      return this.live2d.hitTestTouchZone(clientX, clientY);
+      return this.live2d.hitTestTouchZone(clientX, clientY, opts);
     }
     if (!this.mesh && !this.isStarterMode) return null;
     const rect = this.canvas.getBoundingClientRect();
@@ -1213,7 +1218,7 @@ export class MMDStage {
       : "neutral";
     this.currentEmotion = valid;
     if (this.isLive2DMode && this.live2d?.active) {
-      this.live2d.setEmotion(valid);
+      this.live2d.setEmotion(valid, options);
       return;
     }
     if (this.isStarterMode && this.starterAvatar) {
@@ -1501,8 +1506,9 @@ export class MMDStage {
         cursorCssX: this.cursorCssX,
         cursorCssY: this.cursorCssY,
         cursorRecent,
-        mouthOpen: Math.min(1, mouthLevel * 1.15),
+        mouthOpen: Math.min(1, mouthLevel * 1.2),
         isSpeaking: Boolean(this.audioEngine && this.audioEngine.isPlaying),
+        textSpeaking: performance.now() < this._textSpeakingUntil,
         ghostStrength: this.ghostStrength,
         localCursorX: (this.cursorCssX - rectL2d.left) * dprL2d,
         localCursorY: (this.cursorCssY - rectL2d.top) * dprL2d,

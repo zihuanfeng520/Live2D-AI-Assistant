@@ -7,6 +7,7 @@ import logging
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 from pathlib import Path
@@ -16,6 +17,61 @@ from app.config import AppConfig
 from app.paths import get_models_cache_dir
 
 logger = logging.getLogger(__name__)
+
+_SR_PATCHED = False
+
+
+def _win_no_window_kwargs() -> dict:
+    """Returns Windows subprocess kwargs that strictly suppress any console window flash."""
+    if sys.platform != "win32":
+        return {}
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = subprocess.SW_HIDE
+    return {
+        "creationflags": subprocess.CREATE_NO_WINDOW,
+        "startupinfo": si,
+    }
+
+
+def _patch_speech_recognition_no_window() -> None:
+    """
+    Ensures SpeechRecognition's bundled flac-win32.exe never flashes a black console window
+    on Windows 11 (where STARTUPINFO SW_HIDE alone without CREATE_NO_WINDOW still flashes).
+    """
+    global _SR_PATCHED
+    if _SR_PATCHED or sys.platform != "win32":
+        return
+    try:
+        import speech_recognition as sr
+        import speech_recognition.audio as sr_audio
+
+        orig_popen = subprocess.Popen
+
+        class _SilentPopen(orig_popen):
+            def __init__(self, *args, **kwargs):
+                kwargs["creationflags"] = int(kwargs.get("creationflags", 0)) | subprocess.CREATE_NO_WINDOW
+                if "startupinfo" not in kwargs or kwargs["startupinfo"] is None:
+                    si = subprocess.STARTUPINFO()
+                    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                    si.wShowWindow = subprocess.SW_HIDE
+                    kwargs["startupinfo"] = si
+                super().__init__(*args, **kwargs)
+
+        if getattr(sr_audio, "subprocess", None) is subprocess:
+            # Replace only inside speech_recognition modules via lightweight proxy namespace
+            class _SilentSubprocessProxy:
+                def __getattr__(self, name):
+                    if name == "Popen":
+                        return _SilentPopen
+                    return getattr(subprocess, name)
+
+            proxy = _SilentSubprocessProxy()
+            sr_audio.subprocess = proxy
+            sr.subprocess = proxy
+        _SR_PATCHED = True
+    except Exception:
+        pass
 
 
 class STTError(RuntimeError):
@@ -50,9 +106,11 @@ class STTService:
             src.write_bytes(audio_bytes)
             proc = subprocess.run(
                 [ffmpeg, "-y", "-i", str(src), "-ar", "16000", "-ac", "1", "-f", "wav", str(dst)],
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
                 timeout=20,
+                **_win_no_window_kwargs(),
             )
             if proc.returncode != 0 or not dst.exists():
                 raise STTError("音訊轉檔失敗，請重新錄音再試一次。")
@@ -111,6 +169,7 @@ class STTService:
             import speech_recognition as sr
         except ImportError:
             raise STTError("尚未安裝 SpeechRecognition 套件，請改用 faster-whisper 或安裝套件。")
+        _patch_speech_recognition_no_window()
 
         recognizer = sr.Recognizer()
         with sr.AudioFile(io.BytesIO(wav_bytes)) as source:

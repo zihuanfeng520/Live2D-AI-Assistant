@@ -587,9 +587,9 @@ class TTSService:
             except Exception:
                 pass
         except Exception as exc:
-            logger.warning("TTS WebSocket bridge error (%s): %s", mode, exc)
+            logger.warning("TTS WebSocket bridge error (%s): %r", mode, exc)
             try:
-                await client_ws.send_json({"type": "error", "detail": f"WebSocket 串流連線中斷：{exc}"})
+                await client_ws.send_json({"type": "error", "detail": f"WebSocket 串流連線中斷：{exc or type(exc).__name__}"})
             except Exception:
                 pass
 

@@ -933,7 +933,7 @@ class HanserApp {
         const dy = e.clientY - tapDown.y;
         const dt = Date.now() - tapDown.t;
         tapDown = null;
-        if (this.config?.character?.touch_interaction_enabled !== false && Math.hypot(dx, dy) < 10 && dt < 340) {
+        if (this.config?.character?.touch_interaction_enabled !== false && Math.hypot(dx, dy) < 14 && dt < 550) {
           this.handleCharacterTouch(e.clientX, e.clientY);
         }
       });
@@ -1705,7 +1705,7 @@ class HanserApp {
   handleCharacterTouch(clientX, clientY) {
     const now = Date.now();
     if (now - this._lastTouchAt < 750 || this.isThinking) return;
-    const zone = this.stage.hitTestCharacter(clientX, clientY);
+    const zone = this.stage.hitTestCharacter(clientX, clientY, { ignoreDragCheck: true });
     if (!zone) return;
     this._lastTouchAt = now;
 
@@ -1760,6 +1760,7 @@ class HanserApp {
         resetEmotion: true,
         onComplete: () => this._scheduleIdleMotion(),
       });
+      this.stage.setTextSpeaking(true, Math.min(2600, Math.max(1100, pick.text.length * 130)));
       this.showSpeechBubble(pick.text, pick.emotion, baseLabel, 4800);
     }
   }
@@ -2168,6 +2169,9 @@ class HanserApp {
           const chunk = payload.text || "";
           streamedText += chunk;
           this.showSpeechBubble(streamedText, streamEmotion, "串流回覆中…", 0);
+          if (chunk && !this.audio.isPlaying) {
+            this.stage.setTextSpeaking(true, 900);
+          }
           if (useLiveWs && !liveWsFailed && chunk) {
             if (liveWsSessionId === null) {
               liveWsSessionId = this.audio.beginLiveStream(ttsMode, () => startHttpFallback());

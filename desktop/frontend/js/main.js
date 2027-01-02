@@ -969,8 +969,8 @@ class HanserApp {
           !e.altKey &&
           !e.ctrlKey &&
           this.config?.character?.touch_interaction_enabled !== false &&
-          Math.hypot(dx, dy) < 6 &&
-          dt < 320
+          Math.hypot(dx, dy) < 12 &&
+          dt < 550
         ) {
           this.handleCharacterTouch(e.clientX, e.clientY);
         }
@@ -1438,7 +1438,12 @@ class HanserApp {
     } else if (cur === "mic") {
       // State 1 -> State 2: Hands-Free continuous conversation mode
       if (this.voiceInput.isRecording) {
-        this.voiceInput.stop();
+        // Quick click-through (<1.4s) cancels transient mic capture cleanly without spawning STT/error toast
+        if (this.voiceInput.getRecordingDurationMs() < 1400) {
+          this.voiceInput.cancel();
+        } else {
+          this.voiceInput.stop();
+        }
       }
       this.voiceCycleMode = "handsfree";
       this._syncVoiceCycleButton(false);
@@ -1792,7 +1797,7 @@ class HanserApp {
   handleCharacterTouch(clientX, clientY) {
     const now = Date.now();
     if (now - this._lastTouchAt < 750 || this.isThinking) return;
-    const zone = this.stage.hitTestCharacter(clientX, clientY);
+    const zone = this.stage.hitTestCharacter(clientX, clientY, { ignoreDragCheck: true });
     if (!zone) return;
     this._lastTouchAt = now;
 
@@ -1847,6 +1852,7 @@ class HanserApp {
         resetEmotion: true,
         onComplete: () => this._scheduleIdleMotion(),
       });
+      this.stage.setTextSpeaking(true, Math.min(2600, Math.max(1100, pick.text.length * 130)));
       this.showSpeechBubble(pick.text, pick.emotion, baseLabel, 4800);
     }
   }
@@ -2297,6 +2303,9 @@ class HanserApp {
           const chunk = payload.text || "";
           streamedText += chunk;
           this.showSpeechBubble(streamedText, streamEmotion, "串流回覆中…", 0);
+          if (chunk && !this.audio.isPlaying) {
+            this.stage.setTextSpeaking(true, 900);
+          }
           if (useLiveWs && !liveWsFailed && chunk) {
             if (liveWsSessionId === null) {
               liveWsSessionId = this.audio.beginLiveStream(ttsMode, () => startHttpFallback());
@@ -2316,6 +2325,9 @@ class HanserApp {
           }
         } else if (evType === "done") {
           chatDone = true;
+          if (!ttsCanSpeak || this.config?.tts?.muted) {
+            this.stage.setTextSpeaking(false);
+          }
           if (liveWsSessionId !== null && !liveWsFailed) {
             flushLiveClause(true);
             this.audio.finishLiveStream(liveWsSessionId);

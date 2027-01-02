@@ -72,6 +72,8 @@ export class VoiceInputController {
     this.mediaStream = null;
     this.chunks = [];
     this.autoStopTimer = null;
+    this._recordStartedAt = 0;
+    this._discardNextStop = false;
 
     // Hands-free full-duplex VAD state
     this.handsFreeActive = false;
@@ -333,6 +335,8 @@ export class VoiceInputController {
         };
         this.mediaRecorder.onstop = () => this._handleRecordingComplete();
 
+        this._discardNextStop = false;
+        this._recordStartedAt = Date.now();
         this.mediaRecorder.start();
         this.isRecording = true;
         this._setState("recording");
@@ -373,6 +377,29 @@ export class VoiceInputController {
     this.isRecording = false;
   }
 
+  /**
+   * Aborts an active push-to-talk recording cleanly without uploading or transcribing
+   * (used when cycling quickly from Mic -> Continuous Conversation mode).
+   */
+  cancel() {
+    this._discardNextStop = true;
+    clearTimeout(this.autoStopTimer);
+    this.chunks = [];
+    if (this.mediaRecorder && this.mediaRecorder.state !== "inactive") {
+      try {
+        this.mediaRecorder.stop();
+      } catch (_) {}
+    } else {
+      this._cleanupStream();
+    }
+    this.isRecording = false;
+    this._setState(this.handsFreeActive ? "listening" : "idle");
+  }
+
+  getRecordingDurationMs() {
+    return this._recordStartedAt > 0 ? Math.max(0, Date.now() - this._recordStartedAt) : 0;
+  }
+
   _cleanupStream() {
     if (this.mediaStream) {
       for (const t of this.mediaStream.getTracks()) {
@@ -386,9 +413,17 @@ export class VoiceInputController {
   }
 
   async _handleRecordingComplete() {
+    const discard = this._discardNextStop;
+    this._discardNextStop = false;
     const mime = this.mediaRecorder?.mimeType || "audio/webm";
     const blob = new Blob(this.chunks, { type: mime });
+    this.chunks = [];
     this._cleanupStream();
+
+    if (discard) {
+      this._setState(this.handsFreeActive ? "listening" : "idle");
+      return;
+    }
 
     if (blob.size < 400) {
       this._setState(this.handsFreeActive ? "listening" : "idle");

@@ -190,6 +190,7 @@ export class WebMMDStage {
     this._raycaster = new THREE.Raycaster();
     this._rayNdc = new THREE.Vector2();
 
+    this._textSpeakingUntil = 0;
     this._setupLoader();
     this._clock = new THREE.Clock();
     this._onResize = () => this.resize();
@@ -265,9 +266,13 @@ export class WebMMDStage {
     this._lastCursorMs = performance.now();
   }
 
-  hitTest(clientX, clientY) {
+  setTextSpeaking(active, holdMs = 850) {
+    this._textSpeakingUntil = active ? performance.now() + Math.max(200, holdMs) : 0;
+  }
+
+  hitTest(clientX, clientY, opts = {}) {
     if (this.mode === "live2d" && this.live2d?.active) {
-      return this.live2d.hitTestTouchZone(clientX, clientY);
+      return this.live2d.hitTestTouchZone(clientX, clientY, opts);
     }
     const rect = this.canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return null;
@@ -293,7 +298,7 @@ export class WebMMDStage {
     const next = EMOTION_MORPH_PRESETS[emotion] ? emotion : "neutral";
     this.currentEmotion = next;
     if (this.mode === "live2d" && this.live2d?.active) {
-      this.live2d.setEmotion(next);
+      this.live2d.setEmotion(next, options);
       return;
     }
     if (this.mode === "starter") {
@@ -1068,6 +1073,7 @@ export class WebMMDStage {
         cursorRecent: nowMs - this._lastCursorMs < 4000,
         mouthOpen: THREE.MathUtils.clamp(mouthLevel * 1.35, 0, 1),
         isSpeaking,
+        textSpeaking: performance.now() < this._textSpeakingUntil,
       });
     } else if (this.mode === "pmx" && this.mesh) {
       // Clear non-animated morphs before mixer update so auto-blink never latches shut on morph-less clips

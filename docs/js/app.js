@@ -747,14 +747,17 @@ function bindEvents() {
       const dist = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
       const elapsed = performance.now() - downTime;
       downPos = null;
-      if (dist < 7 && elapsed < 320) {
-        const zone = stage.hitTest(e.clientX, e.clientY);
+      if (dist < 14 && elapsed < 550) {
+        const zone = stage.hitTest(e.clientX, e.clientY, { ignoreDragCheck: true });
         if (zone) {
           const pool = TOUCH_LINES[zone] || TOUCH_LINES.head;
           const pick = pool[Math.floor(Math.random() * pool.length)];
+          stage.setEmotion(pick.emotion, { loop: false, resetEmotion: true });
           showBubble(pick.text, pick.emotion, zone === "head" ? "摸頭互動" : "互動反應");
           if (storage.config.voiceMode !== "mute" && Math.random() < 0.5) {
             voice.speak(pick.text);
+          } else {
+            stage.setTextSpeaking(true, Math.min(2600, Math.max(1100, pick.text.length * 130)));
           }
         }
       }

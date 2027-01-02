@@ -625,9 +625,9 @@ export class AudioEngine {
       sumSq += centered * centered;
     }
     const rms = Math.sqrt(sumSq / this.timeData.length);
-    const target = Math.min(1.0, Math.max(0.0, (rms - 0.012) * gainMultiplier * 3.0));
+    const target = Math.min(1.0, Math.max(0.0, (rms - 0.005) * gainMultiplier * 3.6));
     // Fast attack, smooth release for natural anime lip movement
-    const alpha = target > this.smoothedLevel ? 0.55 : 0.25;
+    const alpha = target > this.smoothedLevel ? 0.62 : 0.28;
     this.smoothedLevel += (target - this.smoothedLevel) * alpha;
     return this.smoothedLevel;
   }
