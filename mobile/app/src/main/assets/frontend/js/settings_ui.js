@@ -2119,27 +2119,36 @@ export class SettingsUI {
       return;
     }
 
+    const aiLabels = {
+      gemini: "Gemini 雲端 AI",
+      deepseek: "DeepSeek 雲端 AI",
+      openai: "OpenAI 雲端 AI",
+      local_llm: "本機離線 LLM",
+      custom: "自訂相容 AI",
+    };
     const ttsLabels = {
-      fish_audio: "Fish Audio",
+      fish_audio: "Fish Audio 語音",
       siliconflow: "矽基流動 CosyVoice",
-      minimax: "MiniMax 海螺",
+      minimax: "MiniMax 海螺語音",
       remote_first: "遠端優先 GPT-SoVITS",
       remote_only: "遠端 GPT-SoVITS",
-      off: "關閉語音合成",
+      off: "純文字不發聲",
     };
-    const curTtsLabel =
+    const curAiTag = aiLabels[this.draftConfig.ai?.provider] || "雲端 AI";
+    const curTtsTag =
       !this.draftConfig.tts?.enabled || this.draftConfig.tts?.mode === "off"
-        ? "關閉語音合成"
+        ? "純文字不發聲"
         : (ttsLabels[this.draftConfig.tts?.mode] || this.draftConfig.tts?.mode);
-    const curSttLabel = this.draftConfig.stt?.enabled ? "系統語音輸入" : "關閉語音輸入";
+    const curSttTag = this.draftConfig.stt?.enabled ? "系統語音輸入" : "關閉語音輸入";
+    const customTags = [curAiTag, curTtsTag, curSttTag];
+    if (this.draftConfig.stt?.enabled && this.draftConfig.stt?.hands_free_enabled) customTags.push("免按鍵連續對話");
+    if (this.draftConfig.vision?.enabled !== false) customTags.push("螢幕陪看視覺");
+    if (this.draftConfig.device_control?.enabled) customTags.push("AI 手機操控");
     const isCustomEdition = this.draftConfig.edition === "custom";
 
     this.bodyEl.innerHTML = `
       <div class="section-card">
-        <h4>
-          <span class="icon-heading">${icon("layers", 15)}功能版本方案</span>
-          ${isCustomEdition ? `<span class="pill-badge accent">自訂混搭（${_esc(curTtsLabel)} ＋ ${_esc(curSttLabel)}）</span>` : ""}
-        </h4>
+        <h4 class="icon-heading">${icon("layers", 15)}功能版本方案</h4>
         <div class="edition-grid">
           ${inv.editions
             .map(
@@ -2153,6 +2162,13 @@ export class SettingsUI {
             </div>`
             )
             .join("")}
+          <div class="edition-card ${isCustomEdition ? "active" : ""}" data-select-edition="custom">
+            <div class="resource-title icon-heading">自訂版 ${isCustomEdition ? icon("check", 14, "accent-icon") : ""}</div>
+            <div class="resource-desc">依你在各設定分頁自由混搭的 AI 模型、語音合成、語音輸入與互動功能組合，下方標籤會隨目前設定自動更新。</div>
+            <div class="chip-group" style="margin-top:4px;">
+              ${customTags.map((t) => `<span class="pill-badge">${_esc(t)}</span>`).join("")}
+            </div>
+          </div>
         </div>
       </div>
 
@@ -2236,6 +2252,10 @@ export class SettingsUI {
     this.bodyEl.querySelectorAll("[data-select-edition]").forEach((card) => {
       card.addEventListener("click", async () => {
         const ed = card.dataset.selectEdition;
+        if (ed === "custom") {
+          this.app.showToast("可在「AI 與視覺」、「語音與克隆」等分頁自由混搭設定，儲存後會自動套用自訂版！", "info", 3200);
+          return;
+        }
         const resp = await fetch("/api/config/edition", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
