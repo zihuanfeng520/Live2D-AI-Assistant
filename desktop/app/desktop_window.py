@@ -140,12 +140,40 @@ class ControlGuideOverlay(QWidget):
         self._pulse_timer.timeout.connect(self._tick_pulse)
 
     def show_target(self, x: int, y: int, w: int, h: int, label: str) -> None:
+        # Convert physical screen pixels (from Per-Monitor DPI v2 UIA/Vision) into Qt logical pixels
+        # using the target monitor's live devicePixelRatio so 125%/150%/175% DPI screens align 1:1!
+        dpr = 1.0
+        try:
+            screens = QApplication.screens()
+            matched_screen = None
+            for scr in screens:
+                sdpr = float(scr.devicePixelRatio() or 1.0)
+                sg = scr.geometry()
+                px1 = int(round(sg.x() * sdpr))
+                py1 = int(round(sg.y() * sdpr))
+                px2 = px1 + int(round(sg.width() * sdpr))
+                py2 = py1 + int(round(sg.height() * sdpr))
+                if px1 <= x <= px2 and py1 <= y <= py2:
+                    matched_screen = scr
+                    break
+            if matched_screen is None:
+                matched_screen = QApplication.primaryScreen()
+            if matched_screen is not None:
+                dpr = max(0.5, float(matched_screen.devicePixelRatio() or 1.0))
+        except Exception:
+            dpr = 1.0
+
+        lx = int(round(x / dpr))
+        ly = int(round(y / dpr))
+        lw = max(24, int(round(w / dpr)))
+        lh = max(24, int(round(h / dpr)))
+
         pad = 96
-        box_x = x - pad
-        box_y = y - pad
-        box_w = max(w + pad * 2, 340)
-        box_h = max(h + pad * 2, 160)
-        self._target_rect = QRect(x - box_x, y - box_y, max(28, w), max(28, h))
+        box_x = lx - pad
+        box_y = ly - pad
+        box_w = max(lw + pad * 2, 340)
+        box_h = max(lh + pad * 2, 160)
+        self._target_rect = QRect(lx - box_x, ly - box_y, max(28, lw), max(28, lh))
         self._label = (label or "").strip()[:72]
         self.setGeometry(box_x, box_y, box_w, box_h)
         self.show()

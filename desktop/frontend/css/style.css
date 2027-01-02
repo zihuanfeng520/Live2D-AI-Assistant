@@ -709,6 +709,26 @@ body.desktop-mode .top-bar:hover {
   color: currentColor;
 }
 
+.res-custom-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.res-custom-row input[type="number"] {
+  width: 96px;
+  flex: 0 0 96px;
+  text-align: center;
+}
+
+.res-custom-x {
+  color: var(--label-2);
+  font-weight: 600;
+  font-size: 0.875rem;
+}
+
 .toast-resume-btn:active {
   transform: scale(0.96);
 }

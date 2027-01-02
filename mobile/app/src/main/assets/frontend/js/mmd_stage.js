@@ -491,16 +491,91 @@ export class MMDStage {
     applyTrue2DAnimeMaterials(mesh, modelId, this.renderStyle, this.headCenterUniform);
   }
 
-  _repairOrphanChestBones(mesh) {
+  _repairOrphanPhysicsBones(mesh) {
     const bones = mesh?.skeleton?.bones || [];
-    const torso = this.upperBody2Bone || this.upperBodyBone;
-    if (!torso || !bones.length) return;
+    if (!bones.length) return;
     mesh.updateMatrixWorld(true);
-    const chestRe = /(?:胸|乳|バスト|bust|breast)/i;
-    for (const bone of bones) {
-      if (!bone || bone === torso || bone.parent !== mesh) continue;
-      if (!chestRe.test(bone.name || "")) continue;
-      torso.attach(bone);
+
+    const mmdMeta = mesh.geometry?.userData?.MMD || {};
+    const rigidBodies = Array.isArray(mmdMeta.rigidBodies) ? mmdMeta.rigidBodies : [];
+    const constraints = Array.isArray(mmdMeta.constraints) ? mmdMeta.constraints : [];
+
+    const protectedRootRe = /^(?:全ての親|センター|グルーブ|操作中心|腰)$|(?:ＩＫ|IK)$/i;
+    const physicsBoneIndices = new Set();
+    for (const rb of rigidBodies) {
+      if (rb && rb.boneIndex >= 0 && rb.boneIndex < bones.length && (rb.type === 1 || rb.type === 2)) {
+        physicsBoneIndices.add(rb.boneIndex);
+      }
+    }
+
+    const orphanPhysicsSet = new Set();
+    for (let i = 0; i < bones.length; i++) {
+      const b = bones[i];
+      if (!b || b.parent !== mesh || protectedRootRe.test(b.name || "")) continue;
+      if (physicsBoneIndices.has(i)) orphanPhysicsSet.add(i);
+    }
+
+    const adj = new Map();
+    const addEdge = (a, b) => {
+      if (a < 0 || b < 0 || a >= bones.length || b >= bones.length || a === b) return;
+      if (!adj.has(a)) adj.set(a, []);
+      adj.get(a).push(b);
+    };
+    for (const c of constraints) {
+      const rb1 = rigidBodies[c?.rigidBodyIndex1];
+      const rb2 = rigidBodies[c?.rigidBodyIndex2];
+      if (!rb1 || !rb2) continue;
+      addEdge(rb1.boneIndex, rb2.boneIndex);
+      addEdge(rb2.boneIndex, rb1.boneIndex);
+    }
+
+    const isAncestor = (maybeAnc, node) => {
+      let cur = node?.parent;
+      while (cur) {
+        if (cur === maybeAnc) return true;
+        cur = cur.parent;
+      }
+      return false;
+    };
+
+    const visited = new Set();
+    const queue = [];
+    for (let i = 0; i < bones.length; i++) {
+      const b = bones[i];
+      if (b && b.parent && b.parent !== mesh) {
+        visited.add(i);
+        queue.push(i);
+      }
+    }
+
+    let head = 0;
+    while (head < queue.length) {
+      const curIdx = queue[head++];
+      const neighbors = adj.get(curIdx);
+      if (!neighbors) continue;
+      for (const nxtIdx of neighbors) {
+        if (visited.has(nxtIdx)) continue;
+        visited.add(nxtIdx);
+        if (orphanPhysicsSet.has(nxtIdx)) {
+          const parentBone = bones[curIdx];
+          const childBone = bones[nxtIdx];
+          if (parentBone && childBone && childBone.parent === mesh && !isAncestor(childBone, parentBone)) {
+            parentBone.attach(childBone);
+          }
+        }
+        queue.push(nxtIdx);
+      }
+    }
+
+    const torso = this.upperBody2Bone || this.upperBodyBone;
+    if (torso) {
+      const chestRe = /(?:胸|乳|バスト|bust|breast|欧派|oppai|boob)/i;
+      for (const bone of bones) {
+        if (!bone || bone === torso || bone.parent !== mesh || protectedRootRe.test(bone.name || "")) continue;
+        if (chestRe.test(bone.name || "") && !isAncestor(bone, torso)) {
+          torso.attach(bone);
+        }
+      }
     }
     mesh.updateMatrixWorld(true);
   }
@@ -632,7 +707,7 @@ export class MMDStage {
     this.neckBone = bones.find((b) => b.name === "首") || null;
     this.upperBodyBone = bones.find((b) => b.name === "上半身") || null;
     this.upperBody2Bone = bones.find((b) => b.name === "上半身2") || null;
-    this._repairOrphanChestBones(mesh);
+    this._repairOrphanPhysicsBones(mesh);
     this._restBonePositions = bones.map((b) => b.position.clone());
 
     // pmxAnimation: true ensures PMX GrantSolver (腰キャンセル) and CCDIKSolver (左足ＩＫ/右足ＩＫ)

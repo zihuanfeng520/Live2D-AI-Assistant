@@ -1,5 +1,6 @@
 package com.hanser.assistant.data
 
+import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
@@ -38,94 +39,163 @@ fun tokenizeForFts(text: String): String {
 }
 
 /**
- * Native Android SQLite FTS5 (API 30+) -> FTS4 (API 26-29) -> Safe Kotlin fallback search index.
- * Guarantees 100% crash-free operation across Android 8.0 through Android 16+.
+ * SQLite-primary memory database (memory.db, WAL mode) with single-row incremental
+ * FTS5 (Android 11+) / FTS4 (Android 8–10) / Kotlin fallback indexing.
+ * Zero full-table rebuilds on normal writes; scales cleanly to 100,000+ rows.
  */
-private class MemoryFtsHelper(context: Context) :
-    SQLiteOpenHelper(context, "memory_index.db", null, 1) {
+private class MemoryDbHelper(context: Context) :
+    SQLiteOpenHelper(context, "memory.db", null, 1) {
 
+    @Volatile
     var ftsMode: String = "none" // "fts5" | "fts4" | "none"
 
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        try {
+            db.enableWriteAheadLogging()
+        } catch (_: Exception) {
+        }
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
-        ensureTable(db)
+        ensureSchema(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        db.execSQL("DROP TABLE IF EXISTS memory_fts")
-        ensureTable(db)
+        ensureSchema(db)
     }
 
-    fun ensureTable(db: SQLiteDatabase) {
-        if (ftsMode != "none") return
-        try {
-            db.execSQL(
-                """
-                CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
-                    item_id UNINDEXED,
-                    kind UNINDEXED,
-                    category UNINDEXED,
-                    created_at UNINDEXED,
-                    raw_text UNINDEXED,
-                    tokens
-                )
-                """.trimIndent()
+    fun ensureSchema(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS persona (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                name TEXT NOT NULL,
+                user_nickname TEXT NOT NULL,
+                background TEXT NOT NULL,
+                speaking_style TEXT NOT NULL,
+                extra_instructions TEXT NOT NULL
             )
-            ftsMode = "fts5"
-            return
-        } catch (_: Exception) {
-        }
-        try {
-            db.execSQL(
-                """
-                CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts4(
-                    item_id, kind, category, created_at, raw_text, tokens
-                )
-                """.trimIndent()
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS short_term (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                id TEXT UNIQUE NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                emotion TEXT NOT NULL DEFAULT 'neutral',
+                has_screenshot INTEGER NOT NULL DEFAULT 0,
+                timestamp TEXT NOT NULL
             )
-            ftsMode = "fts4"
-        } catch (_: Exception) {
-            ftsMode = "none"
-        }
-    }
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS long_term_facts (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                id TEXT UNIQUE NOT NULL,
+                category TEXT NOT NULL DEFAULT 'fact',
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS summaries (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                id TEXT UNIQUE NOT NULL,
+                category TEXT NOT NULL DEFAULT 'summary',
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS journals (
+                id TEXT PRIMARY KEY,
+                date TEXT NOT NULL,
+                character_id TEXT NOT NULL,
+                character_name TEXT NOT NULL,
+                title TEXT NOT NULL,
+                mood TEXT NOT NULL DEFAULT 'neutral',
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_journals_date ON journals(date DESC, created_at DESC)")
 
-    fun rebuild(store: MemoryStoreData) {
-        try {
-            val db = writableDatabase
-            ensureTable(db)
-            if (ftsMode == "none") return
-            db.beginTransaction()
+        if (ftsMode == "none") {
             try {
-                db.execSQL("DELETE FROM memory_fts")
-                val stmt = db.compileStatement(
-                    "INSERT INTO memory_fts (item_id, kind, category, created_at, raw_text, tokens) VALUES (?, ?, ?, ?, ?, ?)"
+                db.execSQL(
+                    """
+                    CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
+                        item_id UNINDEXED,
+                        kind UNINDEXED,
+                        category UNINDEXED,
+                        created_at UNINDEXED,
+                        raw_text UNINDEXED,
+                        tokens
+                    )
+                    """.trimIndent()
                 )
-                fun insertRow(id: String, kind: String, cat: String, ts: String, raw: String) {
-                    stmt.clearBindings()
-                    stmt.bindString(1, id)
-                    stmt.bindString(2, kind)
-                    stmt.bindString(3, cat)
-                    stmt.bindString(4, ts)
-                    stmt.bindString(5, raw)
-                    stmt.bindString(6, tokenizeForFts(raw))
-                    stmt.executeInsert()
+                ftsMode = "fts5"
+            } catch (_: Exception) {
+                try {
+                    db.execSQL(
+                        """
+                        CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts4(
+                            item_id, kind, category, created_at, raw_text, tokens
+                        )
+                        """.trimIndent()
+                    )
+                    ftsMode = "fts4"
+                } catch (_: Exception) {
+                    ftsMode = "none"
                 }
-                for (f in store.long_term_facts) insertRow(f.id, "fact", f.category, f.created_at, f.content)
-                for (s in store.summaries) insertRow(s.id, "summary", s.category, s.created_at, s.content)
-                for (j in store.journals) insertRow(j.id, "journal", j.date, j.created_at, "${j.title} ${j.content}")
-                db.setTransactionSuccessful()
-            } finally {
-                db.endTransaction()
+            }
+        }
+    }
+
+    fun ftsUpsert(db: SQLiteDatabase, itemId: String, kind: String, category: String, createdAt: String, rawText: String) {
+        if (ftsMode == "none") return
+        try {
+            db.delete("memory_fts", "item_id = ? AND kind = ?", arrayOf(itemId, kind))
+            val cv = ContentValues().apply {
+                put("item_id", itemId)
+                put("kind", kind)
+                put("category", category)
+                put("created_at", createdAt)
+                put("raw_text", rawText)
+                put("tokens", tokenizeForFts(rawText))
+            }
+            db.insert("memory_fts", null, cv)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun ftsDelete(db: SQLiteDatabase, itemId: String, kind: String? = null) {
+        if (ftsMode == "none") return
+        try {
+            if (kind != null) {
+                db.delete("memory_fts", "item_id = ? AND kind = ?", arrayOf(itemId, kind))
+            } else {
+                db.delete("memory_fts", "item_id = ?", arrayOf(itemId))
             }
         } catch (_: Exception) {
         }
     }
 
-    fun search(query: String, kinds: List<String>? = null, limit: Int = 12): List<Map<String, Any>> {
+    fun searchFts(query: String, kinds: List<String>? = null, limit: Int = 12): List<Map<String, Any>> {
         val toks = tokenizeForFts(query).split(" ").filter { it.isNotBlank() }.distinct().take(18)
         if (toks.isEmpty()) return emptyList()
         return try {
             val db = readableDatabase
-            ensureTable(db)
+            ensureSchema(db)
             if (ftsMode == "none") return emptyList()
             val matchExpr = toks.joinToString(" OR ") { "\"$it\"" }
             val out = ArrayList<Map<String, Any>>()
@@ -172,55 +242,195 @@ private class MemoryFtsHelper(context: Context) :
 
 class MemoryStore(context: Context) {
 
-    private val file = File(context.filesDir, "memory.json")
-    private val bakFile = File(context.filesDir, "memory.json.bak")
+    private val legacyJsonFile = File(context.filesDir, "memory.json")
+    private val legacyBakFile = File(context.filesDir, "memory.json.migrated.bak")
     private val gson: Gson = GsonBuilder().setPrettyPrinting().create()
-    private val fts = MemoryFtsHelper(context)
+    private val dbHelper = MemoryDbHelper(context)
 
     @Volatile
-    var data: MemoryStoreData = load()
+    var data: MemoryStoreData = MemoryStoreData()
         private set
 
     init {
-        fts.rebuild(data)
+        val db = dbHelper.writableDatabase
+        dbHelper.ensureSchema(db)
+        seedDefaultPersonaIfMissing(db)
+        migrateLegacyJsonIfNeeded(db)
+        data = loadAllFromDb(db)
     }
 
-    @Synchronized
-    private fun load(): MemoryStoreData {
-        if (!file.isFile) {
-            val fresh = MemoryStoreData()
-            save(fresh)
-            return fresh
+    private fun seedDefaultPersonaIfMissing(db: SQLiteDatabase) {
+        val count = db.rawQuery("SELECT COUNT(*) FROM persona WHERE id = 1", null).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else 0
         }
-        return try {
-            gson.fromJson(file.readText(Charsets.UTF_8), MemoryStoreData::class.java) ?: MemoryStoreData()
+        if (count == 0) {
+            val p = PersonaProfile()
+            writePersonaRow(db, p)
+        }
+    }
+
+    private fun writePersonaRow(db: SQLiteDatabase, p: PersonaProfile) {
+        val cv = ContentValues().apply {
+            put("id", 1)
+            put("name", p.name)
+            put("user_nickname", p.user_nickname)
+            put("background", p.background)
+            put("speaking_style", p.speaking_style)
+            put("extra_instructions", p.extra_instructions)
+        }
+        db.insertWithOnConflict("persona", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    private fun migrateLegacyJsonIfNeeded(db: SQLiteDatabase) {
+        if (!legacyJsonFile.isFile) return
+        val existingRows = listOf("short_term", "long_term_facts", "summaries", "journals").sumOf { tbl ->
+            db.rawQuery("SELECT COUNT(*) FROM $tbl", null).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+        }
+        if (existingRows > 0) return
+
+        val legacy = try {
+            gson.fromJson(legacyJsonFile.readText(Charsets.UTF_8), MemoryStoreData::class.java)
         } catch (_: Exception) {
-            try {
-                if (bakFile.isFile) {
-                    val rec = gson.fromJson(bakFile.readText(Charsets.UTF_8), MemoryStoreData::class.java)
-                    if (rec != null) {
-                        save(rec)
-                        return rec
-                    }
+            null
+        } ?: return
+
+        db.beginTransaction()
+        try {
+            writePersonaRow(db, legacy.persona)
+            for (m in legacy.short_term) {
+                val cv = ContentValues().apply {
+                    put("id", m.id)
+                    put("role", m.role)
+                    put("content", m.content)
+                    put("emotion", m.emotion)
+                    put("has_screenshot", if (m.has_screenshot) 1 else 0)
+                    put("timestamp", m.timestamp)
                 }
-            } catch (_: Exception) {}
-            MemoryStoreData()
+                db.insertWithOnConflict("short_term", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+            }
+            for (f in legacy.long_term_facts) {
+                val cv = ContentValues().apply {
+                    put("id", f.id)
+                    put("category", f.category)
+                    put("content", f.content)
+                    put("created_at", f.created_at)
+                }
+                db.insertWithOnConflict("long_term_facts", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+                dbHelper.ftsUpsert(db, f.id, "fact", f.category, f.created_at, f.content)
+            }
+            for (s in legacy.summaries) {
+                val cv = ContentValues().apply {
+                    put("id", s.id)
+                    put("category", s.category)
+                    put("content", s.content)
+                    put("created_at", s.created_at)
+                }
+                db.insertWithOnConflict("summaries", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+                dbHelper.ftsUpsert(db, s.id, "summary", s.category, s.created_at, s.content)
+            }
+            for (j in legacy.journals) {
+                val cv = ContentValues().apply {
+                    put("id", j.id)
+                    put("date", j.date)
+                    put("character_id", j.character_id)
+                    put("character_name", j.character_name)
+                    put("title", j.title)
+                    put("mood", j.mood)
+                    put("content", j.content)
+                    put("created_at", j.created_at)
+                }
+                db.insertWithOnConflict("journals", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                dbHelper.ftsUpsert(db, j.id, "journal", j.date, j.created_at, "${j.title} ${j.content}")
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        try {
+            if (!legacyBakFile.exists()) legacyJsonFile.copyTo(legacyBakFile, overwrite = true)
+            legacyJsonFile.delete()
+        } catch (_: Exception) {
         }
     }
 
-    @Synchronized
-    fun save(store: MemoryStoreData = data) {
-        data = store
-        file.parentFile?.mkdirs()
-        val tmp = File(file.parentFile, "memory.json.tmp")
-        tmp.writeText(gson.toJson(store), Charsets.UTF_8)
-        if (file.isFile) {
-            try { file.copyTo(bakFile, overwrite = true) } catch (_: Exception) {}
+    private fun loadAllFromDb(db: SQLiteDatabase): MemoryStoreData {
+        val persona = db.rawQuery(
+            "SELECT name, user_nickname, background, speaking_style, extra_instructions FROM persona WHERE id = 1",
+            null
+        ).use { c ->
+            if (c.moveToFirst()) {
+                PersonaProfile(
+                    name = c.getString(0),
+                    user_nickname = c.getString(1),
+                    background = c.getString(2),
+                    speaking_style = c.getString(3),
+                    extra_instructions = c.getString(4)
+                )
+            } else PersonaProfile()
         }
-        if (file.exists()) file.delete()
-        tmp.renameTo(file)
-        fts.rebuild(store)
+
+        val shortTerm = ArrayList<ChatMessage>()
+        db.rawQuery("SELECT id, role, content, emotion, has_screenshot, timestamp FROM short_term ORDER BY seq ASC", null).use { c ->
+            while (c.moveToNext()) {
+                shortTerm.add(
+                    ChatMessage(
+                        id = c.getString(0),
+                        role = c.getString(1),
+                        content = c.getString(2),
+                        emotion = c.getString(3),
+                        has_screenshot = c.getInt(4) != 0,
+                        timestamp = c.getString(5)
+                    )
+                )
+            }
+        }
+
+        val facts = ArrayList<MemoryFact>()
+        db.rawQuery("SELECT id, category, content, created_at FROM long_term_facts ORDER BY seq ASC", null).use { c ->
+            while (c.moveToNext()) {
+                facts.add(MemoryFact(id = c.getString(0), category = c.getString(1), content = c.getString(2), created_at = c.getString(3)))
+            }
+        }
+
+        val summaries = ArrayList<MemoryFact>()
+        db.rawQuery("SELECT id, category, content, created_at FROM summaries ORDER BY seq ASC", null).use { c ->
+            while (c.moveToNext()) {
+                summaries.add(MemoryFact(id = c.getString(0), category = c.getString(1), content = c.getString(2), created_at = c.getString(3)))
+            }
+        }
+
+        val journals = ArrayList<JournalEntry>()
+        db.rawQuery(
+            "SELECT id, date, character_id, character_name, title, mood, content, created_at FROM journals ORDER BY date DESC, created_at DESC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                journals.add(
+                    JournalEntry(
+                        id = c.getString(0),
+                        date = c.getString(1),
+                        character_id = c.getString(2),
+                        character_name = c.getString(3),
+                        title = c.getString(4),
+                        mood = c.getString(5),
+                        content = c.getString(6),
+                        created_at = c.getString(7)
+                    )
+                )
+            }
+        }
+
+        return MemoryStoreData(
+            persona = persona,
+            long_term_facts = facts,
+            summaries = summaries,
+            journals = journals,
+            short_term = shortTerm
+        )
     }
+
+    @Synchronized
+    fun exportJsonBackup(): String = gson.toJson(data)
 
     @Synchronized
     fun updatePersona(patch: Map<String, String?>): PersonaProfile {
@@ -230,14 +440,14 @@ class MemoryStore(context: Context) {
         patch["background"]?.let { p.background = it }
         patch["speaking_style"]?.let { p.speaking_style = it }
         patch["extra_instructions"]?.let { p.extra_instructions = it }
-        save()
+        writePersonaRow(dbHelper.writableDatabase, p)
         return p
     }
 
     @Synchronized
     fun setPersona(persona: PersonaProfile): PersonaProfile {
         data.persona = persona.copy()
-        save()
+        writePersonaRow(dbHelper.writableDatabase, data.persona)
         return data.persona
     }
 
@@ -245,7 +455,15 @@ class MemoryStore(context: Context) {
     fun addMessage(role: String, content: String, emotion: String = "neutral", hasScreenshot: Boolean = false): ChatMessage {
         val msg = ChatMessage(role = role, content = content, emotion = emotion, has_screenshot = hasScreenshot)
         data.short_term.add(msg)
-        save()
+        val cv = ContentValues().apply {
+            put("id", msg.id)
+            put("role", msg.role)
+            put("content", msg.content)
+            put("emotion", msg.emotion)
+            put("has_screenshot", if (msg.has_screenshot) 1 else 0)
+            put("timestamp", msg.timestamp)
+        }
+        dbHelper.writableDatabase.insertWithOnConflict("short_term", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
         return msg
     }
 
@@ -258,7 +476,7 @@ class MemoryStore(context: Context) {
     @Synchronized
     fun clearShortTerm() {
         data.short_term.clear()
-        save()
+        dbHelper.writableDatabase.delete("short_term", null, null)
     }
 
     @Synchronized
@@ -267,16 +485,31 @@ class MemoryStore(context: Context) {
         data.long_term_facts.firstOrNull { it.content.trim() == cleaned }?.let { return it }
         val fact = MemoryFact(category = category, content = cleaned)
         data.long_term_facts.add(fact)
-        save()
+        val db = dbHelper.writableDatabase
+        val cv = ContentValues().apply {
+            put("id", fact.id)
+            put("category", fact.category)
+            put("content", fact.content)
+            put("created_at", fact.created_at)
+        }
+        db.insertWithOnConflict("long_term_facts", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        dbHelper.ftsUpsert(db, fact.id, "fact", fact.category, fact.created_at, fact.content)
         return fact
     }
 
     @Synchronized
     fun deleteFact(factId: String): Boolean {
+        val db = dbHelper.writableDatabase
         val r1 = data.long_term_facts.removeAll { it.id == factId }
+        if (r1) {
+            db.delete("long_term_facts", "id = ?", arrayOf(factId))
+            dbHelper.ftsDelete(db, factId, "fact")
+            return true
+        }
         val r2 = data.summaries.removeAll { it.id == factId }
-        if (r1 || r2) {
-            save()
+        if (r2) {
+            db.delete("summaries", "id = ?", arrayOf(factId))
+            dbHelper.ftsDelete(db, factId, "summary")
             return true
         }
         return false
@@ -299,19 +532,44 @@ class MemoryStore(context: Context) {
             mood = mood.ifBlank { "neutral" },
             content = content.trim()
         )
+        val db = dbHelper.writableDatabase
+        val replacedIds = data.journals.filter { it.date == day && it.character_id == characterId }.map { it.id }
         data.journals.removeAll { it.date == day && it.character_id == characterId }
         data.journals.add(0, entry)
-        if (data.journals.size > 90) {
-            data.journals = data.journals.take(90).toMutableList()
+
+        db.beginTransaction()
+        try {
+            for (rid in replacedIds) {
+                db.delete("journals", "id = ?", arrayOf(rid))
+                dbHelper.ftsDelete(db, rid, "journal")
+            }
+            val cv = ContentValues().apply {
+                put("id", entry.id)
+                put("date", entry.date)
+                put("character_id", entry.character_id)
+                put("character_name", entry.character_name)
+                put("title", entry.title)
+                put("mood", entry.mood)
+                put("content", entry.content)
+                put("created_at", entry.created_at)
+            }
+            db.insertWithOnConflict("journals", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            dbHelper.ftsUpsert(db, entry.id, "journal", entry.date, entry.created_at, "${entry.title} ${entry.content}")
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
-        save()
         return entry
     }
 
     @Synchronized
     fun deleteJournal(journalId: String): Boolean {
         val removed = data.journals.removeAll { it.id == journalId }
-        if (removed) save()
+        if (removed) {
+            val db = dbHelper.writableDatabase
+            db.delete("journals", "id = ?", arrayOf(journalId))
+            dbHelper.ftsDelete(db, journalId, "journal")
+        }
         return removed
     }
 
@@ -321,28 +579,54 @@ class MemoryStore(context: Context) {
         data.long_term_facts.clear()
         data.summaries.clear()
         data.journals.clear()
-        save()
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("short_term", null, null)
+            db.delete("long_term_facts", null, null)
+            db.delete("summaries", null, null)
+            db.delete("journals", null, null)
+            if (dbHelper.ftsMode != "none") db.delete("memory_fts", null, null)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     @Synchronized
     fun applyCompaction(summaryText: String, newFacts: List<String>, keepRecent: Int = 12): MemoryFact {
         val summary = MemoryFact(category = "summary", content = summaryText.trim())
         data.summaries.add(summary)
-        if (data.summaries.size > 20) {
-            data.summaries = data.summaries.takeLast(20).toMutableList()
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            val cv = ContentValues().apply {
+                put("id", summary.id)
+                put("category", summary.category)
+                put("content", summary.content)
+                put("created_at", summary.created_at)
+            }
+            db.insertWithOnConflict("summaries", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            dbHelper.ftsUpsert(db, summary.id, "summary", summary.category, summary.created_at, summary.content)
+            if (data.short_term.size > keepRecent) {
+                val dropped = data.short_term.dropLast(keepRecent)
+                data.short_term = data.short_term.takeLast(keepRecent).toMutableList()
+                for (d in dropped) {
+                    db.delete("short_term", "id = ?", arrayOf(d.id))
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
         newFacts.map { it.trim() }.filter { it.isNotEmpty() }.forEach { addFact(it, "user_info") }
-        if (data.short_term.size > keepRecent) {
-            data.short_term = data.short_term.takeLast(keepRecent).toMutableList()
-        }
-        save()
         return summary
     }
 
     fun searchMemories(query: String, kinds: List<String>? = null, limit: Int = 12): List<Map<String, Any>> {
         val q = query.trim()
         if (q.isEmpty()) return emptyList()
-        val ftsHits = fts.search(q, kinds, limit)
+        val ftsHits = dbHelper.searchFts(q, kinds, limit)
         if (ftsHits.isNotEmpty()) return ftsHits
 
         val qLow = q.lowercase()

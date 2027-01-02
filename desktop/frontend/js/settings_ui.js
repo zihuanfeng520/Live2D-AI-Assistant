@@ -62,20 +62,46 @@ export class SettingsUI {
       ],
     };
     const nativeW = Number(disp.native_width || 1920);
-    const clampedVal = Math.min(nativeW, Math.max(640, Number(currentVal || disp.recommended_width || nativeW)));
+    const nativeH = Number(disp.native_height || 1080);
+    const aspectLabel = disp.aspect_label || "16:9";
+    const clampedW = Math.min(nativeW, Math.max(640, Number(currentVal || disp.recommended_width || nativeW)));
+    const clampedH = Math.max(360, Math.round((clampedW * nativeH) / nativeW));
     const presets = Array.isArray(disp.presets) && disp.presets.length ? disp.presets : [];
     const options = presets.map((p) => ({ value: String(p.width), label: p.label }));
-    let selected = String(clampedVal);
-    if (!options.some((o) => o.value === selected) && options.length) {
-      let best = presets[0];
-      let bestDiff = Math.abs(presets[0].width - clampedVal);
-      for (const p of presets) {
-        const d = Math.abs(p.width - clampedVal);
-        if (d < bestDiff) { best = p; bestDiff = d; }
-      }
-      selected = String(best.width);
-    }
-    return { options, selected, aspectLabel: disp.aspect_label || "16:9", nativeText: `${disp.native_width}×${disp.native_height}` };
+    options.push({
+      value: "__custom__",
+      label: `自訂解析度（鎖定原生 ${aspectLabel} 比例・上限 ${nativeW}×${nativeH}）`,
+    });
+    const isPreset = presets.some((p) => Number(p.width) === clampedW);
+    const selected = isPreset ? String(clampedW) : "__custom__";
+    return {
+      options,
+      selected,
+      isCustom: !isPreset,
+      width: clampedW,
+      height: clampedH,
+      nativeW,
+      nativeH,
+      aspectLabel,
+      nativeText: `${nativeW}×${nativeH}`,
+    };
+  }
+
+  _renderAspectResolutionControl(bindPath, currentVal) {
+    const r = this._buildResolutionSelectOptions(currentVal);
+    const minH = Math.max(360, Math.round((640 * r.nativeH) / r.nativeW));
+    return `
+      ${this._customSelect(bindPath, r.selected, r.options)}
+      <div class="res-custom-row ${r.isCustom ? "" : "hidden"}"
+           data-res-custom-for="${bindPath}"
+           data-native-w="${r.nativeW}"
+           data-native-h="${r.nativeH}">
+        <input type="number" class="res-custom-w" min="640" max="${r.nativeW}" step="1" value="${r.width}" aria-label="自訂寬度" />
+        <span class="res-custom-x">×</span>
+        <input type="number" class="res-custom-h" min="${minH}" max="${r.nativeH}" step="1" value="${r.height}" aria-label="自訂高度" />
+        <span class="pill-badge">鎖定 ${r.aspectLabel}・上限 ${r.nativeText}</span>
+      </div>
+    `;
   }
 
   async _ensureDisplayInfoLoaded() {
@@ -506,10 +532,7 @@ export class SettingsUI {
           </div>
           <div class="field">
             <label>截圖解析度（僅依原生 ${this._buildResolutionSelectOptions(c.vision.max_width).aspectLabel} 同比例向下調整）</label>
-            ${(() => {
-              const r = this._buildResolutionSelectOptions(c.vision.max_width);
-              return this._customSelect("vision.max_width", r.selected, r.options);
-            })()}
+            ${this._renderAspectResolutionControl("vision.max_width", c.vision.max_width)}
           </div>
           <div class="field">
             <label>JPEG 壓縮品質 (30~95)</label>
@@ -1816,10 +1839,7 @@ export class SettingsUI {
         <div id="anticheat-live-status" class="hidden"></div>
         <div class="field">
           <label>控機截圖解析度（依原生 ${this._buildResolutionSelectOptions(c.device_control?.screenshot_max_width ?? 1920).nativeText} 同比例向下縮放，絕不失真放大）</label>
-          ${(() => {
-            const r = this._buildResolutionSelectOptions(c.device_control?.screenshot_max_width ?? 1920);
-            return this._customSelect("device_control.screenshot_max_width", r.selected, r.options);
-          })()}
+          ${this._renderAspectResolutionControl("device_control.screenshot_max_width", c.device_control?.screenshot_max_width ?? 1920)}
         </div>
         <div class="field">
           <label>操控運作模式（可選背景不搶滑鼠或只指不點引導）</label>
@@ -2775,7 +2795,32 @@ export class SettingsUI {
         opt.addEventListener("click", (e) => {
           e.stopPropagation();
           const val = opt.dataset.value;
-          setPath(this.draftConfig, bindPath, val);
+          const customRow = this.bodyEl.querySelector(`.res-custom-row[data-res-custom-for="${bindPath}"]`);
+          if (val === "__custom__" && customRow) {
+            customRow.classList.remove("hidden");
+            const wInp = customRow.querySelector(".res-custom-w");
+            const nw = Number(customRow.dataset.nativeW || 1920);
+            const curW = Math.min(nw, Math.max(640, parseInt(wInp?.value || String(nw), 10) || nw));
+            setPath(this.draftConfig, bindPath, curW);
+          } else {
+            if (customRow) {
+              customRow.classList.add("hidden");
+              const nw = Number(customRow.dataset.nativeW || 1920);
+              const nh = Number(customRow.dataset.nativeH || 1080);
+              const numVal = parseInt(val, 10);
+              if (!Number.isNaN(numVal)) {
+                const wInp = customRow.querySelector(".res-custom-w");
+                const hInp = customRow.querySelector(".res-custom-h");
+                if (wInp) wInp.value = String(numVal);
+                if (hInp) hInp.value = String(Math.round((numVal * nh) / nw));
+                setPath(this.draftConfig, bindPath, numVal);
+              } else {
+                setPath(this.draftConfig, bindPath, val);
+              }
+            } else {
+              setPath(this.draftConfig, bindPath, val);
+            }
+          }
           lbl.textContent = opt.textContent.trim();
           opts.forEach((o) => o.classList.toggle("selected", o === opt));
           wrap.classList.remove("open");
@@ -2786,6 +2831,43 @@ export class SettingsUI {
           }
         });
       });
+    });
+
+    // Wire aspect-ratio-locked custom resolution inputs (strictly downward <= native, exact aspect ratio)
+    this.bodyEl.querySelectorAll(".res-custom-row").forEach((row) => {
+      const bindPath = row.dataset.resCustomFor;
+      const nw = Math.max(640, Number(row.dataset.nativeW || 1920));
+      const nh = Math.max(360, Number(row.dataset.nativeH || 1080));
+      const wInp = row.querySelector(".res-custom-w");
+      const hInp = row.querySelector(".res-custom-h");
+      if (!wInp || !hInp || !bindPath) return;
+
+      const applyFromWidth = (clampNow) => {
+        let w = parseInt(wInp.value, 10);
+        if (Number.isNaN(w)) return;
+        if (clampNow || w > nw) w = Math.min(nw, Math.max(640, w));
+        const h = Math.max(360, Math.round((w * nh) / nw));
+        if (clampNow || parseInt(wInp.value, 10) > nw) wInp.value = String(w);
+        hInp.value = String(h);
+        if (w >= 640 && w <= nw) setPath(this.draftConfig, bindPath, w);
+      };
+
+      const applyFromHeight = (clampNow) => {
+        let h = parseInt(hInp.value, 10);
+        if (Number.isNaN(h)) return;
+        const minH = Math.max(360, Math.round((640 * nh) / nw));
+        if (clampNow || h > nh) h = Math.min(nh, Math.max(minH, h));
+        const w = Math.min(nw, Math.max(640, Math.round((h * nw) / nh)));
+        const snappedH = Math.max(minH, Math.round((w * nh) / nw));
+        wInp.value = String(w);
+        if (clampNow || parseInt(hInp.value, 10) > nh) hInp.value = String(snappedH);
+        setPath(this.draftConfig, bindPath, w);
+      };
+
+      wInp.addEventListener("input", () => applyFromWidth(false));
+      wInp.addEventListener("change", () => applyFromWidth(true));
+      hInp.addEventListener("input", () => applyFromHeight(false));
+      hInp.addEventListener("change", () => applyFromHeight(true));
     });
 
     // External official website / billing links (safely opened in default OS browser)

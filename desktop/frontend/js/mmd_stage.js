@@ -516,27 +516,115 @@ export class MMDStage {
   }
 
   /**
-   * Auto-reparents orphan physics chest/breast bones (PMX parent === -1) under 上半身2/上半身
-   * so that when Bullet physics is off, chest meshes move in 1:1 lockstep with the torso & dress
-   * instead of staying frozen in world space and clipping through clothing during motions like shy/bow.
+   * Universal PMX physics-constraint graph auto-reparenter (100% bone-name independent!):
+   * In PMX models, physics-driven bones (chest, ribbons, hair strands, skirt panels, accessories)
+   * often have parentIndex === -1 (world root) because Bullet physics normally holds them to the body
+   * via rigidBodies + constraints. When physics is disabled, those orphan bones stay frozen in world
+   * space and clip through clothing whenever the character bends or leans.
+   * This reads mesh.geometry.userData.MMD.{rigidBodies, constraints} and walks a BFS from anchored
+   * body bones to attach every orphan physics bone to its true parent bone (preserving exact bind-pose
+   * world transform, strictly skipping root/IK/kinematic props and preventing hierarchy cycles).
    */
-  _repairOrphanChestBones(mesh) {
+  _repairOrphanPhysicsBones(mesh) {
     const bones = mesh?.skeleton?.bones || [];
-    const torso = this.upperBody2Bone || this.upperBodyBone;
-    if (!torso || !bones.length) return;
+    if (!bones.length) return;
     mesh.updateMatrixWorld(true);
-    const chestRe = /(?:胸|乳|バスト|bust|breast)/i;
-    let reparented = 0;
-    for (const bone of bones) {
-      if (!bone || bone === torso || bone.parent !== mesh) continue;
-      if (!chestRe.test(bone.name || "")) continue;
-      // Preserve exact bind-pose world transform while attaching to upper torso
-      torso.attach(bone);
-      reparented += 1;
+
+    const mmdMeta = mesh.geometry?.userData?.MMD || {};
+    const rigidBodies = Array.isArray(mmdMeta.rigidBodies) ? mmdMeta.rigidBodies : [];
+    const constraints = Array.isArray(mmdMeta.constraints) ? mmdMeta.constraints : [];
+
+    const protectedRootRe = /^(?:全ての親|センター|グルーブ|操作中心|腰)$|(?:ＩＫ|IK)$/i;
+    const physicsBoneIndices = new Set();
+    for (const rb of rigidBodies) {
+      if (rb && rb.boneIndex >= 0 && rb.boneIndex < bones.length && (rb.type === 1 || rb.type === 2)) {
+        physicsBoneIndices.add(rb.boneIndex);
+      }
     }
+
+    const orphanPhysicsSet = new Set();
+    for (let i = 0; i < bones.length; i++) {
+      const b = bones[i];
+      if (!b || b.parent !== mesh) continue;
+      if (protectedRootRe.test(b.name || "")) continue;
+      if (physicsBoneIndices.has(i)) {
+        orphanPhysicsSet.add(i);
+      }
+    }
+
+    // Build adjacency list from PMX physics constraints (joints)
+    const adj = new Map();
+    const addEdge = (a, b) => {
+      if (a < 0 || b < 0 || a >= bones.length || b >= bones.length || a === b) return;
+      if (!adj.has(a)) adj.set(a, []);
+      adj.get(a).push(b);
+    };
+    for (const c of constraints) {
+      const rb1 = rigidBodies[c?.rigidBodyIndex1];
+      const rb2 = rigidBodies[c?.rigidBodyIndex2];
+      if (!rb1 || !rb2) continue;
+      addEdge(rb1.boneIndex, rb2.boneIndex);
+      addEdge(rb2.boneIndex, rb1.boneIndex);
+    }
+
+    const isAncestor = (maybeAnc, node) => {
+      let cur = node?.parent;
+      while (cur) {
+        if (cur === maybeAnc) return true;
+        cur = cur.parent;
+      }
+      return false;
+    };
+
+    // BFS starting from all properly parented (anchored) bones so physics chains preserve link order
+    const visited = new Set();
+    const queue = [];
+    for (let i = 0; i < bones.length; i++) {
+      const b = bones[i];
+      if (b && b.parent && b.parent !== mesh) {
+        visited.add(i);
+        queue.push(i);
+      }
+    }
+
+    let reparented = 0;
+    let head = 0;
+    while (head < queue.length) {
+      const curIdx = queue[head++];
+      const neighbors = adj.get(curIdx);
+      if (!neighbors) continue;
+      for (const nxtIdx of neighbors) {
+        if (visited.has(nxtIdx)) continue;
+        visited.add(nxtIdx);
+        if (orphanPhysicsSet.has(nxtIdx)) {
+          const parentBone = bones[curIdx];
+          const childBone = bones[nxtIdx];
+          if (parentBone && childBone && childBone.parent === mesh && !isAncestor(childBone, parentBone)) {
+            parentBone.attach(childBone);
+            reparented += 1;
+          }
+        }
+        queue.push(nxtIdx);
+      }
+    }
+
+    // Fallback for any orphan chest bone without PMX constraints
+    const torso = this.upperBody2Bone || this.upperBodyBone;
+    if (torso) {
+      const chestRe = /(?:胸|乳|バスト|bust|breast|欧派|oppai|boob)/i;
+      for (const bone of bones) {
+        if (!bone || bone === torso || bone.parent !== mesh) continue;
+        if (protectedRootRe.test(bone.name || "")) continue;
+        if (chestRe.test(bone.name || "") && !isAncestor(bone, torso)) {
+          torso.attach(bone);
+          reparented += 1;
+        }
+      }
+    }
+
     if (reparented > 0) {
       mesh.updateMatrixWorld(true);
-      console.info(`[MMDStage] Reparented ${reparented} orphan chest bone(s) under ${torso.name}`);
+      console.info(`[MMDStage] Auto-reparented ${reparented} orphan physics bone(s) via PMX constraint graph`);
     }
   }
 
@@ -673,7 +761,7 @@ export class MMDStage {
     this.neckBone = bones.find((b) => b.name === "首") || null;
     this.upperBodyBone = bones.find((b) => b.name === "上半身") || null;
     this.upperBody2Bone = bones.find((b) => b.name === "上半身2") || null;
-    this._repairOrphanChestBones(mesh);
+    this._repairOrphanPhysicsBones(mesh);
     this._restBonePositions = bones.map((b) => b.position.clone());
 
     // pmxAnimation: true ensures PMX GrantSolver (腰キャンセル) and CCDIKSolver (左足ＩＫ/右足ＩＫ)

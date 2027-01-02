@@ -1029,6 +1029,16 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
     async def get_memory() -> dict:
         return st.memory_mgr.data.model_dump()
 
+    @app.get("/api/memory/export")
+    async def export_memory_json():
+        from fastapi.responses import Response
+        payload = st.memory_mgr.export_json_backup()
+        return Response(
+            content=payload,
+            media_type="application/json; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="hanser-memory-backup.json"'},
+        )
+
     @app.patch("/api/memory/persona")
     async def update_persona(req: PersonaUpdateRequest) -> dict:
         patch = {k: v for k, v in req.model_dump().items() if v is not None}
