@@ -31,7 +31,13 @@ class ConfigStore(context: Context) {
             if (loaded.device_control == null) {
                 loaded.device_control = com.hanser.assistant.model.DeviceControlConfig()
             }
-            if (migrateLegacyAiModels(loaded)) {
+            var changed = migrateLegacyAiModels(loaded)
+            val inferred = inferEdition(loaded)
+            if (loaded.edition != inferred) {
+                loaded.edition = inferred
+                changed = true
+            }
+            if (changed) {
                 save(loaded)
             }
             loaded
@@ -66,7 +72,19 @@ class ConfigStore(context: Context) {
         if (merged.character.idle_voice_max_interval < merged.character.idle_voice_min_interval) {
             merged.character.idle_voice_max_interval = merged.character.idle_voice_min_interval + 15
         }
+        merged.edition = inferEdition(merged)
         return save(merged)
+    }
+
+    private fun inferEdition(cfg: AppConfig): String {
+        val ttsOff = !cfg.tts.enabled || cfg.tts.mode == "off"
+        val sttOn = cfg.stt.enabled
+        return when {
+            ttsOff -> if (!sttOn) "desktop-text" else "custom"
+            cfg.tts.mode in listOf("fish_audio", "siliconflow", "minimax") -> if (sttOn) "cloud-voice" else "custom"
+            cfg.tts.mode in listOf("remote_first", "remote_only") -> if (sttOn) "remote-voice" else "custom"
+            else -> "custom"
+        }
     }
 
     @Synchronized

@@ -2119,9 +2119,27 @@ export class SettingsUI {
       return;
     }
 
+    const ttsLabels = {
+      fish_audio: "Fish Audio",
+      siliconflow: "矽基流動 CosyVoice",
+      minimax: "MiniMax 海螺",
+      remote_first: "遠端優先 GPT-SoVITS",
+      remote_only: "遠端 GPT-SoVITS",
+      off: "關閉語音合成",
+    };
+    const curTtsLabel =
+      !this.draftConfig.tts?.enabled || this.draftConfig.tts?.mode === "off"
+        ? "關閉語音合成"
+        : (ttsLabels[this.draftConfig.tts?.mode] || this.draftConfig.tts?.mode);
+    const curSttLabel = this.draftConfig.stt?.enabled ? "系統語音輸入" : "關閉語音輸入";
+    const isCustomEdition = this.draftConfig.edition === "custom";
+
     this.bodyEl.innerHTML = `
       <div class="section-card">
-        <h4 class="icon-heading">${icon("layers", 15)}功能版本方案</h4>
+        <h4>
+          <span class="icon-heading">${icon("layers", 15)}功能版本方案</span>
+          ${isCustomEdition ? `<span class="pill-badge accent">自訂混搭（${_esc(curTtsLabel)} ＋ ${_esc(curSttLabel)}）</span>` : ""}
+        </h4>
         <div class="edition-grid">
           ${inv.editions
             .map(

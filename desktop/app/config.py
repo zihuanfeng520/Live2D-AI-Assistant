@@ -215,7 +215,7 @@ class MemoryConfig(BaseModel):
 
 
 class AppConfig(BaseModel):
-    edition: Literal["desktop-text", "cloud-voice", "remote-voice", "full-local"] = "cloud-voice"
+    edition: Literal["desktop-text", "cloud-voice", "remote-voice", "full-local", "custom"] = "cloud-voice"
     ai: AIConfig = Field(default_factory=AIConfig)
     vision: VisionConfig = Field(default_factory=VisionConfig)
     stt: STTConfig = Field(default_factory=STTConfig)
@@ -262,12 +262,17 @@ class ConfigManager:
     def _load(self) -> AppConfig:
         if not self.config_path.exists():
             cfg = AppConfig()
+            cfg.edition = infer_edition(cfg)
             self.save(cfg)
             return cfg
         try:
             data = json.loads(self.config_path.read_text(encoding="utf-8"))
             cfg = AppConfig.model_validate(data)
             migrated = _migrate_legacy_ai_models(cfg)
+            inferred = infer_edition(cfg)
+            if cfg.edition != inferred:
+                cfg.edition = inferred
+                migrated = True
             if migrated:
                 self.save(cfg)
             return cfg
@@ -300,10 +305,11 @@ class ConfigManager:
     def update(self, patch: dict) -> AppConfig:
         current = self.config.model_dump()
         _deep_merge(current, patch)
-        # Apply edition preset defaults gently only when edition explicitly changed and caller didn't override
         validated = AppConfig.model_validate(current)
         if validated.character.idle_voice_max_interval < validated.character.idle_voice_min_interval:
             validated.character.idle_voice_max_interval = validated.character.idle_voice_min_interval + 15
+        # Always keep edition label strictly synchronized with actual TTS/STT switches
+        validated.edition = infer_edition(validated)
         return self.save(validated)
 
     def apply_edition(
@@ -338,6 +344,25 @@ class ConfigManager:
     def reload(self) -> AppConfig:
         self.config = self._load()
         return self.config
+
+
+def infer_edition(
+    cfg: AppConfig,
+) -> Literal["desktop-text", "cloud-voice", "remote-voice", "full-local", "custom"]:
+    """Derives the exact matching edition preset from active TTS & STT flags, or 'custom' for hybrid combos."""
+    tts_off = (not cfg.tts.enabled) or (cfg.tts.mode == "off")
+    stt_on = bool(cfg.stt.enabled)
+    stt_eng = cfg.stt.engine
+
+    if tts_off:
+        return "desktop-text" if not stt_on else "custom"
+    if cfg.tts.mode in ("fish_audio", "siliconflow", "minimax"):
+        return "cloud-voice" if (stt_on and stt_eng == "google") else "custom"
+    if cfg.tts.mode in ("remote_first", "remote_only"):
+        return "remote-voice" if (stt_on and stt_eng == "google") else "custom"
+    if cfg.tts.mode == "local_only":
+        return "full-local" if (stt_on and stt_eng == "faster-whisper") else "custom"
+    return "custom"
 
 
 def _migrate_legacy_ai_models(cfg: AppConfig) -> bool:
