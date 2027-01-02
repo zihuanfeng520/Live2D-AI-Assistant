@@ -42,10 +42,15 @@ MOUSEEVENTF_RIGHTDOWN = 0x0008
 MOUSEEVENTF_RIGHTUP = 0x0010
 MOUSEEVENTF_MIDDLEDOWN = 0x0020
 MOUSEEVENTF_MIDDLEUP = 0x0040
+MOUSEEVENTF_XDOWN = 0x0080
+MOUSEEVENTF_XUP = 0x0100
 MOUSEEVENTF_WHEEL = 0x0800
 MOUSEEVENTF_HWHEEL = 0x1000
 MOUSEEVENTF_VIRTUALDESK = 0x4000
 MOUSEEVENTF_ABSOLUTE = 0x8000
+
+XBUTTON1 = 0x0001  # Mouse side button 1 (Browser / Explorer Back / 上一頁)
+XBUTTON2 = 0x0002  # Mouse side button 2 (Browser / Explorer Forward / 下一頁)
 
 KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
@@ -940,13 +945,30 @@ def mouse_move(x: int, y: int) -> None:
     _send_inputs([_mouse_event(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay)])
 
 
+def mouse_xbutton(button: str = "back", x: Optional[int] = None, y: Optional[int] = None) -> None:
+    """Presses hardware mouse side button XBUTTON1 (back / 上一頁) or XBUTTON2 (forward / 下一頁)."""
+    b = (button or "back").strip().lower()
+    x_data = XBUTTON2 if b in ("forward", "next", "x2", "xbutton2") else XBUTTON1
+    if x is not None and y is not None and not is_point_inside_assistant_window(x, y):
+        mouse_move(x, y)
+        time.sleep(0.025)
+    _send_inputs([
+        _mouse_event(MOUSEEVENTF_XDOWN, data=x_data),
+        _mouse_event(MOUSEEVENTF_XUP, data=x_data),
+    ])
+
+
 def mouse_click(x: int, y: int, button: str = "left", clicks: int = 1) -> None:
     if is_point_inside_assistant_window(x, y):
         raise PermissionError("安全護欄已攔截：禁止點擊助理自身視窗。")
+    b = (button or "left").strip().lower()
+    if b in ("back", "x1", "xbutton1", "forward", "x2", "xbutton2"):
+        mouse_xbutton(b, x, y)
+        return
     ax, ay = _normalize_absolute(x, y)
-    if button == "right":
+    if b == "right":
         down_f, up_f = MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP
-    elif button == "middle":
+    elif b == "middle":
         down_f, up_f = MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP
     else:
         down_f, up_f = MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP
@@ -958,22 +980,44 @@ def mouse_click(x: int, y: int, button: str = "left", clicks: int = 1) -> None:
             time.sleep(0.06)
 
 
-def mouse_drag(x1: int, y1: int, x2: int, y2: int, steps: int = 12) -> None:
+def mouse_drag(
+    x1: int,
+    y1: int,
+    x2: int,
+    y2: int,
+    steps: int = 18,
+    button: str = "left",
+    hold_ms: int = 60,
+) -> None:
+    """Holds left/right/middle mouse button at (x1, y1), smoothly moves to (x2, y2), then releases.
+    Reliably performs desktop/explorer marquee box selection (長按左鍵框選), text highlighting,
+    slider/file dragging, and right-button dragging.
+    """
     if is_point_inside_assistant_window(x1, y1) or is_point_inside_assistant_window(x2, y2):
         raise PermissionError("安全護欄已攔截：禁止在助理自身視窗上拖曳。")
+    b = (button or "left").strip().lower()
+    if b == "right":
+        down_f, up_f = MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP
+    elif b == "middle":
+        down_f, up_f = MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP
+    else:
+        down_f, up_f = MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP
     ax1, ay1 = _normalize_absolute(x1, y1)
     _send_inputs([_mouse_event(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax1, ay1)])
-    time.sleep(0.03)
-    _send_inputs([_mouse_event(MOUSEEVENTF_LEFTDOWN)])
-    time.sleep(0.04)
-    n = max(4, min(30, steps))
-    for i in range(1, n + 1):
-        cx = int(x1 + (x2 - x1) * (i / n))
-        cy = int(y1 + (y2 - y1) * (i / n))
-        ax, ay = _normalize_absolute(cx, cy)
-        _send_inputs([_mouse_event(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay)])
-        time.sleep(0.015)
-    _send_inputs([_mouse_event(MOUSEEVENTF_LEFTUP)])
+    time.sleep(0.035)
+    _send_inputs([_mouse_event(down_f)])
+    time.sleep(max(0.03, min(0.5, hold_ms / 1000.0)))
+    n = max(6, min(40, int(steps)))
+    try:
+        for i in range(1, n + 1):
+            cx = int(round(x1 + (x2 - x1) * (i / n)))
+            cy = int(round(y1 + (y2 - y1) * (i / n)))
+            ax, ay = _normalize_absolute(cx, cy)
+            _send_inputs([_mouse_event(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay)])
+            time.sleep(0.014)
+        time.sleep(0.045)
+    finally:
+        _send_inputs([_mouse_event(up_f)])
 
 
 def mouse_scroll(delta: int, x: Optional[int] = None, y: Optional[int] = None) -> None:

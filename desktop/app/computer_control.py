@@ -57,6 +57,7 @@ from app.win32_control import (
     mouse_click,
     mouse_drag,
     mouse_scroll,
+    mouse_xbutton,
     open_application,
     press_hotkey,
     press_key,
@@ -244,12 +245,12 @@ def _build_control_system_prompt(shell_enabled: bool) -> str:
         else ""
     )
     shell_rules = (
-        "6. 【背景靜默指令工具（已授權開啟）】你可以自主決定使用 GUI 看圖點擊，或使用 `\"action\": \"shell\"`（`\"shell\": \"powershell\"` 或 `\"cmd\"` + `\"command\": \"...\"`）在背景無黑框靜默執行指令！\n"
+        "7. 【背景靜默指令工具（已授權開啟）】你可以自主決定使用 GUI 看圖點擊，或使用 `\"action\": \"shell\"`（`\"shell\": \"powershell\"` 或 `\"cmd\"` + `\"command\": \"...\"`）在背景無黑框靜默執行指令！\n"
         "   - 特別適合：尋找／列舉／開啟本機檔案與資料夾、檢查檔案內容、查詢系統或進程狀態、開啟特定路徑程式（`Start-Process`）。\n"
         "   - 執行後系統會把完整 `exit_code` 與 `stdout/stderr` 回傳在下一步紀錄裡供你閱讀與接續推理。\n"
         "   - 若指令涉及刪除、格式化、修改登錄檔、強制關進程等高風險行為，務必標記 `\"high_risk\": true` 並填寫 `\"risk_reason\"`（系統會自動彈窗請使用者確認）。\n"
         if shell_enabled
-        else "6. 背景指令工具（shell）目前未開啟，請一律透過 GUI 點擊、輸入、快捷鍵或 open_app 完成任務，切勿回傳 shell 動作。\n"
+        else "7. 背景指令工具（shell）目前未開啟，請一律透過 GUI 點擊、輸入、快捷鍵或 open_app 完成任務，切勿回傳 shell 動作。\n"
     )
     return f"""你現在是「電腦操控執行引擎」，正在幫助使用者在 Windows 電腦上完成指定任務。
 每一步你都會收到：
@@ -265,12 +266,13 @@ def _build_control_system_prompt(shell_enabled: bool) -> str:
   "thought": "簡短分析目前畫面狀態、記憶脈絡、上一步結果與下一步策略",
   "speak": "用親切簡短的 1 句話向使用者回報你正在做什麼（在 guide 模式下告訴使用者要點哪裡）",
   "emotion": "confident",
-  "action": "click | double_click | right_click | type | hotkey | key | scroll | drag | open_app{shell_action_list} | wait | done | ask_user",
+  "action": "click | double_click | right_click | drag | mouse_back | mouse_forward | type | hotkey | key | scroll | open_app{shell_action_list} | wait | done | ask_user",
   "element_id": null,
   "x": null,
   "y": null,
   "x2": null,
   "y2": null,
+  "button": "left",
   "text": "",
   "replace": false,
   "press_enter": false,
@@ -284,13 +286,17 @@ def _build_control_system_prompt(shell_enabled: bool) -> str:
 
 重要規則：
 1. 【座標精準規則】優先指定 UIA 清單中的 `element_id`（零誤差）。若清單找不到目標而須手動填 `(x, y)`，請**直接填寫這張附圖本身像素座標**（左上角 0,0，右下角為附圖寬高），系統會自動等比例精準換算至真實螢幕像素！
-2. 【瀏覽器與搜尋鐵律】分辨「瀏覽器網址列」與「網頁內搜尋框」；輸入時指定正確的 `element_id` 並善用 `"replace": true`（先全選清除）與 `"press_enter": true`（打完自動送出）。找不到網頁搜尋框時，用 `hotkey ["ctrl","l"]` 聚焦網址列後輸入直接搜尋網址並 `press_enter: true`。
-3. 【防鬼打牆自我糾錯】若紀錄顯示上一步畫面幾乎沒變、輸入到了錯誤元件、或 LAST 落點偏了，嚴禁重複相同座標或相同輸入！必須立刻換正確 `element_id`、調整座標或改用快捷鍵／直接網址／shell。
-4. 嚴禁點擊或讀取任何 `[PasswordField]`（密碼欄）或已塗黑的密碼管理器視窗；遇到密碼、驗證碼或登入確認請回傳 `"action": "ask_user"`。
-5. 涉及刪除、格式化、登錄檔、解除安裝、關機重啟或付款／轉帳／下單時，務必標記 `"high_risk": true` 並填寫 `"risk_reason"`。
-{shell_rules}7. 任務完成時回傳 `"action": "done"` 並在 `"speak"` 簡潔總結成果。
-8. 開啟常見程式／遊戲請直接用 `"action": "open_app"`。
-9. emotion 僅可從 neutral/happy/excited/confident/thinking/curious/proud/eureka/surprised/bow 選擇。
+2. 【進階滑鼠操作能力】你可以完整操作以下滑鼠功能：
+   - `right_click`：點擊滑鼠右鍵（可指定 `element_id` 或 `(x, y)`，用來開啟右鍵功能選單）。
+   - `drag`：按住滑鼠不放並平滑移動到 `(x2, y2)` 再鬆開（預設 `"button": "left"`，也支援 `"button": "right"`）。可用於**左鍵長按拖曳框選多個檔案／文字／畫面區域**、拖動檔案、拉動滑桿或拖曳視窗。
+   - `mouse_back` / `mouse_forward`：按下滑鼠側鍵「上一頁 (`XBUTTON1`)」或「下一頁 (`XBUTTON2`)」，可在瀏覽器、檔案總管等軟體中快速返回上一頁或前進下一頁（可選擇性附帶 `(x, y)` 指定視窗）。
+3. 【瀏覽器與搜尋鐵律】分辨「瀏覽器網址列」與「網頁內搜尋框」；輸入時指定正確的 `element_id` 並善用 `"replace": true`（先全選清除）與 `"press_enter": true`（打完自動送出）。找不到網頁搜尋框時，用 `hotkey ["ctrl","l"]` 聚焦網址列後輸入直接搜尋網址並 `press_enter: true`。
+4. 【防鬼打牆自我糾錯】若紀錄顯示上一步畫面幾乎沒變、輸入到了錯誤元件、或 LAST 落點偏了，嚴禁重複相同座標或相同輸入！必須立刻換正確 `element_id`、調整座標或改用快捷鍵／直接網址／shell。
+5. 嚴禁點擊或讀取任何 `[PasswordField]`（密碼欄）或已塗黑的密碼管理器視窗；遇到密碼、驗證碼或登入確認請回傳 `"action": "ask_user"`。
+6. 涉及刪除、格式化、登錄檔、解除安裝、關機重啟或付款／轉帳／下單時，務必標記 `"high_risk": true` 並填寫 `"risk_reason"`。
+{shell_rules}8. 任務完成時回傳 `"action": "done"` 並在 `"speak"` 簡潔總結成果。
+9. 開啟常見程式／遊戲請直接用 `"action": "open_app"`。
+10. emotion 僅可從 neutral/happy/excited/confident/thinking/curious/proud/eureka/surprised/bow 選擇。
 """
 
 
@@ -1174,8 +1180,23 @@ class ComputerControlService:
                 x2, y2 = self._map_shot_xy_to_native(float(action_obj["x2"]), float(action_obj["y2"]), all_screens, shot)
             else:
                 x2, y2 = x1, y1
-            mouse_drag(x1, y1, x2, y2)
-            return f"drag({x1},{y1}->{x2},{y2})"
+            btn = str(action_obj.get("button") or "left").strip().lower()
+            steps = int(action_obj.get("steps") or 18)
+            mouse_drag(x1, y1, x2, y2, steps=steps, button=btn)
+            return f"drag({btn}, {x1},{y1}->{x2},{y2})"
+
+        if act in ("mouse_back", "mouse_forward"):
+            if bg_only:
+                return f"bg_{act}_unsupported"
+            side = "back" if act == "mouse_back" else "forward"
+            if target_el is not None:
+                sx, sy = target_el.x, target_el.y
+            elif action_obj.get("x") is not None and action_obj.get("y") is not None:
+                sx, sy = self._map_shot_xy_to_native(float(action_obj["x"]), float(action_obj["y"]), all_screens, shot)
+            else:
+                sx, sy = None, None
+            mouse_xbutton(side, sx, sy)
+            return f"{act}({sx},{sy})" if sx is not None else f"{act}()"
 
         if act == "scroll":
             if bg_only:
