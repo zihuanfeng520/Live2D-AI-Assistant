@@ -18,10 +18,17 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 import httpx
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app import __version__ as APP_VERSION
 from app.ai_service import AIService, AIServiceError, VALID_EMOTIONS, extract_dance_tag, parse_ai_response
+from app.attachments import (
+    MAX_ATTACHMENTS_PER_TURN,
+    StagedAttachment,
+    build_attachment_prompt_and_memory,
+    parse_attachment_bytes,
+    read_windows_clipboard_files,
+)
 from app.character_cards import CharacterCard, CharacterCardManager
 from app.computer_control import ComputerControlService
 from app.config import ConfigManager
@@ -44,10 +51,11 @@ logger = logging.getLogger(__name__)
 # Request Schemas
 # ---------------------------------------------------------------------------
 class ChatRequest(BaseModel):
-    message: str
+    message: str = ""
     include_screenshot: bool = False
     confirmed_vision: bool = False
     staged_screenshot_id: Optional[str] = None
+    attachment_ids: List[str] = Field(default_factory=list)
 
 
 class VisionTriggerRequest(BaseModel):
@@ -208,8 +216,9 @@ class AppState:
         self.desktop = DesktopBridgeHooks()
         self._chat_lock: Optional[asyncio.Lock] = None
         self.is_busy = False
-        # In-memory only staged freeze-frame screenshots & optional recent image memory (never written to disk)
+        # In-memory only staged freeze-frame screenshots, attachments & optional recent image memory (never written to disk)
         self._staged_screenshots: Dict[str, ScreenshotPayload] = {}
+        self._staged_attachments: Dict[str, StagedAttachment] = {}
         self._recent_screenshots: List[Tuple[str, ScreenshotPayload]] = []
 
     def get_recent_images(self, cfg: Any) -> List[Tuple[str, ScreenshotPayload]]:
@@ -450,15 +459,18 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
     @app.post("/api/chat")
     async def chat_endpoint(req: ChatRequest) -> dict:
         raw_msg = (req.message or "").strip()
-        if not raw_msg:
+        has_attachments = any(aid in st._staged_attachments for aid in (req.attachment_ids or []))
+        if not raw_msg and not has_attachments and not req.include_screenshot and not req.staged_screenshot_id:
             raise HTTPException(status_code=400, detail="訊息內容不能為空。")
 
         cfg = st.config_mgr.config
         has_staged = bool(req.staged_screenshot_id and req.staged_screenshot_id in st._staged_screenshots)
         wants_screenshot = has_staged or req.include_screenshot or ("+截圖" in raw_msg) or ("+截图" in raw_msg)
         clean_msg = raw_msg.replace("+截圖", "").replace("+截图", "").strip()
-        if wants_screenshot and not clean_msg:
+        if wants_screenshot and not clean_msg and not has_attachments:
             clean_msg = cfg.vision.default_f2_prompt
+        elif has_attachments and not clean_msg:
+            clean_msg = "請幫我查看並說明這些附加的檔案或圖片內容。"
 
         if wants_screenshot and not cfg.vision.enabled:
             raise HTTPException(
@@ -494,6 +506,16 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
                             cfg.vision.jpeg_quality,
                         )
 
+                attached_items: List[StagedAttachment] = []
+                for aid in (req.attachment_ids or []):
+                    item = st._staged_attachments.pop(aid, None)
+                    if item is not None:
+                        attached_items.append(item)
+
+                llm_user_text, memory_user_text, extra_images, extra_pdfs = build_attachment_prompt_and_memory(
+                    clean_msg, attached_items
+                )
+
                 history = st.memory_mgr.get_recent_messages(cfg.memory.max_short_term_turns)
                 system_prompt = st.memory_mgr.build_system_prompt(
                     enable_long_term=cfg.memory.enable_long_term,
@@ -507,15 +529,19 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
                     cfg=cfg,
                     system_prompt=system_prompt,
                     history=history,
-                    user_text=clean_msg,
+                    user_text=llm_user_text,
                     screenshot=screenshot_payload,
                     recent_images=st.get_recent_images(cfg),
+                    extra_images=extra_images,
+                    extra_pdfs=extra_pdfs,
                 )
                 if screenshot_payload is not None:
                     st.remember_screenshot(cfg, screenshot_payload, "對話截圖")
+                elif extra_images:
+                    st.remember_screenshot(cfg, extra_images[0], "附加圖片")
 
                 user_record = st.memory_mgr.add_message(
-                    "user", clean_msg, has_screenshot=wants_screenshot
+                    "user", memory_user_text, has_screenshot=(wants_screenshot or bool(extra_images))
                 )
                 bot_record = st.memory_mgr.add_message(
                     "assistant", reply.text, emotion=reply.emotion
@@ -615,6 +641,77 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
         removed = st._staged_screenshots.pop(screenshot_id, None) is not None
         return {"removed": removed}
 
+    # -----------------------------------------------------------------------
+    # Multi-File & Clipboard Attachments (Documents + Images, RAM-only)
+    # -----------------------------------------------------------------------
+    @app.post("/api/attachments/upload")
+    async def attachments_upload(files: List[UploadFile] = File(...)) -> dict:
+        if not files:
+            raise HTTPException(status_code=400, detail="未選擇任何檔案。")
+        cfg = st.config_mgr.config
+        added = []
+        errors = []
+        for f in files[:MAX_ATTACHMENTS_PER_TURN]:
+            try:
+                raw = await f.read()
+                item = await asyncio.to_thread(
+                    parse_attachment_bytes,
+                    f.filename or "attachment",
+                    raw,
+                    f.content_type or "",
+                    max(1280, int(cfg.vision.max_width or 1600)),
+                    max(80, int(cfg.vision.jpeg_quality or 86)),
+                )
+                while len(st._staged_attachments) >= 16:
+                    oldest_k = next(iter(st._staged_attachments))
+                    st._staged_attachments.pop(oldest_k, None)
+                st._staged_attachments[item.id] = item
+                added.append(item.to_public_dict())
+            except Exception as exc:
+                errors.append(f"{f.filename or '檔案'}：{exc}")
+        if not added and errors:
+            raise HTTPException(status_code=400, detail="；".join(errors[:3]))
+        return {"attachments": added, "errors": errors}
+
+    @app.post("/api/attachments/clipboard")
+    async def attachments_from_clipboard() -> dict:
+        """Reads multi-file selections copied in Windows Explorer (CF_HDROP) or clipboard bitmap images."""
+        cfg = st.config_mgr.config
+        raw_items = await asyncio.to_thread(read_windows_clipboard_files)
+        if not raw_items:
+            return {"attachments": [], "errors": []}
+        added = []
+        errors = []
+        for fname, raw, ctype in raw_items[:MAX_ATTACHMENTS_PER_TURN]:
+            try:
+                item = await asyncio.to_thread(
+                    parse_attachment_bytes,
+                    fname,
+                    raw,
+                    ctype,
+                    max(1280, int(cfg.vision.max_width or 1600)),
+                    max(80, int(cfg.vision.jpeg_quality or 86)),
+                )
+                while len(st._staged_attachments) >= 16:
+                    oldest_k = next(iter(st._staged_attachments))
+                    st._staged_attachments.pop(oldest_k, None)
+                st._staged_attachments[item.id] = item
+                added.append(item.to_public_dict())
+            except Exception as exc:
+                errors.append(f"{fname}：{exc}")
+        return {"attachments": added, "errors": errors}
+
+    @app.delete("/api/attachments/{attachment_id}")
+    async def attachment_delete(attachment_id: str) -> dict:
+        removed = st._staged_attachments.pop(attachment_id, None) is not None
+        return {"removed": removed}
+
+    @app.delete("/api/attachments")
+    async def attachments_clear() -> dict:
+        cnt = len(st._staged_attachments)
+        st._staged_attachments.clear()
+        return {"cleared": cnt}
+
     @app.post("/api/vision/analyze")
     async def vision_analyze(req: VisionTriggerRequest) -> dict:
         cfg = st.config_mgr.config
@@ -635,15 +732,18 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
           - event: error     -> user-friendly error message
         """
         raw_msg = (req.message or "").strip()
-        if not raw_msg:
+        has_attachments = any(aid in st._staged_attachments for aid in (req.attachment_ids or []))
+        if not raw_msg and not has_attachments and not req.include_screenshot and not req.staged_screenshot_id:
             raise HTTPException(status_code=400, detail="訊息內容不能為空。")
 
         cfg = st.config_mgr.config
         has_staged = bool(req.staged_screenshot_id and req.staged_screenshot_id in st._staged_screenshots)
         wants_screenshot = has_staged or req.include_screenshot or ("+截圖" in raw_msg) or ("+截图" in raw_msg)
         clean_msg = raw_msg.replace("+截圖", "").replace("+截图", "").strip()
-        if wants_screenshot and not clean_msg:
+        if wants_screenshot and not clean_msg and not has_attachments:
             clean_msg = cfg.vision.default_f2_prompt
+        elif has_attachments and not clean_msg:
+            clean_msg = "請幫我查看並說明這些附加的檔案或圖片內容。"
 
         if wants_screenshot and not cfg.vision.enabled:
             raise HTTPException(
@@ -687,6 +787,16 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
                                 cfg.vision.max_width,
                                 cfg.vision.jpeg_quality,
                             )
+
+                    attached_items: List[StagedAttachment] = []
+                    for aid in (req.attachment_ids or []):
+                        item = st._staged_attachments.pop(aid, None)
+                        if item is not None:
+                            attached_items.append(item)
+
+                    llm_user_text, memory_user_text, extra_images, extra_pdfs = build_attachment_prompt_and_memory(
+                        clean_msg, attached_items
+                    )
 
                     history = st.memory_mgr.get_recent_messages(cfg.memory.max_short_term_turns)
                     system_prompt = st.memory_mgr.build_system_prompt(
@@ -740,9 +850,11 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
                         cfg=cfg,
                         system_prompt=system_prompt,
                         history=history,
-                        user_text=clean_msg,
+                        user_text=llm_user_text,
                         screenshot=screenshot_payload,
                         recent_images=st.get_recent_images(cfg),
+                        extra_images=extra_images,
+                        extra_pdfs=extra_pdfs,
                     ):
                         full_raw += chunk
                         visible_piece = ""
@@ -825,10 +937,12 @@ def create_app(state: Optional[AppState] = None) -> FastAPI:
                     final_emotion = emitted_emotion if emitted_emotion != "neutral" else parsed_emotion
 
                     user_record = st.memory_mgr.add_message(
-                        "user", clean_msg, has_screenshot=wants_screenshot
+                        "user", memory_user_text, has_screenshot=(wants_screenshot or bool(extra_images))
                     )
                     if screenshot_payload is not None:
                         st.remember_screenshot(cfg, screenshot_payload, "對話截圖")
+                    elif extra_images:
+                        st.remember_screenshot(cfg, extra_images[0], "附加圖片")
                     bot_record = st.memory_mgr.add_message(
                         "assistant", cleaned_text, emotion=final_emotion
                     )

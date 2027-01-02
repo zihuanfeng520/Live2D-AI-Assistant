@@ -47,6 +47,8 @@ const storage = new WebStorage();
 const voice = new WebVoiceEngine(storage);
 let stage = null;
 let stagedImageBase64 = null;
+let stagedAttachments = []; // [{ id, name, kind, summary, dataUrl?, text? }]
+let voiceCycleMode = "off"; // "off" | "mic" | "handsfree"
 let isSending = false;
 let currentPresetIdx = 0;
 const PRESET_ORDER = ["full", "half", "closeup"];
@@ -193,26 +195,173 @@ async function captureBrowserScreenFrame() {
   }
 }
 
+async function ingestWebAttachments(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  let added = 0;
+  for (const file of files) {
+    if (stagedAttachments.length >= 8) {
+      showToast("單次對話最多附加 8 個檔案或圖片。", "info");
+      break;
+    }
+    const name = file.name || (file.type?.startsWith("image/") ? `pasted_image_${stagedAttachments.length + 1}.jpg` : `pasted_file_${stagedAttachments.length + 1}.txt`);
+    const ext = name.includes(".") ? name.split(".").pop().toLowerCase() : "";
+    try {
+      if (file.type?.startsWith("image/") || ["png", "jpg", "jpeg", "webp", "gif", "bmp"].includes(ext)) {
+        const dataUrl = await compressImageToJpegBase64(file);
+        stagedAttachments.push({
+          id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          name,
+          kind: "image",
+          summary: `圖片 · ${Math.max(1, Math.round(file.size / 1024))} KB`,
+          dataUrl,
+        });
+        added++;
+      } else {
+        const rawText = await file.text();
+        const clipped = rawText.length > 14000 ? rawText.slice(0, 14000) + "\n…（已節錄前段）" : rawText;
+        stagedAttachments.push({
+          id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          name,
+          kind: "document",
+          summary: `${(ext || "TXT").toUpperCase()} · ${clipped.length} 字`,
+          text: clipped,
+        });
+        added++;
+      }
+    } catch (err) {
+      showToast(`讀取檔案 ${name} 失敗：${err.message}`, "error");
+    }
+  }
+  renderWebAttachmentTray();
+  if (added > 0) showToast(`已附加 ${added} 個檔案`, "success");
+}
+
+function renderWebAttachmentTray() {
+  const tray = $("attachment-tray");
+  const btn = $("btn-attach-files");
+  if (!tray) return;
+  if (btn) btn.classList.toggle("active", stagedAttachments.length > 0);
+  if (!stagedAttachments.length) {
+    tray.classList.add("hidden");
+    tray.innerHTML = "";
+    return;
+  }
+  tray.classList.remove("hidden");
+  const esc = (s) => String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  tray.innerHTML = stagedAttachments
+    .map((a) => {
+      const preview = a.dataUrl
+        ? `<img class="attachment-chip-thumb" src="${a.dataUrl}" alt="${esc(a.name)}" />`
+        : `<span class="attachment-chip-icon">${icon("file-text", 14)}</span>`;
+      return `
+        <div class="attachment-chip">
+          ${preview}
+          <div class="attachment-chip-meta">
+            <span class="attachment-chip-name">${esc(a.name)}</span>
+            <span class="attachment-chip-sub">${esc(a.summary)}</span>
+          </div>
+          <button type="button" class="attachment-chip-remove" data-remove-web-att="${esc(a.id)}" aria-label="移除檔案">${icon("x", 12)}</button>
+        </div>
+      `;
+    })
+    .join("") + (stagedAttachments.length >= 2 ? `<button type="button" class="attachment-clear-btn" id="btn-web-clear-att">全部清除</button>` : "");
+
+  tray.querySelectorAll("[data-remove-web-att]").forEach((b) => {
+    b.addEventListener("click", () => {
+      stagedAttachments = stagedAttachments.filter((a) => a.id !== b.dataset.removeWebAtt);
+      renderWebAttachmentTray();
+    });
+  });
+  tray.querySelector("#btn-web-clear-att")?.addEventListener("click", () => {
+    stagedAttachments = [];
+    renderWebAttachmentTray();
+  });
+}
+
+function syncWebVoiceCycleBtn(recordingNow = false) {
+  const btn = $("btn-voice-cycle");
+  if (!btn) return;
+  btn.dataset.voiceMode = voiceCycleMode;
+  btn.classList.toggle("recording", voiceCycleMode === "mic" && recordingNow);
+  const tips = {
+    off: "語音模式：已關閉（按一下開啟麥克風輸入）",
+    mic: "語音模式：麥克風收音中（再按一下切換至連續對話）",
+    handsfree: "語音模式：連續對話開啟中（再按一下關閉語音）",
+  };
+  btn.title = translateText(tips[voiceCycleMode] || tips.off);
+  btn.setAttribute("aria-label", btn.title);
+}
+
+function startWebVoiceListen() {
+  voice.toggleListening({
+    onStatus: (active, interimText) => {
+      if (!active && voiceCycleMode === "mic") {
+        voiceCycleMode = "off";
+      }
+      syncWebVoiceCycleBtn(active);
+      setStatus(active ? "listening" : "idle", active ? (voiceCycleMode === "handsfree" ? "連續聆聽中..." : "聆聽中...") : "待機中");
+      if (interimText) $("chat-input").value = interimText;
+    },
+    onResult: async (finalText) => {
+      $("chat-input").value = finalText;
+      await handleSend();
+      if (voiceCycleMode === "handsfree" && !voice.isListening) {
+        setTimeout(() => {
+          if (voiceCycleMode === "handsfree" && !voice.isListening) startWebVoiceListen();
+        }, 450);
+      }
+    },
+    onError: (msg) => {
+      voiceCycleMode = "off";
+      syncWebVoiceCycleBtn(false);
+      showToast(msg, "error");
+    },
+  });
+}
+
 async function handleSend() {
   if (isSending) return;
   const input = $("chat-input");
   const text = input.value.trim();
-  if (!text && !stagedImageBase64) return;
+  if (!text && !stagedImageBase64 && stagedAttachments.length === 0) return;
 
-  if (!storage.getApiKey("ai")) {
+  const providerMeta = AI_PROVIDERS[storage.config.provider] || AI_PROVIDERS.gemini;
+  if (providerMeta.requiresKey !== false && !storage.getApiKey("ai")) {
     showToast("請先填入你自己的 AI API Key（支援免費 Gemini）", "error");
     openSettings("ai");
     return;
   }
 
-  const userMsg = text || "請看看這張畫面並跟我聊聊。";
+  const baseMsg = text || (stagedAttachments.length > 0 ? "請幫我查看並說明這些附加的檔案或圖片內容。" : "請看看這張畫面並跟我聊聊。");
   const attachedImg = stagedImageBase64;
+  const currentAtts = stagedAttachments.slice();
   input.value = "";
   autoGrowInput();
   setStagedImage(null);
+  stagedAttachments = [];
+  renderWebAttachmentTray();
   voice.stopSpeaking();
 
-  storage.addMessage("user", attachedImg ? `[附帶圖片] ${userMsg}` : userMsg);
+  const imgsToSend = [];
+  if (attachedImg) imgsToSend.push(attachedImg);
+  const docBlocks = [];
+  const metaLabels = [];
+  currentAtts.forEach((a, idx) => {
+    metaLabels.push(`${a.name}（${a.summary}）`);
+    if (a.kind === "image" && a.dataUrl) imgsToSend.push(a.dataUrl);
+    else if (a.kind === "document" && a.text) {
+      docBlocks.push(`[附加文檔 ${idx + 1}：${a.name}]\n${a.text}\n[/附加文檔 ${idx + 1}]`);
+    }
+  });
+  const llmUserText = docBlocks.length
+    ? `${baseMsg}\n\n${docBlocks.join("\n\n")}\n\n（請簡潔回應檔案重點，並於後續記憶中僅保留文字摘要即可。）`
+    : baseMsg;
+  const memUserText = metaLabels.length
+    ? `${baseMsg}\n[已附加檔案：${metaLabels.join("、")}]`
+    : (attachedImg ? `[附帶圖片] ${baseMsg}` : baseMsg);
+
+  storage.addMessage("user", memUserText);
   renderHistory();
 
   isSending = true;
@@ -223,8 +372,8 @@ async function handleSend() {
   try {
     const result = await sendChatMessage({
       storage,
-      userText: userMsg,
-      imageBase64: attachedImg,
+      userText: llmUserText,
+      imagesBase64: imgsToSend,
       onDelta: ({ emotion, text: partial }) => {
         if (partial) {
           showBubble(partial, emotion || "neutral", storage.config.charName);
@@ -759,48 +908,53 @@ function bindEvents() {
     }
   });
 
-  // Chat Dock
-  $("btn-attach-img").addEventListener("click", () => $("input-vision-file").click());
-  $("input-vision-file").addEventListener("change", async (e) => {
-    const file = e.target.files?.[0];
+  // Chat Dock: Folder Multi-File Picker + Clipboard Multi-File/Image Paste
+  $("btn-attach-files")?.addEventListener("click", () => $("input-attach-files")?.click());
+  $("input-attach-files")?.addEventListener("change", async (e) => {
+    const files = Array.from(e.target.files || []);
     e.target.value = "";
-    if (!file) return;
-    try {
-      setStagedImage(await compressImageToJpegBase64(file));
-      showToast("已附帶圖片", "success");
-    } catch (err) {
-      showToast(`讀取圖片失敗：${err.message}`, "error");
-    }
+    if (files.length) await ingestWebAttachments(files);
   });
-  $("btn-clear-vision").addEventListener("click", () => setStagedImage(null));
+  $("btn-clear-vision")?.addEventListener("click", () => setStagedImage(null));
 
-  // Clipboard Ctrl+V screenshot paste
+  // Clipboard Ctrl+V multi-file & screenshot paste
   window.addEventListener("paste", async (e) => {
-    const items = Array.from(e.clipboardData?.items || []);
-    const imgItem = items.find((it) => it.type.startsWith("image/"));
-    if (!imgItem) return;
-    const blob = imgItem.getAsFile();
-    if (!blob) return;
-    try {
-      setStagedImage(await compressImageToJpegBase64(blob));
-      showToast("已從剪貼簿貼上圖片！", "success");
-    } catch {}
+    if (document.querySelector(".modal-backdrop.open")) return;
+    const files = [];
+    if (e.clipboardData?.files?.length) {
+      files.push(...Array.from(e.clipboardData.files));
+    } else if (e.clipboardData?.items?.length) {
+      for (const it of Array.from(e.clipboardData.items)) {
+        if (it.kind === "file") {
+          const f = it.getAsFile();
+          if (f) files.push(f);
+        }
+      }
+    }
+    if (!files.length) return;
+    e.preventDefault();
+    await ingestWebAttachments(files);
   });
 
-  // Web Speech STT mic
-  $("btn-mic").addEventListener("click", () => {
-    voice.toggleListening({
-      onStatus: (active, interimText) => {
-        $("btn-mic").classList.toggle("recording", active);
-        setStatus(active ? "listening" : "idle", active ? "聆聽中..." : "待機中");
-        if (interimText) $("chat-input").value = interimText;
-      },
-      onResult: (finalText) => {
-        $("chat-input").value = finalText;
-        handleSend();
-      },
-      onError: (msg) => showToast(msg, "error"),
-    });
+  // Circular 3-State Voice Mode Toggle: off -> mic -> handsfree -> off
+  $("btn-voice-cycle")?.addEventListener("click", () => {
+    if (voiceCycleMode === "off") {
+      voiceCycleMode = "mic";
+      syncWebVoiceCycleBtn(true);
+      showToast("已開啟麥克風輸入模式（再按一下切換至連續對話）", "info");
+      if (!voice.isListening) startWebVoiceListen();
+    } else if (voiceCycleMode === "mic") {
+      voiceCycleMode = "handsfree";
+      syncWebVoiceCycleBtn(false);
+      showToast("已切換至連續語音對話模式（再按一下關閉）", "info");
+      if (!voice.isListening) startWebVoiceListen();
+    } else {
+      voiceCycleMode = "off";
+      if (voice.isListening) voice.stopListening();
+      syncWebVoiceCycleBtn(false);
+      setStatus("idle", "待機中");
+      showToast("已關閉語音輸入與連續對話", "info");
+    }
   });
 
   $("chat-input").addEventListener("input", autoGrowInput);

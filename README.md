@@ -2,15 +2,15 @@
 
 跨平台、開源、注重隱私的 3D 二次元 AI 角色伴侶，同步支援 **Windows 透明置頂穿透桌面版（`desktop/`）**、**Android 原生懸浮桌寵版（`mobile/`）**，以及**免安裝純瀏覽器線上體驗版（`docs/`）**。
 
-### 立即體驗與安裝包下載（v2.8.2）
+### 立即體驗與安裝包下載（v2.9.0）
 
 - **免安裝線上預覽版（GitHub Pages）**：https://zihuanfeng520.github.io/Live2D-AI-Assistant/
 - **完整版本與更新紀錄（GitHub Releases）**：https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases/latest
 
 | 平台 | 公開乾淨版安裝包（零版權素材・內建原創 3D 角色 Lumi） | 系統需求 | 直接下載 |
 | :--- | :--- | :--- | :--- |
-| **Windows 桌面版** | `HanserAssistant-Windows-Public-v2.8.2.zip`（免安裝綠色版） | Windows 10 / 11 (64-bit) | [下載 Windows 版 (.zip)](https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases/download/v2.8.2/HanserAssistant-Windows-Public-v2.8.2.zip) |
-| **Android 手機版** | `HanserAssistant-Android-Public-v2.8.2.apk`（`versionCode 23`） | Android 8.0 – 16+ | [下載 Android 版 (.apk)](https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases/download/v2.8.2/HanserAssistant-Android-Public-v2.8.2.apk) |
+| **Windows 桌面版** | `HanserAssistant-Windows-Public-v2.9.0.zip`（免安裝綠色版） | Windows 10 / 11 (64-bit) | [下載 Windows 版 (.zip)](https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases/download/v2.9.0/HanserAssistant-Windows-Public-v2.9.0.zip) |
+| **Android 手機版** | `HanserAssistant-Android-Public-v2.9.0.apk`（`versionCode 24`） | Android 8.0 – 16+ | [下載 Android 版 (.apk)](https://github.com/zihuanfeng520/Live2D-AI-Assistant/releases/download/v2.9.0/HanserAssistant-Android-Public-v2.9.0.apk) |
 | **純網頁體驗版** | 100% 純靜態前端運行（零後端、本機拖放模型） | 任意現代瀏覽器 | [開啟 GitHub Pages 線上版](https://zihuanfeng520.github.io/Live2D-AI-Assistant/) |
 
 ![Live2D-AI-Assistant 3D 動漫舞台與互動演示](./docs/media/demo.gif)
@@ -72,6 +72,8 @@
   - `F11` 無邊框全螢幕切換
   - 全螢幕遊戲／影片自動偵測降幀省電
 - **Android 雙模式**：主 App 介面 ＋ 桌面懸浮 3D 桌寵（`SYSTEM_ALERT_WINDOW`）＋ `MediaProjection` 螢幕陪看與相簿／拍照視覺 ＋ 背景語音通話模式。
+- **多檔案與剪貼簿即時附加（`v2.9.0` 三端同步）**：支援從 Windows／Android 檔案管理器多選或直接 `Ctrl+V` 貼上多張圖片與文檔（`.pdf` / `.docx` / `.xlsx` / `.pptx` / `.txt` / `.md` / `.csv` / `.json` / 程式碼），全雲端與本地模型自動適配（純文字模型遇圖片自動降級保留文檔內容不中斷），記憶僅保留文字重點摘要。
+- **極簡輸入列與三段式圓形語音切換鈕**：底部輸入框左側精簡為「截圖／操控／資料夾附加」，輸入氣泡內靠右整合圓形三段式語音切換鈕（關閉 → 麥克風收音 → 免按鍵連續對話循環切換）；設定視窗三端同步改為四周留白置中圓角懸浮介面。
 - **極速語音克隆與免按鍵對話**：支援 **Fish Audio / 矽基流動 CosyVoice 2 / MiniMax 海螺語音** WebSocket 邊下邊播與一鍵克隆，及本機／遠端 GPT-SoVITS；支援免按鍵全雙工連續語音與隨時插話打斷（Barge-In）。
 - **長期記憶、多語系與外觀自訂**：SQLite FTS 檢索式長期記憶 ＋ 角色每日日記 ＋ 多角色卡一體化切換；支援 **繁體中文／簡體中文／日文／英文** 即時切換；提供 **Apple HIG 現代質感（深／淺／跟隨系統）** 與 **經典紫粉** 雙風格切換。
 - **非強制性版本更新檢查**：開啟時可選自動背景檢查 GitHub Releases 新版（支援「前往下載」、「稍後再說」、「略過此版本」、「關閉自動檢查」與設定內手動檢查）。

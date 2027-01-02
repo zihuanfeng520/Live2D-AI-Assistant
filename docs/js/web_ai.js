@@ -76,7 +76,7 @@ function buildSystemInstruction(storage, userText) {
   return parts.join("\n");
 }
 
-async function streamGemini({ apiKey, model, systemPrompt, history, userText, imageBase64, onChunk, signal }) {
+async function streamGemini({ apiKey, model, systemPrompt, history, userText, imagesBase64 = [], onChunk, signal }) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`;
 
   const contents = [];
@@ -87,9 +87,10 @@ async function streamGemini({ apiKey, model, systemPrompt, history, userText, im
     });
   }
 
-  const userParts = [{ text: userText || "請描述並回應這張圖片的內容。" }];
-  if (imageBase64) {
-    const cleanB64 = imageBase64.replace(/^data:image\/[a-z+]+;base64,/i, "");
+  const userParts = [{ text: userText || "請描述並回應這些圖片或檔案的內容。" }];
+  for (const imgB64 of imagesBase64 || []) {
+    if (!imgB64) continue;
+    const cleanB64 = imgB64.replace(/^data:image\/[a-z+]+;base64,/i, "");
     userParts.push({
       inline_data: {
         mime_type: "image/jpeg",
@@ -154,7 +155,7 @@ async function streamGemini({ apiKey, model, systemPrompt, history, userText, im
   return fullRaw;
 }
 
-async function streamOpenAIResponses({ baseUrl, apiKey, model, systemPrompt, history, userText, imageBase64, supportsVision, onChunk, signal }) {
+async function streamOpenAIResponses({ baseUrl, apiKey, model, systemPrompt, history, userText, imagesBase64 = [], supportsVision, onChunk, signal }) {
   const endpoint = baseUrl.replace(/\/+$/, "") + "/responses";
   const input = [];
   for (const h of history.slice(-14)) {
@@ -164,10 +165,13 @@ async function streamOpenAIResponses({ baseUrl, apiKey, model, systemPrompt, his
       content: [{ type: isUser ? "input_text" : "output_text", text: h.content }],
     });
   }
-  const userContent = [{ type: "input_text", text: userText || "請描述並回應這張畫面。" }];
-  if (imageBase64 && supportsVision) {
-    const dataUrl = imageBase64.startsWith("data:") ? imageBase64 : `data:image/jpeg;base64,${imageBase64}`;
-    userContent.push({ type: "input_image", image_url: dataUrl, detail: "auto" });
+  const userContent = [{ type: "input_text", text: userText || "請描述並回應這些圖片或檔案的內容。" }];
+  if (supportsVision && Array.isArray(imagesBase64)) {
+    for (const imgB64 of imagesBase64) {
+      if (!imgB64) continue;
+      const dataUrl = imgB64.startsWith("data:") ? imgB64 : `data:image/jpeg;base64,${imgB64}`;
+      userContent.push({ type: "input_image", image_url: dataUrl, detail: "auto" });
+    }
   }
   input.push({ role: "user", content: userContent });
 
@@ -220,7 +224,7 @@ async function streamOpenAIResponses({ baseUrl, apiKey, model, systemPrompt, his
   return fullRaw;
 }
 
-async function streamOpenAICompat({ provider, baseUrl, apiKey, model, systemPrompt, history, userText, imageBase64, supportsVision, onChunk, signal }) {
+async function streamOpenAICompat({ provider, baseUrl, apiKey, model, systemPrompt, history, userText, imagesBase64 = [], supportsVision, onChunk, signal }) {
   const effectiveModel = provider === "deepseek" ? normalizeDeepSeekModel(model) : model;
   if (provider === "openai" && /api\.openai\.com/i.test(baseUrl) && isOpenAiNextGenModel(effectiveModel)) {
     return streamOpenAIResponses({
@@ -230,7 +234,7 @@ async function streamOpenAICompat({ provider, baseUrl, apiKey, model, systemProm
       systemPrompt,
       history,
       userText,
-      imageBase64,
+      imagesBase64,
       supportsVision,
       onChunk,
       signal,
@@ -244,15 +248,14 @@ async function streamOpenAICompat({ provider, baseUrl, apiKey, model, systemProm
     messages.push({ role: h.role === "assistant" ? "assistant" : "user", content: h.content });
   }
 
-  if (imageBase64 && supportsVision) {
-    const dataUrl = imageBase64.startsWith("data:") ? imageBase64 : `data:image/jpeg;base64,${imageBase64}`;
-    messages.push({
-      role: "user",
-      content: [
-        { type: "text", text: userText || "請描述並回應這張畫面。" },
-        { type: "image_url", image_url: { url: dataUrl, detail: "auto" } },
-      ],
-    });
+  const validImgs = supportsVision ? (imagesBase64 || []).filter(Boolean) : [];
+  if (validImgs.length > 0) {
+    const blocks = [{ type: "text", text: userText || "請描述並回應這些圖片或檔案的內容。" }];
+    for (const imgB64 of validImgs) {
+      const dataUrl = imgB64.startsWith("data:") ? imgB64 : `data:image/jpeg;base64,${imgB64}`;
+      blocks.push({ type: "image_url", image_url: { url: dataUrl, detail: "auto" } });
+    }
+    messages.push({ role: "user", content: blocks });
   } else {
     messages.push({ role: "user", content: userText });
   }
@@ -351,7 +354,7 @@ export async function fetchLocalModels(baseUrl = "http://127.0.0.1:11434/v1") {
   return { ok: false, models: [], error: lastErr };
 }
 
-export async function sendChatMessage({ storage, userText, imageBase64 = null, onDelta, signal }) {
+export async function sendChatMessage({ storage, userText, imageBase64 = null, imagesBase64 = null, onDelta, signal }) {
   const cfg = storage.config;
   const providerMeta = AI_PROVIDERS[cfg.provider] || AI_PROVIDERS.gemini;
   const apiKey = storage.getApiKey("ai");
@@ -363,6 +366,7 @@ export async function sendChatMessage({ storage, userText, imageBase64 = null, o
   const model = (cfg.model || providerMeta.defaultModel || "").trim();
   if (!model) throw new Error("尚未指定模型名稱");
 
+  const imgList = Array.isArray(imagesBase64) ? imagesBase64.filter(Boolean) : (imageBase64 ? [imageBase64] : []);
   const systemPrompt = buildSystemInstruction(storage, userText);
   let lastEmotion = "neutral";
 
@@ -375,36 +379,49 @@ export async function sendChatMessage({ storage, userText, imageBase64 = null, o
   };
 
   let rawResult = "";
-  if (cfg.provider === "gemini") {
-    rawResult = await streamGemini({
-      apiKey,
-      model,
-      systemPrompt,
-      history: storage.history,
-      userText,
-      imageBase64,
-      onChunk: handleRawUpdate,
-      signal,
-    });
-  } else {
+  const invoke = async (imgs, promptText) => {
+    if (cfg.provider === "gemini") {
+      return streamGemini({
+        apiKey,
+        model,
+        systemPrompt,
+        history: storage.history,
+        userText: promptText,
+        imagesBase64: imgs,
+        onChunk: handleRawUpdate,
+        signal,
+      });
+    }
     const baseUrl = cfg.provider === "local_llm"
       ? (cfg.localLlmBaseUrl || providerMeta.baseUrl)
       : cfg.provider === "custom"
         ? cfg.customBaseUrl
         : providerMeta.baseUrl;
-    rawResult = await streamOpenAICompat({
+    return streamOpenAICompat({
       provider: cfg.provider,
       baseUrl,
       apiKey,
       model,
       systemPrompt,
       history: storage.history,
-      userText,
-      imageBase64,
+      userText: promptText,
+      imagesBase64: imgs,
       supportsVision: providerMeta.supportsVision,
       onChunk: handleRawUpdate,
       signal,
     });
+  };
+
+  try {
+    rawResult = await invoke(imgList, userText);
+  } catch (err) {
+    const em = String(err?.message || "").toLowerCase();
+    if (imgList.length > 0 && (em.includes("400") || em.includes("vision") || em.includes("image") || em.includes("multimodal"))) {
+      const note = `[系統提示：目前選用的模型不支援圖片解析，已略過 ${imgList.length} 張圖片並僅傳送文字與文檔內容。]\n\n`;
+      rawResult = await invoke([], note + userText);
+    } else {
+      throw err;
+    }
   }
 
   const { emotion, cleanText } = parseEmotionPrefix(rawResult);

@@ -13,9 +13,11 @@ import com.hanser.assistant.net.TtsError
 import com.hanser.assistant.net.VALID_EMOTIONS
 import com.hanser.assistant.net.parseAiResponse
 import com.hanser.assistant.net.splitTtsSegments
+import com.hanser.assistant.service.AttachmentParser
 import com.hanser.assistant.service.ImageUtils
 import com.hanser.assistant.service.OverlayPetService
 import com.hanser.assistant.service.ScreenCaptureService
+import com.hanser.assistant.service.StagedAttachment
 import com.hanser.assistant.service.VoiceCallService
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -76,6 +78,7 @@ class LocalApiServer(
     private val chatMutex = Mutex()
     private val wsClients = Collections.newSetFromMap(ConcurrentHashMap<WebSocketSession, Boolean>())
     private val stagedImages = LinkedHashMap<String, StagedImage>()
+    private val stagedAttachments = LinkedHashMap<String, StagedAttachment>()
     private val recentImageHistory = ArrayList<Pair<String, StagedImage>>()
 
     fun getRecentImages(cfg: com.hanser.assistant.model.AppConfig): List<Pair<String, StagedImage>> {
@@ -306,23 +309,91 @@ class LocalApiServer(
                 }
 
                 // -----------------------------------------------------------
+                // Multi-File & Clipboard Attachments (Documents + Images)
+                // -----------------------------------------------------------
+                post("/api/attachments/upload") {
+                    val cfg = app.configStore.config
+                    val added = ArrayList<Map<String, Any?>>()
+                    val errors = ArrayList<String>()
+                    val multipart = call.receiveMultipart()
+                    multipart.forEachPart { part ->
+                        if (part is PartData.FileItem && added.size < AttachmentParser.MAX_ATTACHMENTS) {
+                            val fname = part.originalFileName ?: "attachment"
+                            val ctype = part.contentType?.toString().orEmpty()
+                            try {
+                                val bytes = part.streamProvider().use { it.readBytes() }
+                                val item = AttachmentParser.parse(
+                                    context = appContext,
+                                    filename = fname,
+                                    raw = bytes,
+                                    contentType = ctype,
+                                    maxImageWidth = maxOf(1280, cfg.vision.max_width),
+                                    jpegQuality = maxOf(80, cfg.vision.jpeg_quality)
+                                )
+                                synchronized(stagedAttachments) {
+                                    while (stagedAttachments.size >= 16) {
+                                        val oldest = stagedAttachments.keys.firstOrNull() ?: break
+                                        stagedAttachments.remove(oldest)
+                                    }
+                                    stagedAttachments[item.id] = item
+                                }
+                                added.add(item.toPublicMap())
+                            } catch (e: Exception) {
+                                errors.add("$fname：${e.message}")
+                            }
+                        }
+                        part.dispose()
+                    }
+                    if (added.isEmpty() && errors.isNotEmpty()) {
+                        call.respondJson(mapOf("detail" to errors.take(3).joinToString("；")), HttpStatusCode.BadRequest)
+                    } else {
+                        call.respondJson(mapOf("attachments" to added, "errors" to errors))
+                    }
+                }
+
+                delete("/api/attachments/{id}") {
+                    val id = call.parameters["id"].orEmpty()
+                    val removed = synchronized(stagedAttachments) { stagedAttachments.remove(id) != null }
+                    call.respondJson(mapOf("removed" to removed))
+                }
+
+                delete("/api/attachments") {
+                    val cleared = synchronized(stagedAttachments) {
+                        val n = stagedAttachments.size
+                        stagedAttachments.clear()
+                        n
+                    }
+                    call.respondJson(mapOf("cleared" to cleared))
+                }
+
+                // -----------------------------------------------------------
                 // Chat & SSE Streaming Chat
                 // -----------------------------------------------------------
                 post("/api/chat") {
                     val body = gson.fromJson(call.receiveText(), JsonObject::class.java) ?: JsonObject()
                     val rawMsg = body.get("message")?.asString?.trim().orEmpty()
-                    if (rawMsg.isEmpty()) {
-                        call.respondJson(mapOf("detail" to "訊息內容不能為空。"), HttpStatusCode.BadRequest)
-                        return@post
-                    }
+                    val attIds = body.getAsJsonArray("attachment_ids")?.mapNotNull {
+                        it.takeIf { !it.isJsonNull }?.asString?.trim()?.takeIf { s -> s.isNotEmpty() }
+                    }.orEmpty()
+                    val hasAttachments = synchronized(stagedAttachments) { attIds.any { stagedAttachments.containsKey(it) } }
                     val stagedIds = extractStagedIds(body)
                     val includeShot = body.get("include_screenshot")?.asBoolean ?: false
                     val confirmed = body.get("confirmed_vision")?.asBoolean ?: false
                     val cfg = app.configStore.config
                     val hasStaged = synchronized(stagedImages) { stagedIds.any { stagedImages.containsKey(it) } }
                     val wantsShot = hasStaged || includeShot || "+截圖" in rawMsg || "+截图" in rawMsg
+                    if (rawMsg.isEmpty() && !hasAttachments && !wantsShot) {
+                        call.respondJson(mapOf("detail" to "訊息內容不能為空。"), HttpStatusCode.BadRequest)
+                        return@post
+                    }
                     val cleanMsg = rawMsg.replace("+截圖", "").replace("+截图", "").trim()
-                        .ifEmpty { if (wantsShot) cfg.vision.default_f2_prompt else "" }
+                        .ifEmpty {
+                            when {
+                                hasAttachments -> "請幫我查看並說明這些附加的檔案或圖片內容。"
+                                wantsShot -> cfg.vision.default_f2_prompt
+                                else -> ""
+                            }
+                        }
 
                     if (wantsShot && cfg.vision.confirm_before_send && !confirmed) {
                         val prov = cfg.activeProviderSummary()
@@ -369,6 +440,12 @@ class LocalApiServer(
                                 return@withLock
                             }
 
+                            val attachedItems = synchronized(stagedAttachments) {
+                                attIds.mapNotNull { stagedAttachments.remove(it) }
+                            }
+                            val attBundle = AttachmentParser.buildPromptAndMemory(cleanMsg, attachedItems)
+                            val allImgs = imgs + attBundle.extraImages
+
                             val history = app.memoryStore.getRecentMessages(cfg.memory.max_short_term_turns)
                             val sysPrompt = app.memoryStore.buildSystemPrompt(
                                 enableLongTerm = cfg.memory.enable_long_term,
@@ -378,9 +455,9 @@ class LocalApiServer(
                                 uiLanguage = cfg.system.ui_language
                             )
                             val recentImgs = getRecentImages(cfg)
-                            val reply = app.aiService.chat(cfg, sysPrompt, history, cleanMsg, imgs, recentImgs)
-                            if (imgs.isNotEmpty()) rememberImages(cfg, imgs, "對話圖片")
-                            val userRec = app.memoryStore.addMessage("user", cleanMsg, hasScreenshot = imgs.isNotEmpty())
+                            val reply = app.aiService.chat(cfg, sysPrompt, history, attBundle.llmUserText, allImgs, recentImgs)
+                            if (allImgs.isNotEmpty()) rememberImages(cfg, allImgs, "對話圖片")
+                            val userRec = app.memoryStore.addMessage("user", attBundle.memoryUserText, hasScreenshot = allImgs.isNotEmpty())
                             val botRec = app.memoryStore.addMessage("assistant", reply.text, reply.emotion)
                             val savedFacts = if (cfg.memory.enable_long_term) {
                                 reply.rememberedFacts.map { app.memoryStore.addFact(it, "user_info") }
@@ -428,10 +505,10 @@ class LocalApiServer(
                 post("/api/chat/stream") {
                     val body = gson.fromJson(call.receiveText(), JsonObject::class.java) ?: JsonObject()
                     val rawMsg = body.get("message")?.asString?.trim().orEmpty()
-                    if (rawMsg.isEmpty()) {
-                        call.respondJson(mapOf("detail" to "訊息內容不能為空。"), HttpStatusCode.BadRequest)
-                        return@post
-                    }
+                    val attIds = body.getAsJsonArray("attachment_ids")?.mapNotNull {
+                        it.takeIf { !it.isJsonNull }?.asString?.trim()?.takeIf { s -> s.isNotEmpty() }
+                    }.orEmpty()
+                    val hasAttachments = synchronized(stagedAttachments) { attIds.any { stagedAttachments.containsKey(it) } }
                     val stagedIds = extractStagedIds(body)
                     val includeShot = body.get("include_screenshot")?.asBoolean ?: false
                     val confirmed = body.get("confirmed_vision")?.asBoolean ?: false
@@ -439,8 +516,18 @@ class LocalApiServer(
                     val validIds = synchronized(stagedImages) { stagedIds.filter { stagedImages.containsKey(it) } }
                     val hasStaged = validIds.isNotEmpty()
                     val wantsShot = hasStaged || includeShot || "+截圖" in rawMsg || "+截图" in rawMsg
+                    if (rawMsg.isEmpty() && !hasAttachments && !wantsShot) {
+                        call.respondJson(mapOf("detail" to "訊息內容不能為空。"), HttpStatusCode.BadRequest)
+                        return@post
+                    }
                     val cleanMsg = rawMsg.replace("+截圖", "").replace("+截图", "").trim()
-                        .ifEmpty { if (wantsShot) cfg.vision.default_f2_prompt else "" }
+                        .ifEmpty {
+                            when {
+                                hasAttachments -> "請幫我查看並說明這些附加的檔案或圖片內容。"
+                                wantsShot -> cfg.vision.default_f2_prompt
+                                else -> ""
+                            }
+                        }
 
                     call.response.header(HttpHeaders.CacheControl, "no-cache")
                     call.respondTextWriter(contentType = ContentType.Text.EventStream) {
@@ -541,8 +628,14 @@ class LocalApiServer(
                                     }
                                 }
 
+                                val attachedItems = synchronized(stagedAttachments) {
+                                    attIds.mapNotNull { stagedAttachments.remove(it) }
+                                }
+                                val attBundle = AttachmentParser.buildPromptAndMemory(cleanMsg, attachedItems)
+                                val allImgs = imgs + attBundle.extraImages
+
                                 val recentImgs = getRecentImages(cfg)
-                                app.aiService.chatStream(cfg, sysPrompt, history, cleanMsg, imgs, recentImgs).collect { chunk ->
+                                app.aiService.chatStream(cfg, sysPrompt, history, attBundle.llmUserText, allImgs, recentImgs).collect { chunk ->
                                     fullRaw.append(chunk)
                                     var visible = ""
                                     if (!headerResolved) {
@@ -618,8 +711,8 @@ class LocalApiServer(
                                 val parsed = parseAiResponse(fullRaw.toString())
                                 val finalText = parsed.text.ifBlank { "嗯？我剛剛好像走神了一下下，可以再說一次嗎？" }
                                 val finalEmotion = if (emittedEmotion != "neutral") emittedEmotion else parsed.emotion
-                                val userRec = app.memoryStore.addMessage("user", cleanMsg, hasScreenshot = imgs.isNotEmpty())
-                                if (imgs.isNotEmpty()) rememberImages(cfg, imgs, "對話圖片")
+                                val userRec = app.memoryStore.addMessage("user", attBundle.memoryUserText, hasScreenshot = allImgs.isNotEmpty())
+                                if (allImgs.isNotEmpty()) rememberImages(cfg, allImgs, "對話圖片")
                                 val botRec = app.memoryStore.addMessage("assistant", finalText, finalEmotion)
                                 val savedFacts = if (cfg.memory.enable_long_term) {
                                     parsed.rememberedFacts.map { app.memoryStore.addFact(it, "user_info") }

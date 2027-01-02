@@ -153,6 +153,16 @@ class AiService(private val vault: SecretVault) {
         recentImages: List<Pair<String, StagedImage>> = emptyList()
     ): Flow<String> = chatStream(cfg, systemPrompt, history, userText, listOfNotNull(image), recentImages)
 
+    private fun isVisionUnsupportedError(errMsg: String): Boolean {
+        val low = errMsg.lowercase()
+        if ("(400)" !in low && "(422)" !in low && "unsupported" !in low && "not support" !in low) return false
+        return listOf(
+            "image_url", "image", "vision", "multimodal", "unknown variant",
+            "does not support", "not support", "invalid content", "expected a string",
+            "input_image", "inline_data"
+        ).any { it in low }
+    }
+
     fun chatStream(
         cfg: AppConfig,
         systemPrompt: String,
@@ -162,10 +172,30 @@ class AiService(private val vault: SecretVault) {
         recentImages: List<Pair<String, StagedImage>> = emptyList()
     ): Flow<String> = flow {
         val provider = cfg.ai.provider
-        if (provider == "gemini") {
-            streamGemini(cfg, systemPrompt, history, userText, images, recentImages) { emit(it) }
-        } else {
-            streamOpenAiCompat(cfg, provider, systemPrompt, history, userText, images, recentImages) { emit(it) }
+        var emittedAny = false
+        try {
+            if (provider == "gemini") {
+                streamGemini(cfg, systemPrompt, history, userText, images, recentImages) {
+                    emittedAny = true
+                    emit(it)
+                }
+            } else {
+                streamOpenAiCompat(cfg, provider, systemPrompt, history, userText, images, recentImages) {
+                    emittedAny = true
+                    emit(it)
+                }
+            }
+        } catch (e: AiServiceError) {
+            if (!emittedAny && images.isNotEmpty() && isVisionUnsupportedError(e.message.orEmpty())) {
+                val fallbackNote = "[系統提示：目前所選的 $provider 模型不支援圖片解析，本次已自動略過 ${images.size} 張圖片並僅傳送文字與文檔內容；請正常回覆文字與文檔問題，並溫和提醒使用者可切換至支援視覺的模型。]\n\n"
+                if (provider == "gemini") {
+                    streamGemini(cfg, systemPrompt, history, fallbackNote + userText, emptyList(), emptyList()) { emit(it) }
+                } else {
+                    streamOpenAiCompat(cfg, provider, systemPrompt, history, fallbackNote + userText, emptyList(), emptyList()) { emit(it) }
+                }
+            } else {
+                throw e
+            }
         }
     }.flowOn(Dispatchers.IO)
 

@@ -182,7 +182,7 @@ class MainActivity : AppCompatActivity(), MobileUiBridge {
                         type = "*/*"
                         putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                     }
-                    webFilePicker.launch(Intent.createChooser(intent, "選擇模型或舞蹈檔案"))
+                    webFilePicker.launch(Intent.createChooser(intent, "選擇檔案或圖片（支援多選）"))
                     return true
                 }
             }

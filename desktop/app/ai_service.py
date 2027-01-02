@@ -196,19 +196,37 @@ class AIService:
         user_text: str,
         screenshot: Optional[ScreenshotPayload] = None,
         recent_images: Optional[List[Tuple[str, ScreenshotPayload]]] = None,
+        extra_images: Optional[List[ScreenshotPayload]] = None,
+        extra_pdfs: Optional[List[Tuple[str, str]]] = None,
     ) -> AIReply:
         provider = cfg.ai.provider
-        if provider == "gemini":
-            raw = await self._call_gemini(
-                cfg, system_prompt, history, user_text, screenshot, recent_images
-            )
-            model = cfg.ai.gemini_model
-        elif provider in ("deepseek", "openai", "local_llm", "custom"):
-            raw, model = await self._call_openai_compat(
-                cfg, provider, system_prompt, history, user_text, screenshot, recent_images
-            )
-        else:
-            raise AIServiceError(f"不支援的 AI 服務提供者：{provider}")
+        has_media = bool(screenshot is not None or (extra_images and len(extra_images) > 0) or (extra_pdfs and len(extra_pdfs) > 0))
+        try:
+            if provider == "gemini":
+                raw = await self._call_gemini(
+                    cfg, system_prompt, history, user_text, screenshot, recent_images, extra_images, extra_pdfs
+                )
+                model = cfg.ai.gemini_model
+            elif provider in ("deepseek", "openai", "local_llm", "custom"):
+                raw, model = await self._call_openai_compat(
+                    cfg, provider, system_prompt, history, user_text, screenshot, recent_images, extra_images, extra_pdfs
+                )
+            else:
+                raise AIServiceError(f"不支援的 AI 服務提供者：{provider}")
+        except AIServiceError as exc:
+            if has_media and _is_vision_unsupported_error(str(exc)):
+                n_imgs = (1 if screenshot is not None else 0) + len(extra_images or [])
+                fallback_note = (
+                    f"[系統提示：目前所選的 {provider} 模型不支援圖片解析，本次已自動略過 {n_imgs} 張圖片並僅傳送文字與文檔內容；"
+                    "請正常回覆文字與文檔問題，並溫和提醒使用者若需解析圖片可切換至支援視覺的模型。]\n\n"
+                )
+                if provider == "gemini":
+                    raw = await self._call_gemini(cfg, system_prompt, history, fallback_note + user_text, None, None)
+                    model = cfg.ai.gemini_model
+                else:
+                    raw, model = await self._call_openai_compat(cfg, provider, system_prompt, history, fallback_note + user_text, None, None)
+            else:
+                raise
 
         cleaned, emotion, facts = parse_ai_response(raw)
         dance_id = extract_dance_tag(raw)
@@ -231,46 +249,78 @@ class AIService:
         user_text: str,
         screenshot: Optional[ScreenshotPayload] = None,
         recent_images: Optional[List[Tuple[str, ScreenshotPayload]]] = None,
+        extra_images: Optional[List[ScreenshotPayload]] = None,
+        extra_pdfs: Optional[List[Tuple[str, str]]] = None,
     ) -> AsyncGenerator[str, None]:
         """Streams raw text deltas from Gemini or OpenAI-compatible providers via SSE."""
         provider = cfg.ai.provider
-        if provider == "gemini":
-            async for chunk in self._stream_gemini(
-                cfg, system_prompt, history, user_text, screenshot, recent_images
-            ):
-                yield chunk
-        elif provider in ("deepseek", "openai", "local_llm", "custom"):
-            async for chunk in self._stream_openai_compat(
-                cfg, provider, system_prompt, history, user_text, screenshot, recent_images
-            ):
-                yield chunk
-        else:
-            raise AIServiceError(f"不支援的 AI 服務提供者：{provider}")
+        has_media = bool(screenshot is not None or (extra_images and len(extra_images) > 0) or (extra_pdfs and len(extra_pdfs) > 0))
+        emitted_any = False
+        try:
+            if provider == "gemini":
+                async for chunk in self._stream_gemini(
+                    cfg, system_prompt, history, user_text, screenshot, recent_images, extra_images, extra_pdfs
+                ):
+                    emitted_any = True
+                    yield chunk
+            elif provider in ("deepseek", "openai", "local_llm", "custom"):
+                async for chunk in self._stream_openai_compat(
+                    cfg, provider, system_prompt, history, user_text, screenshot, recent_images, extra_images, extra_pdfs
+                ):
+                    emitted_any = True
+                    yield chunk
+            else:
+                raise AIServiceError(f"不支援的 AI 服務提供者：{provider}")
+        except AIServiceError as exc:
+            if not emitted_any and has_media and _is_vision_unsupported_error(str(exc)):
+                n_imgs = (1 if screenshot is not None else 0) + len(extra_images or [])
+                fallback_note = (
+                    f"[系統提示：目前所選的 {provider} 模型不支援圖片解析，本次已自動略過 {n_imgs} 張圖片並僅傳送文字與文檔內容；"
+                    "請正常回覆文字與文檔問題，並溫和提醒使用者若需解析圖片可切換至支援視覺的模型。]\n\n"
+                )
+                if provider == "gemini":
+                    async for chunk in self._stream_gemini(cfg, system_prompt, history, fallback_note + user_text, None, None):
+                        yield chunk
+                else:
+                    async for chunk in self._stream_openai_compat(cfg, provider, system_prompt, history, fallback_note + user_text, None, None):
+                        yield chunk
+            else:
+                raise
 
     @staticmethod
     def _build_gemini_user_parts(
         user_text: str,
         screenshot: Optional[ScreenshotPayload],
         recent_images: Optional[List[Tuple[str, ScreenshotPayload]]],
+        extra_images: Optional[List[ScreenshotPayload]] = None,
+        extra_pdfs: Optional[List[Tuple[str, str]]] = None,
     ) -> List[dict]:
         hist_imgs = list(recent_images or [])
+        cur_imgs: List[ScreenshotPayload] = []
+        if screenshot is not None:
+            cur_imgs.append(screenshot)
+        if extra_images:
+            cur_imgs.extend(extra_images)
+        pdfs = list(extra_pdfs or [])
+
         if not hist_imgs:
             parts: List[dict] = [{"text": user_text}]
-            if screenshot is not None:
-                parts.append(
-                    {"inline_data": {"mime_type": "image/jpeg", "data": screenshot.base64_str}}
-                )
+            for img in cur_imgs:
+                parts.append({"inline_data": {"mime_type": "image/jpeg", "data": img.base64_str}})
+            for _fname, pdf_b64 in pdfs:
+                parts.append({"inline_data": {"mime_type": "application/pdf", "data": pdf_b64}})
             return parts
 
         parts = []
         for idx, (label, img) in enumerate(hist_imgs, start=1):
             parts.append({"text": f"[稍早看過的歷史畫面 {idx}（{label}）]"})
             parts.append({"inline_data": {"mime_type": "image/jpeg", "data": img.base64_str}})
-        if screenshot is not None:
-            parts.append({"text": "[以下為目前最新畫面，請結合前述歷史畫面對比或回應使用者]"})
-            parts.append(
-                {"inline_data": {"mime_type": "image/jpeg", "data": screenshot.base64_str}}
-            )
+        if cur_imgs or pdfs:
+            parts.append({"text": "[以下為本次最新附帶的圖片或文件，請結合前述歷史畫面回應使用者]"})
+            for img in cur_imgs:
+                parts.append({"inline_data": {"mime_type": "image/jpeg", "data": img.base64_str}})
+            for _fname, pdf_b64 in pdfs:
+                parts.append({"inline_data": {"mime_type": "application/pdf", "data": pdf_b64}})
             parts.append({"text": user_text})
         else:
             parts.append(
@@ -288,23 +338,32 @@ class AIService:
         user_text: str,
         screenshot: Optional[ScreenshotPayload],
         recent_images: Optional[List[Tuple[str, ScreenshotPayload]]],
+        extra_images: Optional[List[ScreenshotPayload]] = None,
     ):
         hist_imgs = list(recent_images or [])
-        if not hist_imgs and screenshot is None:
+        cur_imgs: List[ScreenshotPayload] = []
+        if screenshot is not None:
+            cur_imgs.append(screenshot)
+        if extra_images:
+            cur_imgs.extend(extra_images)
+
+        if not hist_imgs and not cur_imgs:
             return user_text
-        if not hist_imgs and screenshot is not None:
-            detail_mode = "high" if screenshot.width >= 1600 else "auto"
-            return [
-                {"type": "text", "text": user_text},
-                {
-                    "type": "image_url",
-                    "image_url": {
-                        "url": f"data:image/jpeg;base64,{screenshot.base64_str}",
-                        "detail": detail_mode,
-                    },
-                },
-            ]
-        blocks: List[dict] = []
+        if not hist_imgs:
+            blocks: List[dict] = [{"type": "text", "text": user_text}]
+            for img in cur_imgs:
+                detail_mode = "high" if img.width >= 1600 else "auto"
+                blocks.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": f"data:image/jpeg;base64,{img.base64_str}",
+                            "detail": detail_mode,
+                        },
+                    }
+                )
+            return blocks
+        blocks = []
         for idx, (label, img) in enumerate(hist_imgs, start=1):
             blocks.append({"type": "text", "text": f"[稍早看過的歷史畫面 {idx}（{label}）]"})
             blocks.append(
@@ -316,19 +375,20 @@ class AIService:
                     },
                 }
             )
-        if screenshot is not None:
+        if cur_imgs:
             blocks.append(
-                {"type": "text", "text": "[以下為目前最新畫面，請結合前述歷史畫面對比或回應使用者]"}
+                {"type": "text", "text": "[以下為本次最新附帶的畫面／圖片，請結合前述歷史畫面對比或回應使用者]"}
             )
-            blocks.append(
-                {
-                    "type": "image_url",
-                    "image_url": {
-                        "url": f"data:image/jpeg;base64,{screenshot.base64_str}",
-                        "detail": "auto",
-                    },
-                }
-            )
+            for img in cur_imgs:
+                blocks.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": f"data:image/jpeg;base64,{img.base64_str}",
+                            "detail": "auto",
+                        },
+                    }
+                )
             blocks.append({"type": "text", "text": user_text})
         else:
             blocks.append(
@@ -348,6 +408,8 @@ class AIService:
         user_text: str,
         screenshot: Optional[ScreenshotPayload],
         recent_images: Optional[List[Tuple[str, ScreenshotPayload]]],
+        extra_images: Optional[List[ScreenshotPayload]] = None,
+        extra_pdfs: Optional[List[Tuple[str, str]]] = None,
     ) -> List[dict]:
         items: List[dict] = []
         for msg in history:
@@ -361,19 +423,33 @@ class AIService:
                 )
 
         hist_imgs = list(recent_images or [])
+        cur_imgs: List[ScreenshotPayload] = []
+        if screenshot is not None:
+            cur_imgs.append(screenshot)
+        if extra_images:
+            cur_imgs.extend(extra_images)
+        pdfs = list(extra_pdfs or [])
+
         user_content: List[dict] = []
-        if not hist_imgs and screenshot is None:
+        if not hist_imgs:
             user_content.append({"type": "input_text", "text": user_text})
-        elif not hist_imgs and screenshot is not None:
-            detail_mode = "high" if screenshot.width >= 1600 else "auto"
-            user_content.append({"type": "input_text", "text": user_text})
-            user_content.append(
-                {
-                    "type": "input_image",
-                    "image_url": f"data:image/jpeg;base64,{screenshot.base64_str}",
-                    "detail": detail_mode,
-                }
-            )
+            for img in cur_imgs:
+                detail_mode = "high" if img.width >= 1600 else "auto"
+                user_content.append(
+                    {
+                        "type": "input_image",
+                        "image_url": f"data:image/jpeg;base64,{img.base64_str}",
+                        "detail": detail_mode,
+                    }
+                )
+            for fname, pdf_b64 in pdfs:
+                user_content.append(
+                    {
+                        "type": "input_file",
+                        "filename": fname,
+                        "file_data": f"data:application/pdf;base64,{pdf_b64}",
+                    }
+                )
         else:
             for idx, (label, img) in enumerate(hist_imgs, start=1):
                 user_content.append(
@@ -386,20 +462,29 @@ class AIService:
                         "detail": "auto",
                     }
                 )
-            if screenshot is not None:
+            if cur_imgs or pdfs:
                 user_content.append(
                     {
                         "type": "input_text",
-                        "text": "[以下為目前最新畫面，請結合前述歷史畫面對比或回應使用者]",
+                        "text": "[以下為本次最新附帶的圖片或文件，請結合前述歷史畫面回應使用者]",
                     }
                 )
-                user_content.append(
-                    {
-                        "type": "input_image",
-                        "image_url": f"data:image/jpeg;base64,{screenshot.base64_str}",
-                        "detail": "auto",
-                    }
-                )
+                for img in cur_imgs:
+                    user_content.append(
+                        {
+                            "type": "input_image",
+                            "image_url": f"data:image/jpeg;base64,{img.base64_str}",
+                            "detail": "auto",
+                        }
+                    )
+                for fname, pdf_b64 in pdfs:
+                    user_content.append(
+                        {
+                            "type": "input_file",
+                            "filename": fname,
+                            "file_data": f"data:application/pdf;base64,{pdf_b64}",
+                        }
+                    )
                 user_content.append({"type": "input_text", "text": user_text})
             else:
                 user_content.append(
@@ -422,6 +507,8 @@ class AIService:
         user_text: str,
         screenshot: Optional[ScreenshotPayload],
         recent_images: Optional[List[Tuple[str, ScreenshotPayload]]] = None,
+        extra_images: Optional[List[ScreenshotPayload]] = None,
+        extra_pdfs: Optional[List[Tuple[str, str]]] = None,
     ) -> AsyncGenerator[str, None]:
         api_key = self.vault.get("gemini_api_key")
         if not api_key:
@@ -435,7 +522,7 @@ class AIService:
             role = "user" if msg.role == "user" else "model"
             contents.append({"role": role, "parts": [{"text": msg.content}]})
 
-        user_parts = self._build_gemini_user_parts(user_text, screenshot, recent_images)
+        user_parts = self._build_gemini_user_parts(user_text, screenshot, recent_images, extra_images, extra_pdfs)
         contents.append({"role": "user", "parts": user_parts})
 
         payload = {
@@ -492,6 +579,8 @@ class AIService:
         user_text: str,
         screenshot: Optional[ScreenshotPayload],
         recent_images: Optional[List[Tuple[str, ScreenshotPayload]]] = None,
+        extra_images: Optional[List[ScreenshotPayload]] = None,
+        extra_pdfs: Optional[List[Tuple[str, str]]] = None,
     ) -> AsyncGenerator[str, None]:
         headers = {
             "Content-Type": "application/json",
@@ -501,7 +590,7 @@ class AIService:
             "model": model,
             "instructions": system_prompt,
             "input": self._build_openai_responses_input(
-                history, user_text, screenshot, recent_images
+                history, user_text, screenshot, recent_images, extra_images, extra_pdfs
             ),
             "max_output_tokens": max(cfg.ai.max_tokens, 2048),
             "stream": True,
@@ -549,6 +638,8 @@ class AIService:
         user_text: str,
         screenshot: Optional[ScreenshotPayload],
         recent_images: Optional[List[Tuple[str, ScreenshotPayload]]] = None,
+        extra_images: Optional[List[ScreenshotPayload]] = None,
+        extra_pdfs: Optional[List[Tuple[str, str]]] = None,
     ) -> Tuple[str, str]:
         headers = {
             "Content-Type": "application/json",
@@ -558,7 +649,7 @@ class AIService:
             "model": model,
             "instructions": system_prompt,
             "input": self._build_openai_responses_input(
-                history, user_text, screenshot, recent_images
+                history, user_text, screenshot, recent_images, extra_images, extra_pdfs
             ),
             "max_output_tokens": max(cfg.ai.max_tokens, 2048),
         }
@@ -590,6 +681,8 @@ class AIService:
         user_text: str,
         screenshot: Optional[ScreenshotPayload],
         recent_images: Optional[List[Tuple[str, ScreenshotPayload]]] = None,
+        extra_images: Optional[List[ScreenshotPayload]] = None,
+        extra_pdfs: Optional[List[Tuple[str, str]]] = None,
     ) -> AsyncGenerator[str, None]:
         if provider == "deepseek":
             api_key = self.vault.get("deepseek_api_key")
@@ -605,7 +698,7 @@ class AIService:
                 raise AIServiceError("尚未設定 OpenAI API Key，請先到「設定 → AI 模型」輸入金鑰。")
             if "api.openai.com" in base_url.lower() and is_openai_nextgen_model(model):
                 async for piece in self._stream_openai_responses(
-                    cfg, base_url, api_key, model, system_prompt, history, user_text, screenshot, recent_images
+                    cfg, base_url, api_key, model, system_prompt, history, user_text, screenshot, recent_images, extra_images, extra_pdfs
                 ):
                     yield piece
                 return
@@ -626,7 +719,7 @@ class AIService:
         messages.append(
             {
                 "role": "user",
-                "content": self._build_openai_user_content(user_text, screenshot, recent_images),
+                "content": self._build_openai_user_content(user_text, screenshot, recent_images, extra_images),
             }
         )
 
@@ -781,6 +874,8 @@ class AIService:
         user_text: str,
         screenshot: Optional[ScreenshotPayload],
         recent_images: Optional[List[Tuple[str, ScreenshotPayload]]] = None,
+        extra_images: Optional[List[ScreenshotPayload]] = None,
+        extra_pdfs: Optional[List[Tuple[str, str]]] = None,
     ) -> str:
         api_key = self.vault.get("gemini_api_key")
         if not api_key:
@@ -794,7 +889,7 @@ class AIService:
             role = "user" if msg.role == "user" else "model"
             contents.append({"role": role, "parts": [{"text": msg.content}]})
 
-        user_parts = self._build_gemini_user_parts(user_text, screenshot, recent_images)
+        user_parts = self._build_gemini_user_parts(user_text, screenshot, recent_images, extra_images, extra_pdfs)
         contents.append({"role": "user", "parts": user_parts})
 
         payload = {
@@ -839,6 +934,8 @@ class AIService:
         user_text: str,
         screenshot: Optional[ScreenshotPayload],
         recent_images: Optional[List[Tuple[str, ScreenshotPayload]]] = None,
+        extra_images: Optional[List[ScreenshotPayload]] = None,
+        extra_pdfs: Optional[List[Tuple[str, str]]] = None,
     ) -> Tuple[str, str]:
         if provider == "deepseek":
             api_key = self.vault.get("deepseek_api_key")
@@ -854,7 +951,7 @@ class AIService:
                 raise AIServiceError("尚未設定 OpenAI API Key，請先到「設定 → AI 模型」輸入金鑰。")
             if "api.openai.com" in base_url.lower() and is_openai_nextgen_model(model):
                 return await self._call_openai_responses(
-                    cfg, base_url, api_key, model, system_prompt, history, user_text, screenshot, recent_images
+                    cfg, base_url, api_key, model, system_prompt, history, user_text, screenshot, recent_images, extra_images, extra_pdfs
                 )
         elif provider == "local_llm":
             api_key = self.vault.get("local_llm_api_key") or ""
@@ -873,7 +970,7 @@ class AIService:
         messages.append(
             {
                 "role": "user",
-                "content": self._build_openai_user_content(user_text, screenshot, recent_images),
+                "content": self._build_openai_user_content(user_text, screenshot, recent_images, extra_images),
             }
         )
 
@@ -916,6 +1013,18 @@ class AIService:
             return (text or "").strip(), model
         except Exception:
             raise AIServiceError(f"{provider} 回傳格式異常，無法解析回覆。")
+
+
+def _is_vision_unsupported_error(err_msg: str) -> bool:
+    low = (err_msg or "").lower()
+    if "(400)" not in low and "(422)" not in low and "unsupported" not in low and "not support" not in low:
+        return False
+    hints = (
+        "image_url", "image", "vision", "multimodal", "unknown variant",
+        "does not support", "not support", "invalid content", "expected a string",
+        "input_image", "input_file", "inline_data",
+    )
+    return any(h in low for h in hints)
 
 
 def _extract_http_error(resp: httpx.Response) -> str:

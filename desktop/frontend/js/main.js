@@ -98,6 +98,8 @@ class HanserApp {
     this.isThinking = false;
     this.attachScreenshotNext = false;
     this.stagedScreenshot = null; // { id, width, height, kb, thumbnail_data_url }
+    this.stagedAttachments = []; // [{ id, name, kind, summary, thumbnail_data_url, kb }]
+    this.voiceCycleMode = "off"; // "off" | "mic" | "handsfree"
     this.pendingVisionConfirm = null;
     this._lastIdleVoiceIdx = -1;
     this._lastIdleMotionId = null;
@@ -368,10 +370,27 @@ class HanserApp {
     window.addEventListener("resize", sync);
   }
 
+  _syncVoiceCycleButton(isRecordingNow = false) {
+    const btn = document.getElementById("btn-voice-cycle");
+    if (!btn) return;
+    const mode = this.voiceInput.handsFreeActive
+      ? "handsfree"
+      : (this.voiceCycleMode === "mic" || isRecordingNow ? "mic" : "off");
+    this.voiceCycleMode = mode;
+    btn.dataset.voiceMode = mode;
+    btn.classList.toggle("recording", mode === "mic" && (isRecordingNow || this.voiceInput.isRecording));
+    const tipMap = {
+      off: "語音模式：已關閉（按一下開啟麥克風輸入）",
+      mic: "語音模式：麥克風收音中（再按一下切換至連續對話）",
+      handsfree: "語音模式：連續對話開啟中（再按一下關閉語音）",
+    };
+    btn.title = translateText(tipMap[mode] || tipMap.off);
+    btn.setAttribute("aria-label", btn.title);
+  }
+
   _syncHandsFreeFromConfig(cfg) {
     const stt = cfg?.stt || {};
     const wantOn = Boolean(stt.enabled && stt.hands_free_enabled);
-    const btn = document.getElementById("btn-hands-free");
     this.voiceInput.updateHandsFreeConfig({
       threshold: stt.vad_threshold ?? 0.026,
       silenceMs: stt.vad_silence_ms ?? 1000,
@@ -380,13 +399,15 @@ class HanserApp {
     });
     if (wantOn && !this.voiceInput.handsFreeActive) {
       this.voiceInput.startHandsFree().then((ok) => {
-        if (btn) btn.classList.toggle("hands-free-on", ok);
+        if (ok) this.voiceCycleMode = "handsfree";
+        this._syncVoiceCycleButton();
       });
     } else if (!wantOn && this.voiceInput.handsFreeActive) {
       this.voiceInput.stopHandsFree();
-      if (btn) btn.classList.remove("hands-free-on");
-    } else if (btn) {
-      btn.classList.toggle("hands-free-on", this.voiceInput.handsFreeActive);
+      if (this.voiceCycleMode === "handsfree") this.voiceCycleMode = "off";
+      this._syncVoiceCycleButton();
+    } else {
+      this._syncVoiceCycleButton();
     }
   }
 
@@ -795,14 +816,22 @@ class HanserApp {
     });
     document.getElementById("btn-retake-shot")?.addEventListener("click", () => this._stageScreenshotNow());
     document.getElementById("btn-cancel-shot")?.addEventListener("click", () => this._clearStagedScreenshot(true));
-    document.getElementById("btn-mic").addEventListener("click", () => {
-      if (!this.config?.stt?.enabled) {
-        this.showToast("語音輸入目前已關閉，請至「設定 → 語音」開啟。", "info");
-        return;
+    document.getElementById("btn-voice-cycle")?.addEventListener("click", () => this.cycleVoiceMode());
+
+    const attachBtn = document.getElementById("btn-attach-files");
+    const fileInput = document.getElementById("file-attach-input");
+    attachBtn?.addEventListener("click", () => {
+      if (fileInput) {
+        fileInput.value = "";
+        fileInput.click();
       }
-      this.audio.stopAll();
-      this.voiceInput.toggle(this.config.stt.max_record_seconds || 15);
     });
+    fileInput?.addEventListener("change", async () => {
+      const files = Array.from(fileInput.files || []);
+      if (files.length > 0) await this._uploadAttachmentFiles(files);
+      fileInput.value = "";
+    });
+    document.addEventListener("paste", (ev) => this._handleClipboardPaste(ev));
 
     document.getElementById("btn-desktop-mode").addEventListener("click", () => this.toggleDesktopMode());
     document.getElementById("btn-minimal-mode").addEventListener("click", () => this.toggleMinimalMode());
@@ -816,7 +845,6 @@ class HanserApp {
     document.getElementById("btn-watch-toggle")?.addEventListener("click", () => this.toggleWatchMode());
     document.getElementById("btn-ghost").addEventListener("click", () => this.toggleGhostMode());
     document.getElementById("btn-mute-toggle").addEventListener("click", () => this.toggleMute());
-    document.getElementById("btn-hands-free")?.addEventListener("click", () => this.toggleHandsFree());
     document.getElementById("btn-stop-dance")?.addEventListener("click", () => this.stopDance(true));
 
     this._bindDragAndDropImport();
@@ -1127,10 +1155,10 @@ class HanserApp {
       }
     };
     this.voiceInput.onStateChange = (st) => {
-      const micBtn = document.getElementById("btn-mic");
-      const hfBtn = document.getElementById("btn-hands-free");
-      micBtn.classList.toggle("recording", st === "recording");
-      if (hfBtn) hfBtn.classList.toggle("hands-free-on", this.voiceInput.handsFreeActive);
+      if (st === "idle" && !this.voiceInput.handsFreeActive && this.voiceCycleMode === "mic") {
+        this.voiceCycleMode = "off";
+      }
+      this._syncVoiceCycleButton(st === "recording");
       if (st === "recording") {
         this._setStatus("recording", this.voiceInput.handsFreeActive ? "偵測說話中..." : "聆聽語音中...");
       } else if (st === "transcribing") {
@@ -1152,8 +1180,10 @@ class HanserApp {
       }
       const stagedId = this.stagedScreenshot?.id || null;
       const includeShot = this.attachScreenshotNext || Boolean(stagedId);
+      const attachmentIds = this.stagedAttachments.map((a) => a.id);
       this._clearStagedScreenshot(false);
-      this.sendChat(text, includeShot, false, stagedId);
+      this._clearStagedAttachments(false);
+      this.sendChat(text, includeShot, false, stagedId, attachmentIds);
     };
 
     this.voiceInput.onError = (msg) => {
@@ -1346,34 +1376,211 @@ class HanserApp {
     }
   }
 
-  async toggleHandsFree() {
-    if (!this.config) return;
-    const nextOn = !Boolean(this.config.stt?.hands_free_enabled);
+  async setHandsFreeEnabled(nextOn, silent = false) {
+    if (!this.config) return false;
     if (nextOn && !this.config.stt?.enabled) {
       this.showToast("請先在「設定 → 語音與克隆」啟用語音輸入功能。", "info");
-      return;
+      return false;
     }
     try {
       const resp = await fetch("/api/config", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ stt: { hands_free_enabled: nextOn } }),
+        body: JSON.stringify({ stt: { hands_free_enabled: Boolean(nextOn) } }),
       });
       if (resp.ok) {
         const data = await resp.json();
         this.applyConfig(data.config, data.provider_summary);
-        this.showToast(
-          nextOn
-            ? "已開啟免按鍵連續語音對話：直接開口說話即可，說完停頓 1 秒自動送出！"
-            : "已關閉免按鍵連續語音對話",
-          "info",
-          3800,
-          "audio-lines"
-        );
+        if (!silent) {
+          this.showToast(
+            nextOn
+              ? "已切換至免按鍵連續對話：直接開口即可，說完停頓自動送出！"
+              : "已關閉語音輸入與連續對話",
+            "info",
+            3200,
+            "audio-lines"
+          );
+        }
+        return true;
       }
     } catch (err) {
-      this.showToast(`切換免按鍵語音失敗：${err.message}`, "error");
+      this.showToast(`切換連續語音失敗：${err.message}`, "error");
     }
+    return false;
+  }
+
+  async toggleHandsFree() {
+    if (!this.config) return;
+    await this.setHandsFreeEnabled(!Boolean(this.config.stt?.hands_free_enabled));
+  }
+
+  async cycleVoiceMode() {
+    if (!this.config?.stt?.enabled) {
+      this.showToast("語音輸入目前已關閉，請至「設定 → 語音與克隆」開啟。", "info");
+      return;
+    }
+    const cur = this.voiceInput.handsFreeActive
+      ? "handsfree"
+      : (this.voiceCycleMode === "mic" || this.voiceInput.isRecording ? "mic" : "off");
+
+    if (cur === "off") {
+      // State 0 -> State 1: Mic input mode
+      this.audio.stopAll();
+      this.voiceCycleMode = "mic";
+      this._syncVoiceCycleButton(true);
+      this.showToast("已開啟麥克風輸入模式（再按一下切換至連續對話）", "info", 2200, "mic");
+      await this.voiceInput.start(this.config.stt.max_record_seconds || 15);
+    } else if (cur === "mic") {
+      // State 1 -> State 2: Hands-Free continuous conversation mode
+      if (this.voiceInput.isRecording) {
+        this.voiceInput.stop();
+      }
+      this.voiceCycleMode = "handsfree";
+      this._syncVoiceCycleButton(false);
+      await this.setHandsFreeEnabled(true, false);
+    } else {
+      // State 2 -> State 0: Off
+      this.voiceCycleMode = "off";
+      this.voiceInput.stopHandsFree();
+      this._syncVoiceCycleButton(false);
+      await this.setHandsFreeEnabled(false, false);
+    }
+  }
+
+  async _handleClipboardPaste(ev) {
+    // Ignore paste when settings or modal dialogs are open
+    if (document.querySelector(".modal-backdrop.open, .confirm-dialog.open")) return;
+    const active = document.activeElement;
+    if (active && active.id !== "chat-input" && ["INPUT", "TEXTAREA"].includes(active.tagName)) return;
+
+    const dt = ev.clipboardData;
+    const pastedFiles = [];
+    if (dt?.files && dt.files.length > 0) {
+      for (const f of dt.files) pastedFiles.push(f);
+    } else if (dt?.items && dt.items.length > 0) {
+      for (const item of dt.items) {
+        if (item.kind === "file") {
+          const f = item.getAsFile();
+          if (f) pastedFiles.push(f);
+        }
+      }
+    }
+
+    if (pastedFiles.length > 0) {
+      ev.preventDefault();
+      await this._uploadAttachmentFiles(pastedFiles);
+      return;
+    }
+
+    // Windows File Explorer Ctrl+C (CF_HDROP) often leaves clipboardData.files AND text empty in WebView
+    const plainText = dt?.getData ? dt.getData("text/plain") : "";
+    if (!plainText) {
+      try {
+        const resp = await fetch("/api/attachments/clipboard", { method: "POST" });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (Array.isArray(data.attachments) && data.attachments.length > 0) {
+            ev.preventDefault();
+            this._appendStagedAttachments(data.attachments);
+            this.showToast(`已從剪貼簿貼上 ${data.attachments.length} 個檔案`, "success", 2400, "folder");
+          }
+          if (Array.isArray(data.errors) && data.errors.length > 0) {
+            this.showToast(data.errors[0], "error", 3600);
+          }
+        }
+      } catch {}
+    }
+  }
+
+  async _uploadAttachmentFiles(files) {
+    const remaining = Math.max(0, 8 - this.stagedAttachments.length);
+    if (remaining <= 0) {
+      this.showToast("單次對話最多附加 8 個檔案或圖片。", "info", 3000);
+      return;
+    }
+    const batch = files.slice(0, remaining);
+    const fd = new FormData();
+    batch.forEach((f, idx) => {
+      const fname = f.name || (f.type?.startsWith("image/") ? `pasted_image_${idx + 1}.png` : `pasted_file_${idx + 1}.txt`);
+      fd.append("files", f, fname);
+    });
+    try {
+      const resp = await fetch("/api/attachments/upload", { method: "POST", body: fd });
+      const data = await resp.json();
+      if (!resp.ok) {
+        this.showToast(data.detail || "附加檔案失敗", "error", 4000);
+        return;
+      }
+      if (Array.isArray(data.attachments) && data.attachments.length > 0) {
+        this._appendStagedAttachments(data.attachments);
+        this.showToast(`已附加 ${data.attachments.length} 個檔案`, "success", 2200, "folder");
+      }
+      if (Array.isArray(data.errors) && data.errors.length > 0) {
+        this.showToast(data.errors[0], "error", 3800);
+      }
+    } catch (err) {
+      this.showToast(`讀取附加檔案失敗：${err.message}`, "error", 4000);
+    }
+  }
+
+  _appendStagedAttachments(items) {
+    for (const item of items) {
+      if (this.stagedAttachments.length >= 8) break;
+      this.stagedAttachments.push(item);
+    }
+    this._renderAttachmentTray();
+  }
+
+  async _removeStagedAttachment(id) {
+    this.stagedAttachments = this.stagedAttachments.filter((a) => a.id !== id);
+    this._renderAttachmentTray();
+    fetch(`/api/attachments/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {});
+  }
+
+  _clearStagedAttachments(notifyServer = false) {
+    this.stagedAttachments = [];
+    this._renderAttachmentTray();
+    if (notifyServer) {
+      fetch("/api/attachments", { method: "DELETE" }).catch(() => {});
+    }
+  }
+
+  _renderAttachmentTray() {
+    const tray = document.getElementById("attachment-tray");
+    const attachBtn = document.getElementById("btn-attach-files");
+    if (!tray) return;
+    if (attachBtn) attachBtn.classList.toggle("active", this.stagedAttachments.length > 0);
+    if (this.stagedAttachments.length === 0) {
+      tray.classList.add("hidden");
+      tray.innerHTML = "";
+      this.bridge.syncNow();
+      return;
+    }
+    tray.classList.remove("hidden");
+    const esc = (s) => String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    tray.innerHTML = this.stagedAttachments
+      .map((a) => {
+        const preview = a.thumbnail_data_url
+          ? `<img class="attachment-chip-thumb" src="${a.thumbnail_data_url}" alt="${esc(a.name)}" />`
+          : `<span class="attachment-chip-icon">${icon("file-text", 14)}</span>`;
+        return `
+          <div class="attachment-chip" data-att-id="${esc(a.id)}">
+            ${preview}
+            <div class="attachment-chip-meta">
+              <span class="attachment-chip-name" title="${esc(a.name)}">${esc(a.name)}</span>
+              <span class="attachment-chip-sub">${esc(a.summary || `${a.kb} KB`)}</span>
+            </div>
+            <button type="button" class="attachment-chip-remove" data-remove-att="${esc(a.id)}" aria-label="移除檔案">${icon("x", 12)}</button>
+          </div>
+        `;
+      })
+      .join("") + (this.stagedAttachments.length >= 2 ? `<button type="button" class="attachment-clear-btn" id="btn-clear-all-att">全部清除</button>` : "");
+
+    tray.querySelectorAll("[data-remove-att]").forEach((btn) => {
+      btn.addEventListener("click", () => this._removeStagedAttachment(btn.dataset.removeAtt));
+    });
+    tray.querySelector("#btn-clear-all-att")?.addEventListener("click", () => this._clearStagedAttachments(true));
+    this.bridge.syncNow();
   }
 
   applyCameraPreset(presetId) {
@@ -1682,8 +1889,11 @@ class HanserApp {
     let text = (inp.value || "").trim();
     const stagedId = this.stagedScreenshot?.id || null;
     const includeShot = this.attachScreenshotNext || Boolean(stagedId);
+    const attachmentIds = this.stagedAttachments.map((a) => a.id);
     if (!text) {
-      if (includeShot) {
+      if (attachmentIds.length > 0) {
+        text = "請幫我查看並說明這些附加的檔案或圖片內容。";
+      } else if (includeShot) {
         text = this.config?.vision?.default_f2_prompt || "看看我現在螢幕上的畫面吧！";
       } else {
         return;
@@ -1692,6 +1902,7 @@ class HanserApp {
     inp.value = "";
     inp.style.height = "auto";
     this._clearStagedScreenshot(false);
+    this._clearStagedAttachments(false);
     this.dismissControlResumeToast();
     const prefixMatch = text.match(/^\/(?:控|control)\s+([\s\S]+)$/i);
     if (prefixMatch) {
@@ -1702,7 +1913,7 @@ class HanserApp {
       this.startControlTask(text);
       return;
     }
-    this.sendChat(text, includeShot, false, stagedId);
+    this.sendChat(text, includeShot, false, stagedId, attachmentIds);
   }
 
   openControlDisclaimerModal() {
@@ -1879,7 +2090,7 @@ class HanserApp {
     }
   }
 
-  async sendChat(message, includeScreenshot = false, confirmedVision = false, stagedScreenshotId = null) {
+  async sendChat(message, includeScreenshot = false, confirmedVision = false, stagedScreenshotId = null, attachmentIds = []) {
     this.dismissControlResumeToast();
     if (this.isThinking) {
       const charName = this.persona?.name || "助理";
@@ -1888,7 +2099,7 @@ class HanserApp {
     }
 
     if (this.config?.system?.streaming_chat !== false) {
-      await this.sendChatStreaming(message, includeScreenshot, confirmedVision, stagedScreenshotId);
+      await this.sendChatStreaming(message, includeScreenshot, confirmedVision, stagedScreenshotId, attachmentIds);
       return;
     }
 
@@ -1897,7 +2108,7 @@ class HanserApp {
     this.audio.stopAll();
     this.isThinking = true;
     document.getElementById("btn-send").disabled = true;
-    this._setStatus("thinking", includeScreenshot ? "觀察螢幕與思考中..." : "思考中...");
+    this._setStatus("thinking", includeScreenshot ? "觀察螢幕與思考中..." : (attachmentIds.length > 0 ? "閱讀檔案與思考中..." : "思考中..."));
     this.stage.setEmotion("thinking", { loop: true });
 
     try {
@@ -1909,6 +2120,7 @@ class HanserApp {
           include_screenshot: includeScreenshot,
           confirmed_vision: confirmedVision,
           staged_screenshot_id: stagedScreenshotId,
+          attachment_ids: attachmentIds,
         }),
       });
       const data = await resp.json();
@@ -1977,12 +2189,12 @@ class HanserApp {
     }
   }
 
-  async sendChatStreaming(message, includeScreenshot = false, confirmedVision = false, stagedScreenshotId = null) {
+  async sendChatStreaming(message, includeScreenshot = false, confirmedVision = false, stagedScreenshotId = null, attachmentIds = []) {
     clearTimeout(this._idleMotionTimer);
     this.audio.stopAll();
     this.isThinking = true;
     document.getElementById("btn-send").disabled = true;
-    this._setStatus("thinking", includeScreenshot ? "觀察螢幕與串流思考中..." : "串流思考中...");
+    this._setStatus("thinking", includeScreenshot ? "觀察螢幕與串流思考中..." : (attachmentIds.length > 0 ? "閱讀檔案與思考中..." : "串流思考中..."));
     this.stage.setEmotion("thinking", { loop: true });
 
     const ttsMode = this.config?.tts?.mode || "off";
@@ -2046,6 +2258,7 @@ class HanserApp {
           include_screenshot: includeScreenshot,
           confirmed_vision: confirmedVision,
           staged_screenshot_id: stagedScreenshotId,
+          attachment_ids: attachmentIds,
         }),
       });
       if (!resp.ok) {
