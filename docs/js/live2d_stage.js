@@ -408,7 +408,14 @@ class CubismPhysics3 {
     this.rigs = [];
     this.gravity = { x: 0, y: -1 };
     this.wind = { x: 0, y: 0 };
+    this.fps = 60;
+    this._remainTime = 0;
+    this._paramCaches = null;
+    this._paramInputCaches = null;
     if (!json || !Array.isArray(json.PhysicsSettings)) return;
+
+    const metaFps = Number(json.Meta?.Fps ?? 60);
+    this.fps = metaFps > 0 ? metaFps : 60;
 
     const eff = json.Meta?.EffectiveForces;
     if (eff?.Gravity) {
@@ -421,21 +428,32 @@ class CubismPhysics3 {
     }
 
     for (const s of json.PhysicsSettings) {
-      const vertices = (s.Vertices || []).map((v) => ({
-        initX: Number(v.Position?.X ?? 0),
-        initY: Number(v.Position?.Y ?? 0),
-        x: Number(v.Position?.X ?? 0),
-        y: Number(v.Position?.Y ?? 0),
-        lastX: Number(v.Position?.X ?? 0),
-        lastY: Number(v.Position?.Y ?? 0),
-        vx: 0,
-        vy: 0,
-        mobility: Number(v.Mobility ?? 1.0),
-        delay: Math.max(0.05, Number(v.Delay ?? 1.0)),
-        acceleration: Number(v.Acceleration ?? 1.0),
-        radius: Number(v.Radius ?? 0.0),
-      }));
-      if (vertices.length < 2) continue;
+      const rawVerts = s.Vertices || [];
+      if (rawVerts.length < 2) continue;
+      // Initialize chain particles strictly following CubismPhysics.initialize()
+      const vertices = [];
+      for (let i = 0; i < rawVerts.length; i++) {
+        const v = rawVerts[i];
+        const radius = Number(v.Radius ?? 0.0);
+        const initX = i === 0 ? 0.0 : vertices[i - 1].initX;
+        const initY = i === 0 ? 0.0 : vertices[i - 1].initY + radius;
+        vertices.push({
+          initX,
+          initY,
+          x: initX,
+          y: initY,
+          lastX: initX,
+          lastY: initY,
+          lastGx: 0.0,
+          lastGy: 1.0,
+          vx: 0.0,
+          vy: 0.0,
+          mobility: Number(v.Mobility ?? 1.0),
+          delay: Math.max(0.0, Number(v.Delay ?? 1.0)),
+          acceleration: Number(v.Acceleration ?? 1.0),
+          radius,
+        });
+      }
 
       const inputs = (s.Input || []).map((inp) => ({
         paramIndex: paramMap.get(inp.Source?.Id) ?? -1,
@@ -450,6 +468,8 @@ class CubismPhysics3 {
         weight: Number(out.Weight ?? 100.0),
         type: out.Type || "Angle",
         reflect: Boolean(out.Reflect),
+        prevValue: 0,
+        curValue: 0,
       }));
 
       const norm = s.Normalization || {};
@@ -469,102 +489,252 @@ class CubismPhysics3 {
         },
       });
     }
-    this._acc = 0;
   }
 
-  _normalize(val, pMin, pMax, pDef, nMin, nMax, nDef, reflect) {
-    const v = Math.max(pMin, Math.min(pMax, val));
-    const maxW = Math.max(1e-5, Math.abs(pMax - pDef));
-    const minW = Math.max(1e-5, Math.abs(pMin - pDef));
-    const out =
-      v >= pDef
-        ? nDef + ((v - pDef) / maxW) * (nMax - nDef)
-        : nDef + ((v - pDef) / minW) * (nDef - nMin);
-    return reflect ? -out : out;
+  static _directionToRadian(fromX, fromY, toX, toY) {
+    const q1 = Math.atan2(toY, toX);
+    const q2 = Math.atan2(fromY, fromX);
+    let ret = q1 - q2;
+    while (ret < -Math.PI) ret += Math.PI * 2.0;
+    while (ret > Math.PI) ret -= Math.PI * 2.0;
+    return ret;
+  }
+
+  _normalize(val, pMin, pMax, nMin, nMax, nDef, reflect) {
+    const maxV = Math.max(pMin, pMax);
+    const minV = Math.min(pMin, pMax);
+    const v = Math.max(minV, Math.min(maxV, val));
+
+    const minNorm = Math.min(nMin, nMax);
+    const maxNorm = Math.max(nMin, nMax);
+    const midNorm = nDef;
+
+    // Exact Cubism SDK midpoint: (min + max) / 2.0
+    const midV = minV + Math.abs(maxV - minV) * 0.5;
+    const diff = v - midV;
+    let res = midNorm;
+    if (diff > 0) {
+      const pLen = maxV - midV;
+      if (pLen !== 0) res = midNorm + diff * ((maxNorm - midNorm) / pLen);
+    } else if (diff < 0) {
+      const pLen = minV - midV;
+      if (pLen !== 0) res = midNorm + diff * ((minNorm - midNorm) / pLen);
+    }
+    return reflect ? res : -res;
+  }
+
+  _computeRigInputs(rig, cacheValues, mins, maxs) {
+    let totalX = 0.0;
+    let totalY = 0.0;
+    let totalAngle = 0.0;
+    for (const inp of rig.inputs) {
+      if (inp.paramIndex < 0) continue;
+      const idx = inp.paramIndex;
+      const w = inp.weight / 100.0;
+      if (inp.type === "X") {
+        totalX += this._normalize(cacheValues[idx], mins[idx], maxs[idx], rig.normPos.min, rig.normPos.max, rig.normPos.def, inp.reflect) * w;
+      } else if (inp.type === "Y") {
+        totalY += this._normalize(cacheValues[idx], mins[idx], maxs[idx], rig.normPos.min, rig.normPos.max, rig.normPos.def, inp.reflect) * w;
+      } else if (inp.type === "Angle") {
+        totalAngle += this._normalize(cacheValues[idx], mins[idx], maxs[idx], rig.normAng.min, rig.normAng.max, rig.normAng.def, inp.reflect) * w;
+      }
+    }
+    const radAngle = (-totalAngle * Math.PI) / 180.0;
+    const cosA = Math.cos(radAngle);
+    const sinA = Math.sin(radAngle);
+    const rx = totalX * cosA - totalY * sinA;
+    const ry = totalX * sinA + totalY * cosA;
+    return { totalX: rx, totalY: ry, totalAngle };
+  }
+
+  _computeOutputRaw(rig, out) {
+    const verts = rig.vertices;
+    const vi = out.vertexIndex;
+    if (vi < 1 || vi >= verts.length) return 0.0;
+    const prev = verts[vi - 1];
+    const cur = verts[vi];
+    const tx = cur.x - prev.x;
+    const ty = cur.y - prev.y;
+    let raw = 0.0;
+    if (out.type === "X") {
+      raw = tx;
+    } else if (out.type === "Y") {
+      raw = ty;
+    } else {
+      let pgx = -this.gravity.x;
+      let pgy = -this.gravity.y;
+      if (vi >= 2) {
+        const prev2 = verts[vi - 2];
+        pgx = prev.x - prev2.x;
+        pgy = prev.y - prev2.y;
+      }
+      raw = CubismPhysics3._directionToRadian(pgx, pgy, tx, ty);
+    }
+    if (out.reflect) raw = -raw;
+    return raw;
+  }
+
+  _applyOutputToArray(arr, mins, maxs, out, rawVal) {
+    const idx = out.paramIndex;
+    if (idx < 0) return;
+    let val = rawVal * out.scale;
+    if (val < mins[idx]) val = mins[idx];
+    else if (val > maxs[idx]) val = maxs[idx];
+    const w = out.weight / 100.0;
+    if (w >= 1.0) arr[idx] = val;
+    else if (w > 0.0) arr[idx] = arr[idx] * (1.0 - w) + val * w;
+  }
+
+  stabilize(model) {
+    if (!this.rigs.length || !model) return;
+    const params = model.parameters;
+    const count = params.count;
+    const values = params.values;
+    const mins = params.minimumValues;
+    const maxs = params.maximumValues;
+
+    this._paramCaches = new Float32Array(count);
+    this._paramInputCaches = new Float32Array(count);
+    for (let j = 0; j < count; j++) {
+      this._paramCaches[j] = values[j];
+      this._paramInputCaches[j] = values[j];
+    }
+
+    for (const rig of this.rigs) {
+      const { totalX, totalY, totalAngle } = this._computeRigInputs(rig, this._paramCaches, mins, maxs);
+      const totalRad = (totalAngle * Math.PI) / 180.0;
+      const gx = Math.sin(totalRad);
+      const gy = Math.cos(totalRad);
+      const verts = rig.vertices;
+      verts[0].x = totalX;
+      verts[0].y = totalY;
+      for (let i = 1; i < verts.length; i++) {
+        const cur = verts[i];
+        const prev = verts[i - 1];
+        const fx = gx * cur.acceleration + this.wind.x;
+        const fy = gy * cur.acceleration + this.wind.y;
+        const fl = Math.hypot(fx, fy) || 1.0;
+        cur.x = prev.x + (fx / fl) * cur.radius;
+        cur.y = prev.y + (fy / fl) * cur.radius;
+        cur.lastX = cur.x;
+        cur.lastY = cur.y;
+        cur.vx = 0.0;
+        cur.vy = 0.0;
+        cur.lastGx = gx;
+        cur.lastGy = gy;
+      }
+      for (const out of rig.outputs) {
+        const raw = this._computeOutputRaw(rig, out);
+        out.prevValue = raw;
+        out.curValue = raw;
+        this._applyOutputToArray(this._paramCaches, mins, maxs, out, raw);
+        this._applyOutputToArray(values, mins, maxs, out, raw);
+      }
+    }
+    this._remainTime = 0.0;
   }
 
   evaluate(model, dt) {
     if (!this.rigs.length || dt <= 0) return;
-    const step = 1 / 60;
-    this._acc = Math.min(0.1, this._acc + dt);
     const params = model.parameters;
+    const count = params.count;
     const values = params.values;
     const mins = params.minimumValues;
     const maxs = params.maximumValues;
-    const defs = params.defaultValues;
 
-    while (this._acc >= step) {
-      this._acc -= step;
+    if (!this._paramCaches || this._paramCaches.length < count) {
+      this.stabilize(model);
+    }
+
+    const step = 1.0 / this.fps;
+    this._remainTime += dt;
+    if (this._remainTime > 5.0) this._remainTime = 0.0;
+
+    const AIR_RESISTANCE = 5.0;
+    const MOVEMENT_THRESHOLD = 0.001;
+
+    while (this._remainTime >= step) {
+      // Snapshot previous rig outputs
       for (const rig of this.rigs) {
-        let totalX = 0, totalY = 0, totalAngle = 0;
-        for (const inp of rig.inputs) {
-          if (inp.paramIndex < 0) continue;
-          const idx = inp.paramIndex;
-          const w = inp.weight / 100.0;
-          if (inp.type === "X") {
-            totalX += this._normalize(values[idx], mins[idx], maxs[idx], defs[idx], rig.normPos.min, rig.normPos.max, rig.normPos.def, inp.reflect) * w;
-          } else if (inp.type === "Y") {
-            totalY += this._normalize(values[idx], mins[idx], maxs[idx], defs[idx], rig.normPos.min, rig.normPos.max, rig.normPos.def, inp.reflect) * w;
-          } else if (inp.type === "Angle") {
-            totalAngle += this._normalize(values[idx], mins[idx], maxs[idx], defs[idx], rig.normAng.min, rig.normAng.max, rig.normAng.def, inp.reflect) * w;
-          }
-        }
+        for (const out of rig.outputs) out.prevValue = out.curValue;
+      }
 
-        const rad = (totalAngle * Math.PI) / 180.0;
-        const cosA = Math.cos(rad);
-        const sinA = Math.sin(rad);
+      // Smoothly interpolate input parameters across substeps (prevents teleport impulses!)
+      const inputWeight = step / this._remainTime;
+      for (let j = 0; j < count; j++) {
+        const interp = this._paramInputCaches[j] * (1.0 - inputWeight) + values[j] * inputWeight;
+        this._paramCaches[j] = interp;
+        this._paramInputCaches[j] = interp;
+      }
+
+      for (const rig of this.rigs) {
+        const { totalX, totalY, totalAngle } = this._computeRigInputs(rig, this._paramCaches, mins, maxs);
+        const totalRad = (totalAngle * Math.PI) / 180.0;
+        const gx = Math.sin(totalRad);
+        const gy = Math.cos(totalRad);
+        const threshold = MOVEMENT_THRESHOLD * Math.abs(rig.normPos.max);
+
         const verts = rig.vertices;
         verts[0].x = totalX;
         verts[0].y = totalY;
 
-        const gx = this.gravity.x;
-        const gy = -this.gravity.y;
-        const wx = this.wind.x;
-        const wy = -this.wind.y;
-
         for (let i = 1; i < verts.length; i++) {
           const prev = verts[i - 1];
           const cur = verts[i];
-          const forceX = gx * cur.acceleration + wx;
-          const forceY = gy * cur.acceleration + wy;
+          const fx = gx * cur.acceleration + this.wind.x;
+          const fy = gy * cur.acceleration + this.wind.y;
+
           cur.lastX = cur.x;
           cur.lastY = cur.y;
 
-          const delayDt = step * cur.delay * 30.0;
-          const targetX = cur.x + cur.vx * delayDt + forceX * delayDt * delayDt * 0.5;
-          const targetY = cur.y + cur.vy * delayDt + forceY * delayDt * delayDt * 0.5;
+          const delay = cur.delay * step * 30.0;
+          const dx0 = cur.x - prev.x;
+          const dy0 = cur.y - prev.y;
 
-          const dx = targetX - prev.x;
-          const dy = targetY - prev.y;
-          const rx = cosA * dx - sinA * dy;
-          const ry = sinA * dx + cosA * dy;
-          const dist = Math.hypot(rx, ry) || 1e-5;
-          const r = cur.radius || 1.0;
-          cur.x = prev.x + (rx / dist) * r;
-          cur.y = prev.y + (ry / dist) * r;
+          // Rotate relative offset by incremental gravity-change angle / AirResistance (5.0)
+          const rad = CubismPhysics3._directionToRadian(cur.lastGx, cur.lastGy, gx, gy) / AIR_RESISTANCE;
+          const cosR = Math.cos(rad);
+          const sinR = Math.sin(rad);
+          const rdx = cosR * dx0 - sinR * dy0;
+          const rdy = sinR * dx0 + cosR * dy0;
 
-          const airResist = 0.5;
-          const nvx = ((cur.x - cur.lastX) / Math.max(1e-4, delayDt)) * cur.mobility;
-          const nvy = ((cur.y - cur.lastY) / Math.max(1e-4, delayDt)) * cur.mobility;
-          cur.vx = nvx * (1.0 - airResist * step * 10.0);
-          cur.vy = nvy * (1.0 - airResist * step * 10.0);
+          let nx = prev.x + rdx + cur.vx * delay + fx * delay * delay;
+          let ny = prev.y + rdy + cur.vy * delay + fy * delay * delay;
+
+          const ndx = nx - prev.x;
+          const ndy = ny - prev.y;
+          const dist = Math.hypot(ndx, ndy) || 1e-6;
+          cur.x = prev.x + (ndx / dist) * cur.radius;
+          cur.y = prev.y + (ndy / dist) * cur.radius;
+
+          if (Math.abs(cur.x) < threshold) cur.x = 0.0;
+
+          if (delay !== 0.0) {
+            cur.vx = ((cur.x - cur.lastX) / delay) * cur.mobility;
+            cur.vy = ((cur.y - cur.lastY) / delay) * cur.mobility;
+          }
+          cur.lastGx = gx;
+          cur.lastGy = gy;
         }
 
         for (const out of rig.outputs) {
-          if (out.paramIndex < 0) continue;
-          const vi = Math.max(1, Math.min(verts.length - 1, out.vertexIndex));
-          const prev = verts[vi - 1];
-          const cur = verts[vi];
-          let rawOut = 0;
-          if (out.type === "X") rawOut = (cur.x - prev.x) * out.scale;
-          else if (out.type === "Y") rawOut = (cur.y - prev.y) * out.scale;
-          else rawOut = Math.atan2(cur.x - prev.x, cur.y - prev.y) * out.scale;
-          if (out.reflect) rawOut = -rawOut;
-          const idx = out.paramIndex;
-          const w = Math.max(0, Math.min(1, out.weight / 100.0));
-          const blended = values[idx] * (1 - w) + rawOut * w;
-          values[idx] = Math.max(mins[idx], Math.min(maxs[idx], blended));
+          const raw = this._computeOutputRaw(rig, out);
+          out.curValue = raw;
+          // Propagate to _paramCaches so chained downstream sub-rigs read updated values
+          this._applyOutputToArray(this._paramCaches, mins, maxs, out, raw);
         }
+      }
+
+      this._remainTime -= step;
+    }
+
+    // Unconditionally write sub-frame interpolated outputs EVERY render frame
+    const alpha = Math.max(0.0, Math.min(1.0, this._remainTime / step));
+    for (const rig of this.rigs) {
+      for (const out of rig.outputs) {
+        if (out.paramIndex < 0) continue;
+        const smoothRaw = out.prevValue * (1.0 - alpha) + out.curValue * alpha;
+        this._applyOutputToArray(values, mins, maxs, out, smoothRaw);
       }
     }
   }
@@ -1345,6 +1515,7 @@ export class Live2DStageController {
       await Promise.all(jobs);
     }
 
+    if (this.physics) this.physics.stabilize(model);
     model.update();
     this._computeModelBounds();
     this.setCameraPreset("full", false);
